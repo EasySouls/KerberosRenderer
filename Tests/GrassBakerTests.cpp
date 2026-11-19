@@ -568,15 +568,15 @@ TEST(GrassFieldBakeService, BakesPlaneField)
     GrassFieldBakeService service;
     service.Update(scene);
 
-    const auto& bakedFields = service.GetBakedFields();
+    const auto& bakedFields = service.GetBakeData();
     ASSERT_EQ(bakedFields.size(), 1u);
 
     const auto it = bakedFields.find(entity.GetUUID());
     ASSERT_NE(it, bakedFields.end());
-    ASSERT_TRUE(it->second.Success) << it->second.Error;
-    EXPECT_FALSE(it->second.Chunks.empty());
+    ASSERT_TRUE(it->second.BakedField.Success) << it->second.BakedField.Error;
+    EXPECT_FALSE(it->second.BakedField.Chunks.empty());
 
-    const glm::vec4 center = it->second.Heightfield.SampleWorld(glm::vec2(0.0f));
+    const glm::vec4 center = it->second.BakedField.Heightfield.SampleWorld(glm::vec2(0.0f));
     EXPECT_NEAR(center.x, 3.0f, 1.0e-4f);
     EXPECT_NEAR(center.z, 1.0f, 1.0e-4f);
 }
@@ -593,7 +593,7 @@ TEST(GrassFieldBakeService, SkipsDisabledFields)
     GrassFieldBakeService service;
     service.Update(scene);
 
-    EXPECT_TRUE(service.GetBakedFields().empty());
+    EXPECT_TRUE(service.GetBakeData().empty());
 }
 
 TEST(GrassFieldBakeService, MarkDirtyRebakes)

@@ -18,17 +18,43 @@ namespace Kerberos {
 
 class Scene;
 
-/// Push-constant block shared by the task and mesh stages.
+/// Per-field constant buffer shared by the task, mesh, and fragment stages.
 /// Keep this layout synchronized with grass.slang.
 struct GrassConstants
 {
-    glm::mat4 viewProjMatrix;   // 64
+    glm::mat4 viewProjMatrix;
+    glm::vec4 frustumPlanes[6];
+    glm::vec4 cameraPos;
     glm::vec4 fieldOriginSize;  // xz = world origin, zw = world size
     glm::vec4 fieldAxisX;       // xy = unit world XZ axis for local +X
     glm::vec4 fieldAxisZ;       // xy = unit world XZ axis for local +Z
-    glm::vec4 fieldParams;      // x = min height, y = max height, z = density scale, w = time
+    glm::vec4 blade;            // x = height, y = width, z = curvature, w = segments
+    glm::vec4 wind;             // x = dir.x, y = dir.y, z = strength, w = speed
+    glm::vec4 wind2;            // x = gust strength, y = flutter strength, z = noise scale, w = time
+    glm::vec4 color;            // xyz = base color, w = variation
+    glm::vec4 tipColor;         // xyz = tip color, w = unused
+    glm::vec4 lod;              // x = lod0 distance, y = lod1 distance, z = cull distance, w = density scale
 };
-static_assert(sizeof(GrassConstants) == 128, "GrassConstants must match the Slang push constant layout");
+static_assert(sizeof(GrassConstants) == 320, "GrassConstants must match the Slang push constant layout");
+static_assert(offsetof(GrassConstants, viewProjMatrix) == 0);
+static_assert(offsetof(GrassConstants, frustumPlanes) == 64);
+static_assert(offsetof(GrassConstants, cameraPos) == 160);
+static_assert(offsetof(GrassConstants, fieldOriginSize) == 176);
+static_assert(offsetof(GrassConstants, fieldAxisX) == 192);
+static_assert(offsetof(GrassConstants, fieldAxisZ) == 208);
+static_assert(offsetof(GrassConstants, blade) == 224);
+static_assert(offsetof(GrassConstants, wind) == 240);
+static_assert(offsetof(GrassConstants, wind2) == 256);
+static_assert(offsetof(GrassConstants, color) == 272);
+static_assert(offsetof(GrassConstants, tipColor) == 288);
+static_assert(offsetof(GrassConstants, lod) == 304);
+
+struct GrassSystemFrameData
+{
+    glm::mat4 viewProjMatrix;
+    glm::vec4 frustumPlanes[6];
+    glm::vec4 cameraPos;
+};
 
 class GrassSystem
 {
@@ -52,7 +78,7 @@ public:
 	/// Marks every authored field for rebake on the next BeginFrame.
 	void MarkAllDirty();
 
-	void RecordDraw(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex, const GrassConstants& constants);
+	void RecordDraw(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex, const GrassSystemFrameData& frameData, float time);
 
 private:
 	void InitDescriptorLayouts();
@@ -61,7 +87,7 @@ private:
 
 	void UploadBakedFields();
 	void ResetFields();
-
+    
 	static void SetDefaultGraphicsState(const vk::raii::CommandBuffer& cmd);
 
 	void Cleanup();
@@ -75,6 +101,7 @@ private:
 		uint32_t ChunkCount = 0;
 
 		VulkanBuffer ChunkBuffer{};
+	    VulkanBuffer ConstantsBuffer{};
 		Ref<Texture2D> HeightNormal = nullptr;
 		Ref<Texture2D> Density = nullptr;
 		ShaderResourceSet Set{};
@@ -91,8 +118,6 @@ private:
 	vk::raii::ShaderEXT m_TaskShader = nullptr;
 	vk::raii::ShaderEXT m_MeshShader = nullptr;
 	vk::raii::ShaderEXT m_FragShader = nullptr;
-
-	vk::PushConstantRange m_PushConstantRange{};
 
 	GrassFieldBakeService m_BakeService;
 	std::vector<FieldGPU> m_Fields;

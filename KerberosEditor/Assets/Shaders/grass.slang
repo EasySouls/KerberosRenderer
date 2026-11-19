@@ -9,14 +9,19 @@ public struct GrassChunk
 struct GrassConstants
 {
     float4x4 viewProjMatrix;
-    float4 fieldOriginSize; // xz = world origin, zw = world size
-    float4 fieldAxisX;      // xy = unit world XZ axis for local +X
-    float4 fieldAxisZ;      // xy = unit world XZ axis for local +Z
-    float4 fieldParams;     // x = min height, y = max height, z = density scale, w = time
+    float4 frustumPlanes[6];
+    float4 cameraPos;
+    float4 fieldOriginSize;  // xz = world origin, zw = world size
+    float4 fieldAxisX;       // xy = unit world XZ axis for local +X
+    float4 fieldAxisZ;       // xy = unit world XZ axis for local +Z
+    float4 blade;            // x = height, y = width, z = curvature, w = segments
+    float4 wind;             // x = dir.x, y = dir.y, z = strenght, w = speed
+    float4 wind2;            // x = gust strength, y = flutter strength, z = noise scale, w = time
+    float4 color;            // xyz = base color, w = variation
+    float4 tipColor;         // xyz = tip color, w = unused
+    float4 lod;              // x = lod0 distance, y = lod1 distance, z = cull distance, w = density scale
 };
 
-[[vk::push_constant]]
-GrassConstants Constants;
 
 [[vk::binding(0, 0)]]
 StructuredBuffer<GrassChunk> Chunks;
@@ -29,6 +34,9 @@ Texture2D<float4> DensityMap;
 
 [[vk::binding(3, 0)]]
 SamplerState LinearClampSampler;
+
+[[vk::binding(4, 0)]]
+ConstantBuffer<GrassConstants> Constants;
 
 public struct VertexOut
 {
@@ -130,10 +138,11 @@ void meshMain(
 
     const float height = 0.65 * max(density, 0.15);
     const float3 root = float3(worldXZ.x, heightNormal.x, worldXZ.y);
+    const float time = Constants.wind2.w;
     const float3 wind = float3(
-        sin(Constants.fieldParams.w * 1.3 + root.x * 0.7) * 0.12,
+        sin(time * 1.3 + root.x * 0.7) * 0.12,
         0.0,
-        cos(Constants.fieldParams.w * 1.1 + root.z * 0.5) * 0.12) * density;
+        cos(time * 1.1 + root.z * 0.5) * 0.12) * density;
 
     VertexOut v0;
     VertexOut v1;

@@ -129,12 +129,36 @@ GrassBakedField BakeField(const GrassFieldComponent& field,
     return BakeGrassField(transform.WorldTransform, params, *sampler);
 }
 
+GrassFieldRenderSettings BuildRenderSettings(const GrassFieldComponent& field)
+{
+    GrassFieldRenderSettings settings;
+    settings.BladeHeight = field.BladeHeight;
+    settings.BladeWidth = field.BladeWidth;
+    settings.BladeCurvature = field.BladeCurvature;
+    settings.BladeSegments = field.BladeSegments;
+    settings.BaseColor = field.BaseColor;
+    settings.TipColor = field.TipColor;
+    settings.ColorVariation = field.ColorVariation;
+    settings.WindStrength = field.WindStrength;
+    settings.WindSpeed = field.WindSpeed;
+    settings.GustStrength = field.GustStrength;
+    settings.FlutterStrength = field.FlutterStrength;
+    settings.WindDirection = glm::vec2(1.0f, 0.0f);
+    settings.NoiseScale = 0.1f;
+    settings.DensityScale = 1.0f;
+    settings.LOD0Distance = field.LOD0Distance;
+    settings.LOD1Distance = field.LOD1Distance;
+    settings.CullDistance = field.CullDistance;
+
+    return settings;
 }
 
-const GrassBakedField* GrassFieldBakeService::Find(const UUID entity) const
+}
+
+const GrassBakeData* GrassFieldBakeService::Find(const UUID entity) const
 {
-    const auto it = m_BakedFields.find(entity);
-    return it != m_BakedFields.end() ? &it->second : nullptr;
+    const auto it = m_BakeData.find(entity);
+    return it != m_BakeData.end() ? &it->second : nullptr;
 }
 
 void GrassFieldBakeService::Update(const Ref<Scene>& scene)
@@ -148,7 +172,7 @@ void GrassFieldBakeService::Update(const Ref<Scene>& scene)
     if (m_Scene.get() != scene.get())
     {
         m_Scene = scene;
-        m_BakedFields.clear();
+        m_BakeData.clear();
         m_Dirty.clear();
         m_ForceAll = true;
         ++m_Revision;
@@ -169,24 +193,29 @@ void GrassFieldBakeService::Update(const Ref<Scene>& scene)
 
         if (!field.Enabled)
         {
-            if (m_BakedFields.erase(id) > 0)
+            changed = changed || m_BakeData.contains(id);
+            if (m_BakeData.erase(id) > 0)
                 changed = true;
             continue;
         }
 
-        const bool dirty = m_ForceAll || m_Dirty.contains(id) || !m_BakedFields.contains(id);
+        const bool dirty = m_ForceAll || m_Dirty.contains(id) || !m_BakeData.contains(id);
         if (!dirty)
             continue;
 
         GrassBakedField baked = BakeField(field, transform);
+        
         if (baked.Success)
         {
-            m_BakedFields[id] = std::move(baked);
+            GrassFieldRenderSettings renderSettings = BuildRenderSettings(field);
+            GrassBakeData bakeData{ .BakedField = std::move(baked), .RenderSettings = std::move(renderSettings) };
+            
+            m_BakeData[id] = std::move(bakeData);
             changed = true;
         }
         else
         {
-            m_BakedFields.erase(id);
+            m_BakeData.erase(id);
             changed = true;
             Log::CoreError("Grass bake failed for entity {}: {}",
                            static_cast<uint64_t>(id),
@@ -196,11 +225,11 @@ void GrassFieldBakeService::Update(const Ref<Scene>& scene)
         m_Dirty.erase(id);
     }
 
-    for (auto it = m_BakedFields.begin(); it != m_BakedFields.end();)
+    for (auto it = m_BakeData.begin(); it != m_BakeData.end();)
     {
         if (!seen.contains(it->first))
         {
-            it = m_BakedFields.erase(it);
+            it = m_BakeData.erase(it);
             changed = true;
         }
         else
@@ -217,11 +246,11 @@ void GrassFieldBakeService::Update(const Ref<Scene>& scene)
 
 void GrassFieldBakeService::Reset()
 {
-    if (m_Scene || !m_BakedFields.empty())
+    if (m_Scene || !m_BakeData.empty())
         ++m_Revision;
 
     m_Scene.reset();
-    m_BakedFields.clear();
+    m_BakeData.clear();
     m_Dirty.clear();
     m_ForceAll = true;
 }

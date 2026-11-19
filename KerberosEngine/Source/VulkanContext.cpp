@@ -716,11 +716,7 @@ namespace Kerberos
 
 		case vk::ImageLayout::eShaderReadOnlyOptimal:
 			// Image will be read in a shader (sampler, input attachment)
-			// Make sure any writes to the image have been finished
-			if (barrier.srcAccessMask == vk::AccessFlagBits2::eNone)
-			{
-				barrier.srcAccessMask = vk::AccessFlagBits2::eHostWrite | vk::AccessFlagBits2::eTransferWrite;
-			}
+			// Make sure any writes to the image have been finished.
 			barrier.dstAccessMask = vk::AccessFlagBits2::eShaderRead;
 			break;
 		default:

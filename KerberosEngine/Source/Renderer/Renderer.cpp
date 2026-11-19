@@ -11,6 +11,7 @@
 #include "ComputePipeline.hpp"
 #include "Core/Color.hpp"
 #include "Core/EnginePaths.hpp"
+#include "Core/Containers.hpp"
 #include "DescriptorAllocator.hpp"
 #include "GraphicsPipeline.hpp"
 #include "Renderer/Terrain/GrassSystem.hpp"
@@ -6439,14 +6440,20 @@ void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd, const uint32_t fr
     cmd.setViewportWithCount({ viewport });
     cmd.setScissorWithCount({ renderArea });
 
-    const GrassConstants grassConstants{
-        .viewProjMatrix = s_Data->SceneUniformData.projection * s_Data->SceneUniformData.view,
-        .fieldOriginSize = glm::vec4(0.0f),
-        .fieldAxisX = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f),
-        .fieldAxisZ = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f),
-        .fieldParams = glm::vec4(0.0f, 0.0f, 1.0f, s_Data->SceneUniformData.time),
-    };
-    s_Data->GrassSystem.RecordDraw(cmd, frameIndex, grassConstants);
+    const Frustum grassFrustum = Frustum::CreateFromViewProjection(
+        s_Data->SceneUniformData.projection * s_Data->SceneUniformData.view);
+
+    GrassSystemFrameData grassFrameData{};
+    grassFrameData.viewProjMatrix =
+        s_Data->SceneUniformData.projection * s_Data->SceneUniformData.view;
+    for (size_t i = 0; i < 6; ++i)
+    {
+        grassFrameData.frustumPlanes[i] =
+            glm::vec4(grassFrustum.Planes[i].Normal, grassFrustum.Planes[i].Distance);
+    }
+    grassFrameData.cameraPos = glm::vec4(s_Data->SceneUniformData.camPos, 1.0f);
+
+    s_Data->GrassSystem.RecordDraw(cmd, frameIndex, grassFrameData, s_Data->SceneUniformData.time);
 
     cmd.endRendering();
     //EndRenderPassDebugLabel(cmd);
