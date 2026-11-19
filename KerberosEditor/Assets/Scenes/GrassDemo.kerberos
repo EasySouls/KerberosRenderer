@@ -1,0 +1,148 @@
+Scene: Grass Demo Scene
+Entities:
+  - Entity: 10125233687664640552
+    TagComponent:
+      Tag: Grass
+    TransformComponent:
+      Translation: [0, 0, 0]
+      Rotation: [0, 0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 0
+      Children:
+        []
+    GrassFieldComponent:
+      Size: [85, 85]
+      Density: 20
+      BladeHeight: 0.6
+      BladeWidth: 0.03
+      BladeCurvature: 0.35
+      BladeSegments: 16
+      BaseColor: [0.05, 0.12, 0.03, 1]
+      TipColor: [0.35, 0.55, 0.15, 1]
+      ColorVariation: 0.15
+      WindStrength: 0.35
+      WindSpeed: 1
+      GustStrength: 0.8
+      FlutterStrength: 0.15
+      InteractionRadius: 1
+      InteractionStrength: 1
+      RecoveryRate: 3
+      LOD0Distance: 35
+      LOD1Distance: 100
+      CullDistance: 150
+      GroundSource: 0
+      PlaneUseEntityHeight: true
+      PlaneY: 0
+      Heightmap: 0
+      HeightmapWorldSize: [100, 100]
+      HeightScale: 1
+      HeightOffset: 0
+      HeightmapFlipY: true
+      HeightmapClampToEdge: true
+      GroundMesh: 0
+      DensityMask: 0
+      BakeResolution: 1024
+      Seed: 0
+      Enabled: true
+  - Entity: 10578889639460066382
+    TagComponent:
+      Tag: Block Copy
+    TransformComponent:
+      Translation: [-25.99044, 5.7358217, 0]
+      Rotation: [0, -0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 11210423070980809576
+      Children:
+        []
+    StaticMeshComponent:
+      Mesh: 1873187767275561037
+      Material: 3828798869134544865
+  - Entity: 1332167046724930777
+    TagComponent:
+      Tag: Block Copy
+    TransformComponent:
+      Translation: [-2.854988, 1.4525614, -17.198503]
+      Rotation: [0, -0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 11210423070980809576
+      Children:
+        []
+    StaticMeshComponent:
+      Mesh: 1873187767275561037
+      Material: 3828798869134544865
+  - Entity: 2996881126822087039
+    TagComponent:
+      Tag: Block Copy
+    TransformComponent:
+      Translation: [-12.813823, 13.4850445, 20.957188]
+      Rotation: [0, -0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 11210423070980809576
+      Children:
+        []
+    StaticMeshComponent:
+      Mesh: 1873187767275561037
+      Material: 3828798869134544865
+  - Entity: 12590929638296274758
+    TagComponent:
+      Tag: Block
+    TransformComponent:
+      Translation: [27.300964, 5.7358217, 0]
+      Rotation: [0, -0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 11210423070980809576
+      Children:
+        []
+    StaticMeshComponent:
+      Mesh: 1873187767275561037
+      Material: 3828798869134544865
+  - Entity: 14634409766203910888
+    TagComponent:
+      Tag: Ground
+    TransformComponent:
+      Translation: [0, 0, 0]
+      Rotation: [0, 0, 0]
+      Scale: [40, 0.3, 40]
+    HierarchyComponent:
+      Parent: 11210423070980809576
+      Children:
+        []
+    StaticMeshComponent:
+      Mesh: 1873187767275561037
+      Material: 3828798869134544865
+  - Entity: 3323049953210840669
+    TagComponent:
+      Tag: Sun
+    TransformComponent:
+      Translation: [0, 0, 0]
+      Rotation: [0, 0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 0
+      Children:
+        []
+    DirectionalLightComponent:
+      Color: [1, 1, 1]
+      Direction: [0, 0.8, 0]
+      Intensity: 50000
+      IntensityUnit: Lux
+  - Entity: 11210423070980809576
+    TagComponent:
+      Tag: World
+    TransformComponent:
+      Translation: [0, 0, 0]
+      Rotation: [0, 0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 0
+      Children:
+        - 14634409766203910888
+        - 12590929638296274758
+        - 2996881126822087039
+        - 1332167046724930777
+        - 10578889639460066382

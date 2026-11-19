@@ -1,4 +1,4 @@
 Project:
   Name: TestProject
   AssetDirectory: Assets
-  StartScenePath: Scenes/PrefabTest.kerberos
+  StartScenePath: Scenes/GrassDemo.kerberos
