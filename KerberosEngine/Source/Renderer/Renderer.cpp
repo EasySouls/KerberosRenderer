@@ -1804,6 +1804,7 @@ void Renderer::RecordQueuedSceneRender(const vk::raii::CommandBuffer& cmd)
 
     s_Data->AnimationSystem.BeginFrame(s_Data->PendingRender.Scene, frameIndex);
     s_Data->SkinningSystem.BeginFrame(s_Data->PendingRender.Scene, s_Data->AnimationSystem.GetSkinningSnapshot(), frameIndex);
+    s_Data->GrassSystem.BeginFrame(s_Data->PendingRender.Scene);
 
     if (IsUsingAccelerationStructures()) {
         // TODO: This should happen after animation and skinning passes, so that the acceleration structures are built
@@ -6428,7 +6429,10 @@ void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd, const uint32_t fr
 
     const GrassConstants grassConstants{
         .viewProjMatrix = s_Data->SceneUniformData.projection * s_Data->SceneUniformData.view,
-        .time = s_Data->SceneUniformData.time,
+        .fieldOriginSize = glm::vec4(0.0f),
+        .fieldAxisX = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f),
+        .fieldAxisZ = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f),
+        .fieldParams = glm::vec4(0.0f, 0.0f, 1.0f, s_Data->SceneUniformData.time),
     };
     s_Data->GrassSystem.RecordDraw(cmd, frameIndex, grassConstants);
 

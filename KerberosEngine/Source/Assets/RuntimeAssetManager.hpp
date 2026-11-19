@@ -27,6 +27,8 @@ public:
 
 	AssetType GetAssetType(AssetHandle handle) const override;
 
+	std::optional<std::filesystem::path> GetArtifactPath(AssetHandle handle) const override;
+
 	template<typename T>
 	Ref<T> GetAsset(const AssetHandle handle)
 	{

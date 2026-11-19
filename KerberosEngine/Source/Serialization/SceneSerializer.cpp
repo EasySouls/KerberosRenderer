@@ -8,6 +8,7 @@
 #include "Scene/Components/AudioComponents.hpp"
 #include "Scene/Components/ParticleComponents.hpp"
 #include "Scene/Components/PhysicsComponents.hpp"
+#include "Scene/Components/TerrainComponents.hpp"
 #include "Scene/Entity.hpp"
 #include "Scripting/ScriptClass.hpp"
 #include "Scripting/ScriptEngine.hpp"
@@ -453,6 +454,59 @@ static void SerializeEntity(YAML::Emitter& out, const Entity entity)
         out << YAML::Key << "EndSize" << YAML::Value << particleEmitter.EndSize;
         out << YAML::Key << "SubUVGrid" << YAML::Value << particleEmitter.SubUVGrid;
         out << YAML::Key << "ParticleTexture" << YAML::Value << particleEmitter.ParticleTexture;
+        out << YAML::EndMap;
+    }
+
+    if (entity.HasComponent<GrassFieldComponent>()) {
+        out << YAML::Key << "GrassFieldComponent";
+        out << YAML::BeginMap;
+        const auto& field = entity.GetComponent<GrassFieldComponent>();
+
+        out << YAML::Key << "Size" << YAML::Value << field.Size;
+        out << YAML::Key << "Density" << YAML::Value << field.Density;
+        out << YAML::Key << "BladeHeight" << YAML::Value << field.BladeHeight;
+        out << YAML::Key << "BladeWidth" << YAML::Value << field.BladeWidth;
+        out << YAML::Key << "BladeCurvature" << YAML::Value << field.BladeCurvature;
+        out << YAML::Key << "BladeSegments" << YAML::Value << field.BladeSegments;
+        out << YAML::Key << "BaseColor" << YAML::Value << field.BaseColor;
+        out << YAML::Key << "TipColor" << YAML::Value << field.TipColor;
+        out << YAML::Key << "ColorVariation" << YAML::Value << field.ColorVariation;
+        out << YAML::Key << "WindStrength" << YAML::Value << field.WindStrength;
+        out << YAML::Key << "WindSpeed" << YAML::Value << field.WindSpeed;
+        out << YAML::Key << "GustStrength" << YAML::Value << field.GustStrength;
+        out << YAML::Key << "FlutterStrength" << YAML::Value << field.FlutterStrength;
+        out << YAML::Key << "InteractionRadius" << YAML::Value << field.InteractionRadius;
+        out << YAML::Key << "InteractionStrength" << YAML::Value << field.InteractionStrength;
+        out << YAML::Key << "RecoveryRate" << YAML::Value << field.RecoveryRate;
+        out << YAML::Key << "LOD0Distance" << YAML::Value << field.LOD0Distance;
+        out << YAML::Key << "LOD1Distance" << YAML::Value << field.LOD1Distance;
+        out << YAML::Key << "CullDistance" << YAML::Value << field.CullDistance;
+        out << YAML::Key << "GroundSource" << YAML::Value << static_cast<int>(field.GroundSource);
+        out << YAML::Key << "PlaneUseEntityHeight" << YAML::Value << field.PlaneUseEntityHeight;
+        out << YAML::Key << "PlaneY" << YAML::Value << field.PlaneY;
+        out << YAML::Key << "Heightmap" << YAML::Value << field.Heightmap;
+        out << YAML::Key << "HeightmapWorldSize" << YAML::Value << field.HeightmapWorldSize;
+        out << YAML::Key << "HeightScale" << YAML::Value << field.HeightScale;
+        out << YAML::Key << "HeightOffset" << YAML::Value << field.HeightOffset;
+        out << YAML::Key << "HeightmapFlipY" << YAML::Value << field.HeightmapFlipY;
+        out << YAML::Key << "HeightmapClampToEdge" << YAML::Value << field.HeightmapClampToEdge;
+        out << YAML::Key << "GroundMesh" << YAML::Value << field.GroundMesh;
+        out << YAML::Key << "DensityMask" << YAML::Value << field.DensityMask;
+        out << YAML::Key << "BakeResolution" << YAML::Value << field.BakeResolution;
+        out << YAML::Key << "Seed" << YAML::Value << field.Seed;
+        out << YAML::Key << "Enabled" << YAML::Value << field.Enabled;
+        out << YAML::EndMap;
+    }
+
+    if (entity.HasComponent<GrassInteractorComponent>()) {
+        out << YAML::Key << "GrassInteractorComponent";
+        out << YAML::BeginMap;
+        const auto& interactor = entity.GetComponent<GrassInteractorComponent>();
+        out << YAML::Key << "Radius" << YAML::Value << interactor.Radius;
+        out << YAML::Key << "Height" << YAML::Value << interactor.Height;
+        out << YAML::Key << "Strength" << YAML::Value << interactor.Strength;
+        out << YAML::Key << "AffectWhenStill" << YAML::Value << interactor.AffectWhenStill;
+        out << YAML::Key << "Enabled" << YAML::Value << interactor.Enabled;
         out << YAML::EndMap;
     }
 
@@ -970,6 +1024,61 @@ Entity SceneSerializer::DeserializeEntity(const Ref<Scene>& scene, const YAML::N
         particleEmitter.SubUVGrid = particleEmitterComponent["SubUVGrid"].as<glm::vec2>();
         particleEmitter.ParticleTexture =
             AssetHandle(particleEmitterComponent["ParticleTexture"].as<uint64_t>());
+    }
+
+    if (auto grassFieldComponent = node["GrassFieldComponent"]) {
+        auto& field = deserializedEntity.AddComponent<GrassFieldComponent>();
+
+        field.Size = grassFieldComponent["Size"].as<glm::vec2>(field.Size);
+        field.Density = grassFieldComponent["Density"].as<float>(field.Density);
+        field.BladeHeight = grassFieldComponent["BladeHeight"].as<float>(field.BladeHeight);
+        field.BladeWidth = grassFieldComponent["BladeWidth"].as<float>(field.BladeWidth);
+        field.BladeCurvature = grassFieldComponent["BladeCurvature"].as<float>(field.BladeCurvature);
+        field.BladeSegments = grassFieldComponent["BladeSegments"].as<uint32_t>(field.BladeSegments);
+        field.BaseColor = grassFieldComponent["BaseColor"].as<glm::vec4>(field.BaseColor);
+        field.TipColor = grassFieldComponent["TipColor"].as<glm::vec4>(field.TipColor);
+        field.ColorVariation = grassFieldComponent["ColorVariation"].as<float>(field.ColorVariation);
+        field.WindStrength = grassFieldComponent["WindStrength"].as<float>(field.WindStrength);
+        field.WindSpeed = grassFieldComponent["WindSpeed"].as<float>(field.WindSpeed);
+        field.GustStrength = grassFieldComponent["GustStrength"].as<float>(field.GustStrength);
+        field.FlutterStrength = grassFieldComponent["FlutterStrength"].as<float>(field.FlutterStrength);
+        field.InteractionRadius =
+            grassFieldComponent["InteractionRadius"].as<float>(field.InteractionRadius);
+        field.InteractionStrength =
+            grassFieldComponent["InteractionStrength"].as<float>(field.InteractionStrength);
+        field.RecoveryRate = grassFieldComponent["RecoveryRate"].as<float>(field.RecoveryRate);
+        field.LOD0Distance = grassFieldComponent["LOD0Distance"].as<float>(field.LOD0Distance);
+        field.LOD1Distance = grassFieldComponent["LOD1Distance"].as<float>(field.LOD1Distance);
+        field.CullDistance = grassFieldComponent["CullDistance"].as<float>(field.CullDistance);
+        field.GroundSource = static_cast<GrassGroundSource>(
+            grassFieldComponent["GroundSource"].as<int>(static_cast<int>(field.GroundSource)));
+        field.PlaneUseEntityHeight =
+            grassFieldComponent["PlaneUseEntityHeight"].as<bool>(field.PlaneUseEntityHeight);
+        field.PlaneY = grassFieldComponent["PlaneY"].as<float>(field.PlaneY);
+        field.Heightmap = AssetHandle(grassFieldComponent["Heightmap"].as<uint64_t>(0));
+        field.HeightmapWorldSize =
+            grassFieldComponent["HeightmapWorldSize"].as<glm::vec2>(field.HeightmapWorldSize);
+        field.HeightScale = grassFieldComponent["HeightScale"].as<float>(field.HeightScale);
+        field.HeightOffset = grassFieldComponent["HeightOffset"].as<float>(field.HeightOffset);
+        field.HeightmapFlipY = grassFieldComponent["HeightmapFlipY"].as<bool>(field.HeightmapFlipY);
+        field.HeightmapClampToEdge =
+            grassFieldComponent["HeightmapClampToEdge"].as<bool>(field.HeightmapClampToEdge);
+        field.GroundMesh = AssetHandle(grassFieldComponent["GroundMesh"].as<uint64_t>(0));
+        field.DensityMask = AssetHandle(grassFieldComponent["DensityMask"].as<uint64_t>(0));
+        field.BakeResolution =
+            grassFieldComponent["BakeResolution"].as<uint32_t>(field.BakeResolution);
+        field.Seed = grassFieldComponent["Seed"].as<uint32_t>(field.Seed);
+        field.Enabled = grassFieldComponent["Enabled"].as<bool>(field.Enabled);
+    }
+
+    if (auto grassInteractorComponent = node["GrassInteractorComponent"]) {
+        auto& interactor = deserializedEntity.AddComponent<GrassInteractorComponent>();
+        interactor.Radius = grassInteractorComponent["Radius"].as<float>(interactor.Radius);
+        interactor.Height = grassInteractorComponent["Height"].as<float>(interactor.Height);
+        interactor.Strength = grassInteractorComponent["Strength"].as<float>(interactor.Strength);
+        interactor.AffectWhenStill =
+            grassInteractorComponent["AffectWhenStill"].as<bool>(interactor.AffectWhenStill);
+        interactor.Enabled = grassInteractorComponent["Enabled"].as<bool>(interactor.Enabled);
     }
 
     if (auto prefabInstanceComponent = node["PrefabInstanceComponent"]) {

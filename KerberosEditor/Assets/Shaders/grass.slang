@@ -1,130 +1,186 @@
-public struct VertexOut {
-    public float4 position : SV_Position; 
-    public float3 normal   : NORMAL;
-    public float2 uv       : TEXCOORD0;
+public struct GrassChunk
+{
+    public float4 CenterAndRadius; // xyz = world center, w = bounding radius
+    public float4 BoundsMin;       // xyz = world min, w = average density
+    public float4 BoundsMax;       // xyz = world max, w = reserved
+    public float4 Params;          // x = seed, y = candidate blades, z = lod0, w = lod1
 };
 
-public struct GrassPayload {
-    public uint chunkID;
-    public float3 chunkCenter;
-    public uint lodLevel; // 0 = high detail, 1 = low detail
-};
-
-struct GrassConstants {
-    float4x4 ViewProj;
-    float time;
+struct GrassConstants
+{
+    float4x4 viewProjMatrix;
+    float4 fieldOriginSize; // xz = world origin, zw = world size
+    float4 fieldAxisX;      // xy = unit world XZ axis for local +X
+    float4 fieldAxisZ;      // xy = unit world XZ axis for local +Z
+    float4 fieldParams;     // x = min height, y = max height, z = density scale, w = time
 };
 
 [[vk::push_constant]]
 GrassConstants Constants;
 
-StructuredBuffer<float4> ChunkBounds;
+[[vk::binding(0, 0)]]
+StructuredBuffer<GrassChunk> Chunks;
 
-bool isInsideFrustum(float4 bounds) {
-    // TODO: Check the bounds against the camera's frustum planes
-    return true;
+[[vk::binding(1, 0)]]
+Texture2D<float4> HeightNormal;
+
+[[vk::binding(2, 0)]]
+Texture2D<float4> DensityMap;
+
+[[vk::binding(3, 0)]]
+SamplerState LinearClampSampler;
+
+public struct VertexOut
+{
+    public float4 position : SV_Position;
+    public float3 normal : NORMAL;
+    public float2 uv : TEXCOORD0;
+    public float density : TEXCOORD1;
+};
+
+public struct GrassPayload
+{
+    public uint chunkIndex;
+};
+
+static const uint BLADES_PER_GROUP = 64;
+static const uint MAX_VERTICES = BLADES_PER_GROUP * 3;
+static const uint MAX_PRIMITIVES = BLADES_PER_GROUP;
+
+uint Hash(uint x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352d;
+    x ^= x >> 15;
+    x *= 0x846ca68b;
+    x ^= x >> 16;
+    return x;
 }
 
-groupshared GrassPayload payload;
+float Rand(uint seed)
+{
+    return (Hash(seed) & 0x00FFFFFF) / 16777216.0;
+}
+
+float2 WorldXZToLocalUV(float2 worldXZ)
+{
+    const float2 delta = worldXZ - Constants.fieldOriginSize.xy;
+    const float2 size = max(Constants.fieldOriginSize.zw, float2(0.0001, 0.0001));
+    return float2(
+        dot(delta, Constants.fieldAxisX.xy) / size.x + 0.5,
+        dot(delta, Constants.fieldAxisZ.xy) / size.y + 0.5);
+}
 
 [shader("amplification")]
-[numthreads(32, 1, 1)] // 32 chunks evaluated per workgroup
-void taskMain(
-    uint3 dispatchThreadID: SV_DispatchThreadID,
-    uint localID: SV_GroupIndex
-) {
-    uint chunkID = dispatchThreadID.x;
+[numthreads(1, 1, 1)]
+void taskMain(uint3 dispatchThreadID : SV_DispatchThreadID)
+{
+    const uint chunkIndex = dispatchThreadID.x;
+    const GrassChunk chunk = Chunks[chunkIndex];
+    const uint bladeCount = (uint)max(chunk.Params.y, 0.0);
 
-    float4 bounds = ChunkBounds[chunkID];
+    if (bladeCount == 0)
+        return;
 
-    bool isVisible = isInsideFrustum(bounds);
+    GrassPayload payload;
+    payload.chunkIndex = chunkIndex;
 
-    if (localID == 0) {
-        payload.chunkID = chunkID;
-        payload.chunkCenter = bounds.xyz;
-        payload.lodLevel = 0;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    uint dispatchX = isVisible ? 1 : 0;
-    DispatchMesh(dispatchX, 1, 1, payload);
-}
-
-static const uint MAX_VERTICES = 256;
-static const uint MAX_PRIMITIVES = 128;
-
-float3 calculateBladeOffset(uint localID) {
-    // Simple offset based on localID to spread blades within a chunk
-    float angle = (localID / 64.0) * 6.28318530718; // 2 * PI
-    float radius = 0.5;                             // Spread radius
-    return float3(cos(angle) * radius, 0, sin(angle) * radius);
-}
-
-float3 calculateWind(float3 position) {
-    // Simple wind effect based on time and position
-    float windStrength = 0.1;
-    float windFrequency = 1.0;
-    return float3(sin(Constants.time * windFrequency + position.x) * windStrength, 0, 0);
+    const uint groupCount = (bladeCount + BLADES_PER_GROUP - 1) / BLADES_PER_GROUP;
+    DispatchMesh(groupCount, 1, 1, payload);
 }
 
 [shader("mesh")]
-[numthreads(64, 1, 1)]
+[numthreads(BLADES_PER_GROUP, 1, 1)]
 [outputtopology("triangle")]
 void meshMain(
     in payload GrassPayload payload,
-    uint localID: SV_GroupIndex,
+    uint localID : SV_GroupIndex,
+    uint groupID : SV_GroupID,
     OutputVertices<VertexOut, MAX_VERTICES> verts,
-    OutputIndices<uint3, MAX_PRIMITIVES> tris
-) {
-    // 1. Tell the GPU how much geometry this specific workgroup will output.
-    // Must be called once before writing to verts/tris!
-    // E.g., 64 blades * 3 vertices per blade = 192 vertices, 64 triangles.
-    SetMeshOutputCounts(192, 64);
+    OutputIndices<uint3, MAX_PRIMITIVES> tris)
+{
+    const GrassChunk chunk = Chunks[payload.chunkIndex];
+    const uint bladeCount = (uint)max(chunk.Params.y, 0.0);
+    const uint groupFirst = groupID * BLADES_PER_GROUP;
+    const uint active = bladeCount > groupFirst
+        ? min(BLADES_PER_GROUP, bladeCount - groupFirst)
+        : 0;
 
-    // 2. Procedurally generate the grass blade for this specific thread
-    float3 rootPos = payload.chunkCenter + calculateBladeOffset(localID);
+    if (localID == 0)
+        SetMeshOutputCounts(active * 3, active);
 
-    // Add wind bending based on root position and time
-    float3 windOffset = calculateWind(rootPos);
+    GroupMemoryBarrierWithGroupSync();
 
-    // 3. Write Vertices
-    uint vOffset = localID * 3;
+    if (active == 0 || localID >= active)
+        return;
 
-    VertexOut v0, v1, v2;
-    v0.position = mul(Constants.ViewProj, float4(rootPos + float3(-0.1, 0, 0), 1.0));
-    v1.position = mul(Constants.ViewProj, float4(rootPos + float3(0.1, 0, 0), 1.0));
-    // The tip of the blade moves with the wind
-    v2.position = mul(Constants.ViewProj, float4(rootPos + float3(0, 1.0, 0) + windOffset, 1.0));
+    const uint bladeIndex = groupFirst + localID;
 
-    v0.uv = float2(0, 0); v0.normal = float3(0, 0, 1);
-    v1.uv = float2(1, 0); v1.normal = float3(0, 0, 1);
-    v2.uv = float2(0.5, 1); v2.normal = float3(0, 0, 1);
+    // Spread candidates inside the baked chunk bounds.
+    const float2 rel = float2(Rand(bladeIndex * 2 + 1), Rand(bladeIndex * 2 + 2));
+    const float2 worldXZ = lerp(chunk.BoundsMin.xz, chunk.BoundsMax.xz, rel);
+    const float2 uv = WorldXZToLocalUV(worldXZ);
 
-    verts[vOffset + 0] = v0;
-    verts[vOffset + 1] = v1;
-    verts[vOffset + 2] = v2;
+    const float4 heightNormal = HeightNormal.SampleLevel(LinearClampSampler, uv, 0);
+    const float density = saturate(DensityMap.SampleLevel(LinearClampSampler, uv, 0).r);
 
-    // 4. Write Indices (connecting the vertices into a triangle)
-    uint tOffset = localID;
-    tris[tOffset] = uint3(vOffset + 0, vOffset + 1, vOffset + 2);
+    const float3 groundNormal = normalize(heightNormal.yzw);
+    const float3 up = normalize(lerp(float3(0, 1, 0), groundNormal, 0.7));
+    const float3 side = normalize(cross(up, float3(0.31, 0.0, 1.0)));
+
+    const float height = 0.65 * max(density, 0.15);
+    const float3 root = float3(worldXZ.x, heightNormal.x, worldXZ.y);
+    const float3 wind = float3(
+        sin(Constants.fieldParams.w * 1.3 + root.x * 0.7) * 0.12,
+        0.0,
+        cos(Constants.fieldParams.w * 1.1 + root.z * 0.5) * 0.12) * density;
+
+    VertexOut v0;
+    VertexOut v1;
+    VertexOut v2;
+
+    v0.position = mul(Constants.viewProjMatrix, float4(root, 1.0));
+    v1.position = mul(Constants.viewProjMatrix, float4(root + side * 0.035, 1.0));
+    v2.position = mul(Constants.viewProjMatrix, float4(root + up * height + wind, 1.0));
+
+    v0.uv = float2(0.0, 0.0);
+    v1.uv = float2(1.0, 0.0);
+    v2.uv = float2(0.5, 1.0);
+
+    v0.normal = groundNormal;
+    v1.normal = groundNormal;
+    v2.normal = up;
+
+    v0.density = density;
+    v1.density = density;
+    v2.density = density;
+
+    const uint vertexOffset = localID * 3;
+    verts[vertexOffset + 0] = v0;
+    verts[vertexOffset + 1] = v1;
+    verts[vertexOffset + 2] = v2;
+
+    tris[localID] = uint3(vertexOffset + 0, vertexOffset + 1, vertexOffset + 2);
 }
 
-struct FragmentOut {
+struct FragmentOut
+{
     float4 color : SV_Target0;
 };
 
 [shader("fragment")]
-FragmentOut fragmentMain(VertexOut input) {
+FragmentOut fragmentMain(VertexOut input)
+{
     FragmentOut output;
 
-    // You now have access to the interpolated normal and UV!
-    float3 lightDir = normalize(float3(0.5, -1.0, 0.5));
-    float ndotl = max(dot(input.normal, -lightDir), 0.2);
+    const float3 baseColor = float3(0.04, 0.10, 0.025);
+    const float3 tipColor = float3(0.30, 0.55, 0.14);
+    float3 albedo = lerp(baseColor, tipColor, saturate(input.uv.y));
+    albedo *= 0.45 + 0.55 * saturate(input.density);
 
-    // Sample a grass texture or just use color math
-    float3 grassColor = float3(0.1, 0.8, 0.2) * ndotl;
+    const float3 lightDir = normalize(float3(0.5, 1.0, 0.3));
+    const float ndotl = max(dot(normalize(input.normal), lightDir), 0.2);
 
-    output.color = float4(grassColor, 1.0);
+    output.color = float4(albedo * ndotl, 1.0);
     return output;
 }

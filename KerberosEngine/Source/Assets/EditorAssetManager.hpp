@@ -29,6 +29,8 @@ namespace Kerberos
 
 		AssetType GetAssetType(AssetHandle handle) const override;
 
+		std::optional<std::filesystem::path> GetArtifactPath(AssetHandle handle) const override;
+
 		/**
 		 * Imports an asset from the given filepath.
 		 * If the asset is already in the registry, it will return the existing handle,

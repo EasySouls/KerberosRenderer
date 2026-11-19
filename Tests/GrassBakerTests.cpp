@@ -1,4 +1,5 @@
 #include "Renderer/Terrain/GrassBaker.hpp"
+#include "Renderer/Terrain/GrassFieldBakeService.hpp"
 #include "Renderer/Terrain/GrassFieldFootprint.hpp"
 #include "Renderer/Terrain/GrassGroundSampler.hpp"
 #include "Renderer/Terrain/GrassGroundSamplerFactory.hpp"
@@ -7,6 +8,11 @@
 #include "Renderer/Terrain/MeshGroundSampler.hpp"
 #include "Renderer/Terrain/PlaneGroundSampler.hpp"
 #include "Renderer/Textures/HeightmapLoader.hpp"
+#include "Scene/Components.hpp"
+#include "Scene/Entity.hpp"
+#include "Scene/Scene.hpp"
+#include "Scene/Components/TerrainComponents.hpp"
+#include "Serialization/SceneSerializer.hpp"
 
 #include <gtest/gtest.h>
 
@@ -544,4 +550,114 @@ TEST(GrassGroundSamplerFactory, ExplicitMissingHeightmapFails)
 
     EXPECT_EQ(sampler, nullptr);
     EXPECT_FALSE(error.empty());
+}
+
+TEST(GrassFieldBakeService, BakesPlaneField)
+{
+    const Ref<Scene> scene = CreateRef<Scene>();
+    Entity entity = scene->CreateEntity("Grass Field");
+
+    GrassFieldComponent& field = entity.AddComponent<GrassFieldComponent>();
+    field.GroundSource = GrassGroundSource::Plane;
+    field.PlaneUseEntityHeight = false;
+    field.PlaneY = 3.0f;
+    field.Size = glm::vec2(20.0f, 20.0f);
+    field.BakeResolution = 32;
+    field.Seed = 7;
+
+    GrassFieldBakeService service;
+    service.Update(scene);
+
+    const auto& bakedFields = service.GetBakedFields();
+    ASSERT_EQ(bakedFields.size(), 1u);
+
+    const auto it = bakedFields.find(entity.GetUUID());
+    ASSERT_NE(it, bakedFields.end());
+    ASSERT_TRUE(it->second.Success) << it->second.Error;
+    EXPECT_FALSE(it->second.Chunks.empty());
+
+    const glm::vec4 center = it->second.Heightfield.SampleWorld(glm::vec2(0.0f));
+    EXPECT_NEAR(center.x, 3.0f, 1.0e-4f);
+    EXPECT_NEAR(center.z, 1.0f, 1.0e-4f);
+}
+
+TEST(GrassFieldBakeService, SkipsDisabledFields)
+{
+    const Ref<Scene> scene = CreateRef<Scene>();
+    Entity entity = scene->CreateEntity("Disabled Grass");
+
+    GrassFieldComponent& field = entity.AddComponent<GrassFieldComponent>();
+    field.GroundSource = GrassGroundSource::Plane;
+    field.Enabled = false;
+
+    GrassFieldBakeService service;
+    service.Update(scene);
+
+    EXPECT_TRUE(service.GetBakedFields().empty());
+}
+
+TEST(GrassFieldBakeService, MarkDirtyRebakes)
+{
+    const Ref<Scene> scene = CreateRef<Scene>();
+    Entity entity = scene->CreateEntity("Grass Field");
+
+    GrassFieldComponent& field = entity.AddComponent<GrassFieldComponent>();
+    field.GroundSource = GrassGroundSource::Plane;
+    field.PlaneUseEntityHeight = false;
+    field.PlaneY = 1.0f;
+    field.Size = glm::vec2(10.0f, 10.0f);
+    field.BakeResolution = 16;
+
+    GrassFieldBakeService service;
+    service.Update(scene);
+    const uint64_t firstRevision = service.GetRevision();
+
+    service.MarkDirty(entity.GetUUID());
+    service.Update(scene);
+
+    EXPECT_GT(service.GetRevision(), firstRevision);
+}
+
+TEST(GrassFieldBakeService, SerializesGrassFieldComponent)
+{
+    const Ref<Scene> sourceScene = CreateRef<Scene>();
+    Entity entity = sourceScene->CreateEntity("Grass Field");
+
+    GrassFieldComponent& field = entity.AddComponent<GrassFieldComponent>();
+    field.Size = glm::vec2(12.0f, 34.0f);
+    field.Density = 31.0f;
+    field.GroundSource = GrassGroundSource::Heightmap;
+    field.PlaneUseEntityHeight = false;
+    field.PlaneY = 7.5f;
+    field.HeightmapWorldSize = glm::vec2(80.0f, 90.0f);
+    field.HeightScale = 2.5f;
+    field.HeightOffset = 1.25f;
+    field.HeightmapFlipY = false;
+    field.HeightmapClampToEdge = false;
+    field.BakeResolution = 256;
+    field.Seed = 42;
+    field.Enabled = false;
+
+    const std::string blob = SceneSerializer::SerializeEntitySubtree(sourceScene, entity);
+
+    const Ref<Scene> targetScene = CreateRef<Scene>();
+    const Entity restored = SceneSerializer::DeserializeEntitySubtree(targetScene, blob);
+
+    ASSERT_TRUE(restored);
+    ASSERT_TRUE(restored.HasComponent<GrassFieldComponent>());
+
+    const GrassFieldComponent& restoredField = restored.GetComponent<GrassFieldComponent>();
+    EXPECT_EQ(restoredField.Size, field.Size);
+    EXPECT_FLOAT_EQ(restoredField.Density, field.Density);
+    EXPECT_EQ(restoredField.GroundSource, GrassGroundSource::Heightmap);
+    EXPECT_FALSE(restoredField.PlaneUseEntityHeight);
+    EXPECT_FLOAT_EQ(restoredField.PlaneY, field.PlaneY);
+    EXPECT_EQ(restoredField.HeightmapWorldSize, field.HeightmapWorldSize);
+    EXPECT_FLOAT_EQ(restoredField.HeightScale, field.HeightScale);
+    EXPECT_FLOAT_EQ(restoredField.HeightOffset, field.HeightOffset);
+    EXPECT_FALSE(restoredField.HeightmapFlipY);
+    EXPECT_FALSE(restoredField.HeightmapClampToEdge);
+    EXPECT_EQ(restoredField.BakeResolution, field.BakeResolution);
+    EXPECT_EQ(restoredField.Seed, field.Seed);
+    EXPECT_FALSE(restoredField.Enabled);
 }

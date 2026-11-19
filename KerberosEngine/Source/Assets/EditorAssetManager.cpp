@@ -453,6 +453,23 @@ namespace Kerberos
 		return GetMetadata(handle).Type;
 	}
 
+	std::optional<std::filesystem::path> EditorAssetManager::GetArtifactPath(const AssetHandle handle) const
+	{
+		if (!handle.IsValid() || !m_AssetRegistry.Contains(handle))
+			return std::nullopt;
+
+		const AssetMetadata& metadata = m_AssetRegistry.Get(handle);
+		if (metadata.LibraryPath.empty())
+			return std::nullopt;
+
+		if (metadata.LibraryPath.is_absolute())
+			return metadata.LibraryPath;
+
+		const std::filesystem::path& cacheRoot =
+			metadata.SourceRoot == AssetSourceRoot::Engine ? m_EngineCacheRoot : m_CacheRoot;
+		return cacheRoot / metadata.LibraryPath;
+	}
+
 	AssetHandle EditorAssetManager::ImportAsset(const std::filesystem::path& filepath)
     {
         KBR_TRACY_FUNCTION();

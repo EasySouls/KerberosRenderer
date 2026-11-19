@@ -8,6 +8,7 @@
 #include "Components/ParticleComponents.hpp"
 #include "Components/AnimationComponents.hpp"
 #include "Components/AIComponents.hpp"
+#include "Components/TerrainComponents.hpp"
 #include "Application.hpp"
 #include "Assets/AssetManager.hpp"
 #include "Assets/Prefab.hpp"
@@ -648,6 +649,14 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 		{
 			newEntity.AddComponent<RagdollComponent>(entity.GetComponent<RagdollComponent>());
 		}
+        if (entity.HasComponent<GrassFieldComponent>())
+        {
+            newEntity.AddComponent<GrassFieldComponent>(entity.GetComponent<GrassFieldComponent>());
+        }
+        if (entity.HasComponent<GrassInteractorComponent>())
+        {
+            newEntity.AddComponent<GrassInteractorComponent>(entity.GetComponent<GrassInteractorComponent>());
+        }
         if (entity.HasComponent<AIBlackboardComponent>())
         {
             newEntity.AddComponent<AIBlackboardComponent>(entity.GetComponent<AIBlackboardComponent>());
@@ -1027,6 +1036,10 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 		}
 		if (sourceRegistry.all_of<RagdollComponent>(sourceEntity))
 			newEntity.AddComponent<RagdollComponent>(sourceRegistry.get<RagdollComponent>(sourceEntity));
+		if (sourceRegistry.all_of<GrassFieldComponent>(sourceEntity))
+			newEntity.AddComponent<GrassFieldComponent>(sourceRegistry.get<GrassFieldComponent>(sourceEntity));
+		if (sourceRegistry.all_of<GrassInteractorComponent>(sourceEntity))
+			newEntity.AddComponent<GrassInteractorComponent>(sourceRegistry.get<GrassInteractorComponent>(sourceEntity));
 		if (sourceRegistry.all_of<SocketComponent>(sourceEntity))
 			newEntity.AddComponent<SocketComponent>(sourceRegistry.get<SocketComponent>(sourceEntity));
 		if (sourceRegistry.all_of<JointComponent>(sourceEntity))
@@ -1620,6 +1633,16 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 
 	template <>
 	void Scene::OnComponentAdded<ParticleEmitterComponent>(Entity, ParticleEmitterComponent&)
+	{
+	}
+
+	template <>
+	void Scene::OnComponentAdded<GrassFieldComponent>(Entity, GrassFieldComponent&)
+	{
+	}
+
+	template <>
+	void Scene::OnComponentAdded<GrassInteractorComponent>(Entity, GrassInteractorComponent&)
 	{
 	}
 

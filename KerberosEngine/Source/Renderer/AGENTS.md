@@ -1171,12 +1171,25 @@ sampler's `FlipY` and verify orientation with a 2x2 known-value test.
 
 ## Current integration state
 
-The samplers and baker are CPU-only and unit-tested. They are not yet wired
-to `GrassSystem` texture uploads, the interaction map, or the editor. When
-wiring them, resolve the heightmap asset path (or add a CPU-readable heightmap
-asset) on the main thread, run the bake off the render thread, and upload the
-heightfield/density/chunks on the render thread with deferred destruction.
-Keep this file synchronized when that changes.
+`GrassFieldBakeService` scans the scene, resolves the heightmap artifact
+through `AssetManager::GetArtifactPath` (or builds world-space mesh triangles),
+selects a sampler, and bakes new/dirty fields. `GrassSystem::BeginFrame` runs
+the service and uploads a new revision:
+
+- `GrassHeightField.Texels` -> `RGBA32F` sampled texture (height + normal),
+- `DensityRGBA8` -> `RGBA8` sampled texture,
+- `GrassChunk` list -> per-field storage buffer,
+- per-field descriptor set + field constants.
+
+`GrassSystem` draws one task workgroup per chunk and consumes the heightfield
+and density in `grass.slang`; the blade geometry is still a debug-quality pass
+(no full LOD, masks, interaction, or lighting integration). Uploads currently
+use a device-wide `WaitIdle` when the bake revision changes; keep that bounded
+and move it to deferred/worker baking when the pipeline grows.
+
+Still future work: async bake, editor authoring/rebake UI, interaction map,
+real blade geometry/LOD, and grass lighting/shadows. Keep this file
+synchronized when those land.
 
 ## Validation
 
@@ -1187,6 +1200,10 @@ cmake --build --preset vs2026-debug
 
 `Tests/GrassBakerTests.cpp` covers footprint mapping, bilinear heightfield
 sampling, plane/heightmap/mesh behavior, source equivalence, slope normals,
-slope density rejection, chunk generation, determinism, holes, and the
-sampler factory. Run `KerberosEngineTests --gtest_filter=Grass*`.
+slope density rejection, chunk generation, determinism, holes, the sampler
+factory, plane-field baking through `GrassFieldBakeService`, disabled/dirty
+field handling, and `GrassFieldComponent` subtree serialization. Run
+`KerberosEngineTests --gtest_filter=Grass*`. Compile `grass.slang` with both
+the runtime path and `compile_shaders.bat` after shader edits; the task/mesh
+stages are cached separately (`grass_task`, `grass_mesh`, `grass_fragment`).
 

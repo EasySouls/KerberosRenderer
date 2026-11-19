@@ -11,6 +11,7 @@
 #include <span>
 #include <type_traits>
 #include <memory>
+#include <filesystem>
 
 namespace Kerberos {
 
@@ -67,6 +68,11 @@ public:
 	static bool IsAssetLoaded(const AssetHandle handle)
 	{
 		return Project::GetActive()->GetAssetManager()->IsAssetLoaded(handle);
+	}
+
+	static std::optional<std::filesystem::path> GetArtifactPath(const AssetHandle handle)
+	{
+		return Project::GetActive()->GetAssetManager()->GetArtifactPath(handle);
 	}
 
 	static const AssetRegistry& GetAssetRegistry()

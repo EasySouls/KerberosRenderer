@@ -329,6 +329,10 @@ state, and intentionally does not copy `NativeScriptComponent` runtime
 instances. The scene serializer persists `JointComponent`, `SkeletonComponent`,
 `SkinnedMeshComponent`, `AnimatorComponent`, and `RagdollComponent`; legacy
 `AnimationComponent` records are migrated to a single-clip animator on load.
+It also persists `GrassFieldComponent` and `GrassInteractorComponent` authored
+fields, including ground source, heightmap/mesh handles, bake resolution,
+and interactor tuning; baked GPU data is runtime state owned by
+`GrassFieldBakeService`/`GrassSystem`, not serialized.
 `RagdollComponent` serializes only authored setup; runtime bodies and
 constraints belong to `Scene::RagdollSystem` and are recreated on simulation
 start.

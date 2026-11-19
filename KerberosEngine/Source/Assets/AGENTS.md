@@ -356,6 +356,13 @@ switch. `ImportSource`/build operations are the only source ingestion path;
 the returned root handle represents the imported prefab or other imported
 artifact, not a live source-file object.
 
+`AssetManagerBase::GetArtifactPath(handle)` resolves the imported cache
+artifact (`LibraryPath` against the editor/runtime cache root, or the runtime
+resolver's resolved path). It is the supported path for CPU consumers that
+must read imported data directly instead of using a loaded GPU asset, such as
+heightmap baking. It returns an empty path for invalid handles, missing
+artifacts, and sources without a payload.
+
 `RuntimeAssetManager` owns a registry snapshot and resolves runtime entries
 only through their imported `LibraryPath`. It must not retain an editor-manager
 pointer, fall back to `Filepath`, invoke source importers, or mutate metadata.

@@ -4,8 +4,10 @@
 #include "Assets/AssetRegistry.hpp"
 #include "Core/Core.hpp"
 
+#include <filesystem>
 #include <map>
 #include <span>
+#include <optional>
 
 namespace Kerberos
 {
@@ -27,6 +29,12 @@ namespace Kerberos
 		virtual bool IsAssetLoaded(AssetHandle handle) const = 0;
 
 		virtual AssetType GetAssetType(AssetHandle handle) const = 0;
+
+        /**
+        * Resolves the imported cache artifact path for an asset handle.
+		* Returns empty when the asset is invalid or has no artifact.
+        */
+		virtual std::optional<std::filesystem::path> GetArtifactPath(AssetHandle handle) const = 0;
 
 		virtual const AssetRegistry& GetAssetRegistry() const = 0;
 

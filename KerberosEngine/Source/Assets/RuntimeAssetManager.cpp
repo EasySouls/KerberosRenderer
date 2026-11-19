@@ -76,4 +76,13 @@ AssetType RuntimeAssetManager::GetAssetType(const AssetHandle handle) const
 	return m_Registry.Get(handle).Type;
 }
 
+std::optional<std::filesystem::path> RuntimeAssetManager::GetArtifactPath(const AssetHandle handle) const
+{
+	if (!IsAssetHandleValid(handle))
+		return std::nullopt;
+
+	const auto location = m_Resolver.Resolve(handle);
+	return location ? std::optional(location->Path) : std::nullopt;
+}
+
 }
