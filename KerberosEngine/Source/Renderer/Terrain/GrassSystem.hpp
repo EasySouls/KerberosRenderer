@@ -47,6 +47,11 @@ public:
 	/// Must run on the render thread before the render graph is rebuilt.
 	void BeginFrame(const Ref<Scene>& scene);
 
+	/// Marks one authored field for rebake on the next BeginFrame.
+	void MarkFieldDirty(UUID entity);
+	/// Marks every authored field for rebake on the next BeginFrame.
+	void MarkAllDirty();
+
 	void RecordDraw(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex, const GrassConstants& constants);
 
 private:

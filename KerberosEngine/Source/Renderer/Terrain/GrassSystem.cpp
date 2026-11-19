@@ -59,6 +59,16 @@ namespace Kerberos
 			UploadBakedFields();
 	}
 
+	void GrassSystem::MarkFieldDirty(const UUID entity)
+	{
+		m_BakeService.MarkDirty(entity);
+	}
+
+	void GrassSystem::MarkAllDirty()
+	{
+		m_BakeService.MarkAllDirty();
+	}
+
 	void GrassSystem::RecordDraw(const vk::raii::CommandBuffer& cmd,
 	                             uint32_t /*frameIndex*/,
 	                             const GrassConstants& constants)

@@ -1187,9 +1187,14 @@ and density in `grass.slang`; the blade geometry is still a debug-quality pass
 use a device-wide `WaitIdle` when the bake revision changes; keep that bounded
 and move it to deferred/worker baking when the pipeline grows.
 
-Still future work: async bake, editor authoring/rebake UI, interaction map,
-real blade geometry/LOD, and grass lighting/shadows. Keep this file
-synchronized when those land.
+The editor exposes `Add Component > Grass` for `GrassFieldComponent` and
+`GrassInteractorComponent`. The Grass Field inspector edits the authored
+ground source, heightmap/mesh handles, bake resolution, blade/wind/interaction
+and LOD parameters, and marks the field dirty for rebake when an edit is
+released or the user presses `Rebake Now`.
+
+Still future work: async bake, interaction map, real blade geometry/LOD, and
+grass lighting/shadows. Keep this file synchronized when those land.
 
 ## Validation
 

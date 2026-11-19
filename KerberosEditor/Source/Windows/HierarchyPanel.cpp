@@ -11,10 +11,12 @@
 #include "Scene/Components/PhysicsComponents.hpp"
 #include "Scene/Components/AIComponents.hpp"
 #include "Scene/Components/AnimationComponents.hpp"
+#include "Scene/Components/TerrainComponents.hpp"
 #include "AI/AIKeys.hpp"
 #include "AI/AIStateTreeRegistry.hpp"
 #include "Renderer/Animation/Skeleton.hpp"
 #include "Renderer/Animation/SkeletalMesh.hpp"
+#include "Renderer/Renderer.hpp"
 #include "Scripting/ScriptClass.hpp"
 #include "Scripting/ScriptEngine.hpp"
 #include "Scripting/ScriptInstance.hpp"
@@ -39,6 +41,7 @@
 #include <filesystem>
 #include <format>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -533,6 +536,8 @@ void HierarchyPanel::DrawEntityNode(const Entity& entity)
         entityIcon = EditorIcon::ComponentSkinnedMesh;
     else if (entity.HasComponent<StaticMeshComponent>())
         entityIcon = EditorIcon::ComponentStaticMesh;
+    else if (entity.HasComponent<GrassFieldComponent>())
+        entityIcon = EditorIcon::ComponentEnvironment;
     else if (entity.HasComponent<ParticleEmitterComponent>())
         entityIcon = EditorIcon::ComponentParticles;
     else if (entity.HasComponent<AudioSource2DComponent>() || entity.HasComponent<AudioSource3DComponent>())
@@ -749,6 +754,20 @@ void HierarchyPanel::AddComponentPopup(const Entity entity)
         if (EditorIcons::MenuItem(EditorIcon::ComponentEnvironment, "Environment")) {
             AddComponentWithCheck<EnvironmentComponent>(entity);
             ImGui::CloseCurrentPopup();
+        }
+
+        EditorIcons::Draw(EditorIcon::ComponentEnvironment);
+        ImGui::SameLine(0.0f, 6.0f);
+        if (ImGui::BeginMenu("Grass")) {
+            if (EditorIcons::MenuItem(EditorIcon::ComponentEnvironment, "Grass Field")) {
+                AddComponentWithCheck<GrassFieldComponent>(entity);
+                ImGui::CloseCurrentPopup();
+            }
+            if (EditorIcons::MenuItem(EditorIcon::ComponentSphereCollider, "Grass Interactor")) {
+                AddComponentWithCheck<GrassInteractorComponent>(entity);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndMenu();
         }
 
         if (EditorIcons::MenuItem(EditorIcon::ComponentText, "Text")) {
@@ -2308,6 +2327,213 @@ void HierarchyPanel::DrawComponents(const Entity entity)
 
         if (componentDeleted) {
             entity.RemoveComponent<ParticleEmitterComponent>();
+        }
+    }
+    if (entity.HasComponent<GrassFieldComponent>())
+    {
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 6));
+        EditorIcons::Draw(EditorIcon::ComponentEnvironment);
+        ImGui::SameLine(0.0f, 4.0f);
+        const bool opened = ImGui::TreeNodeEx(
+            reinterpret_cast<void*>(typeid(GrassFieldComponent).hash_code()), treeNodeFlags, "Grass Field");
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 20.f);
+        if (ImGui::Button("+", ImVec2{ 20, 20 }))
+        {
+            ImGui::OpenPopup("ComponentSettings");
+        }
+        ImGui::PopStyleVar();
+
+        bool componentDeleted = false;
+        if (ImGui::BeginPopup("ComponentSettings"))
+        {
+            ImGui::Text("Grass Field Settings");
+            ImGui::Separator();
+            if (ImGui::MenuItem("Remove Component"))
+            {
+                componentDeleted = true;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+
+        if (opened)
+        {
+            auto& field = entity.GetComponent<GrassFieldComponent>();
+
+            // Commit a rebake when a drag gesture ends, so editing a slider does
+            // not rebuild and re-upload the field every frame.
+            bool rebake = false;
+            const auto noteCommit = [&]()
+            {
+                rebake |= ImGui::IsItemDeactivatedAfterEdit();
+            };
+
+            if (ImGui::Checkbox("Enabled", &field.Enabled))
+                rebake = true;
+
+            const char* groundSources[] = { "Auto", "Plane", "Heightmap", "Mesh" };
+            int groundSource = static_cast<int>(field.GroundSource);
+            if (ImGui::Combo("Ground Source", &groundSource, groundSources, 4))
+            {
+                field.GroundSource = static_cast<GrassGroundSource>(groundSource);
+                rebake = true;
+            }
+
+            ImGui::DragFloat2("Size", glm::value_ptr(field.Size), 0.5f, 0.1f, 10000.0f, "%.1f");
+            noteCommit();
+            ImGui::DragFloat("Density", &field.Density, 0.5f, 0.0f, 1000.0f);
+            noteCommit();
+
+            int bakeResolution = static_cast<int>(field.BakeResolution);
+            if (ImGui::DragInt("Bake Resolution", &bakeResolution, 16, 16, 4096))
+                field.BakeResolution = static_cast<uint32_t>(std::max(bakeResolution, 16));
+            noteCommit();
+
+            int seed = static_cast<int>(field.Seed);
+            if (ImGui::DragInt("Seed", &seed, 1.0f, 0, std::numeric_limits<int>::max()))
+                field.Seed = static_cast<uint32_t>(seed);
+            noteCommit();
+
+            ImGui::SeparatorText("Ground");
+
+            if (ImGui::Checkbox("Use Entity Height For Plane", &field.PlaneUseEntityHeight))
+                rebake = true;
+            ImGui::BeginDisabled(field.PlaneUseEntityHeight);
+            ImGui::DragFloat("Plane Y", &field.PlaneY, 0.1f);
+            noteCommit();
+            ImGui::EndDisabled();
+
+            if (AssetPicker::DrawAssetHandle(
+                    "Heightmap", AssetType::Texture2D, field.Heightmap, "Search textures..."))
+            {
+                rebake = true;
+            }
+            ImGui::DragFloat2(
+                "Heightmap World Size", glm::value_ptr(field.HeightmapWorldSize), 0.5f, 0.1f, 100000.0f, "%.1f");
+            noteCommit();
+            ImGui::DragFloat("Height Scale", &field.HeightScale, 0.01f);
+            noteCommit();
+            ImGui::DragFloat("Height Offset", &field.HeightOffset, 0.01f);
+            noteCommit();
+            if (ImGui::Checkbox("Heightmap Flip Y", &field.HeightmapFlipY))
+                rebake = true;
+            if (ImGui::Checkbox("Heightmap Clamp To Edge", &field.HeightmapClampToEdge))
+                rebake = true;
+
+            if (AssetPicker::DrawAssetHandle(
+                    "Ground Mesh", AssetType::Mesh, field.GroundMesh, "Search meshes..."))
+            {
+                rebake = true;
+            }
+            if (AssetPicker::DrawAssetHandle(
+                    "Density Mask", AssetType::Texture2D, field.DensityMask, "Search textures..."))
+            {
+                rebake = true;
+            }
+
+            ImGui::SeparatorText("Blade");
+            ImGui::DragFloat("Blade Height", &field.BladeHeight, 0.01f, 0.01f, 10.0f);
+            noteCommit();
+            ImGui::DragFloat("Blade Width", &field.BladeWidth, 0.001f, 0.001f, 1.0f);
+            noteCommit();
+            ImGui::DragFloat("Blade Curvature", &field.BladeCurvature, 0.01f, 0.0f, 2.0f);
+            noteCommit();
+
+            int bladeSegments = static_cast<int>(field.BladeSegments);
+            if (ImGui::DragInt("Blade Segments", &bladeSegments, 1, 1, 32))
+                field.BladeSegments = static_cast<uint32_t>(std::max(bladeSegments, 1));
+            noteCommit();
+
+            Editor::ColorWidgets::SrgbColorEdit4("Base Color", field.BaseColor);
+            Editor::ColorWidgets::SrgbColorEdit4("Tip Color", field.TipColor);
+            ImGui::DragFloat("Color Variation", &field.ColorVariation, 0.01f, 0.0f, 1.0f);
+            noteCommit();
+
+            ImGui::SeparatorText("Wind");
+            ImGui::DragFloat("Wind Strength", &field.WindStrength, 0.01f, 0.0f, 10.0f);
+            noteCommit();
+            ImGui::DragFloat("Wind Speed", &field.WindSpeed, 0.01f, 0.0f, 20.0f);
+            noteCommit();
+            ImGui::DragFloat("Gust Strength", &field.GustStrength, 0.01f, 0.0f, 10.0f);
+            noteCommit();
+            ImGui::DragFloat("Flutter Strength", &field.FlutterStrength, 0.01f, 0.0f, 10.0f);
+            noteCommit();
+
+            ImGui::SeparatorText("Interaction");
+            ImGui::DragFloat("Interaction Radius", &field.InteractionRadius, 0.01f, 0.0f, 50.0f);
+            noteCommit();
+            ImGui::DragFloat("Interaction Strength", &field.InteractionStrength, 0.01f, 0.0f, 20.0f);
+            noteCommit();
+            ImGui::DragFloat("Recovery Rate", &field.RecoveryRate, 0.01f, 0.0f, 50.0f);
+            noteCommit();
+
+            ImGui::SeparatorText("LOD");
+            ImGui::DragFloat("LOD0 Distance", &field.LOD0Distance, 1.0f, 0.0f, 5000.0f);
+            noteCommit();
+            ImGui::DragFloat("LOD1 Distance", &field.LOD1Distance, 1.0f, 0.0f, 5000.0f);
+            noteCommit();
+            ImGui::DragFloat("Cull Distance", &field.CullDistance, 1.0f, 0.0f, 10000.0f);
+            noteCommit();
+
+            if (ImGui::Button("Rebake Now"))
+                rebake = true;
+            ImGui::SameLine();
+            ImGui::TextDisabled("Edits rebake when released, or press Rebake Now.");
+            ImGui::TextDisabled("Density mask, wind, and interaction are authored for the next pass; "
+                                "the current bake uses ground, density, and LOD.");
+
+            if (rebake)
+                Renderer::MarkGrassFieldDirty(entity.GetUUID());
+
+            ImGui::TreePop();
+        }
+
+        if (componentDeleted)
+        {
+            entity.RemoveComponent<GrassFieldComponent>();
+        }
+    }
+    if (entity.HasComponent<GrassInteractorComponent>())
+    {
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 6));
+        EditorIcons::Draw(EditorIcon::ComponentSphereCollider);
+        ImGui::SameLine(0.0f, 4.0f);
+        const bool opened = ImGui::TreeNodeEx(
+            reinterpret_cast<void*>(typeid(GrassInteractorComponent).hash_code()), treeNodeFlags, "Grass Interactor");
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 20.f);
+        if (ImGui::Button("+", ImVec2{ 20, 20 }))
+        {
+            ImGui::OpenPopup("ComponentSettings");
+        }
+        ImGui::PopStyleVar();
+
+        bool componentDeleted = false;
+        if (ImGui::BeginPopup("ComponentSettings"))
+        {
+            ImGui::Text("Grass Interactor Settings");
+            ImGui::Separator();
+            if (ImGui::MenuItem("Remove Component"))
+            {
+                componentDeleted = true;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+
+        if (opened)
+        {
+            auto& interactor = entity.GetComponent<GrassInteractorComponent>();
+            ImGui::Checkbox("Enabled", &interactor.Enabled);
+            ImGui::DragFloat("Radius", &interactor.Radius, 0.01f, 0.01f, 50.0f);
+            ImGui::DragFloat("Height", &interactor.Height, 0.01f, 0.01f, 50.0f);
+            ImGui::DragFloat("Strength", &interactor.Strength, 0.01f, 0.0f, 20.0f);
+            ImGui::Checkbox("Affect When Still", &interactor.AffectWhenStill);
+            ImGui::TreePop();
+        }
+
+        if (componentDeleted)
+        {
+            entity.RemoveComponent<GrassInteractorComponent>();
         }
     }
     if (entity.HasComponent<SkeletonComponent>())

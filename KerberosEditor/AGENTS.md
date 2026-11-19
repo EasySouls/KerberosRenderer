@@ -73,7 +73,11 @@ Editor windows live mainly under
   and future loads stay in sync.
 - `HierarchyPanel`: entity selection, component add/remove, and component
   editing, including particle emitters and the animation components
-  (skeletons, skinned meshes, joints, and animators). Its window context menu
+  (skeletons, skinned meshes, joints, and animators). The `Grass` add-component
+  submenu creates `GrassFieldComponent` and `GrassInteractorComponent`; the
+  Grass Field inspector edits the ground source, heightmap/mesh handles, bake
+  resolution, and blade/wind/interaction/LOD values, and marks the field dirty
+  for rebake on commit or via `Rebake Now`. Its window context menu
   also has a debug "Create Skinned Test Mesh" action that builds a procedural
   two-bone strip for validating the skinning path without imported glTF data.
   Static and skinned mesh `Cast Shadows` flags are honored by both the CSM and

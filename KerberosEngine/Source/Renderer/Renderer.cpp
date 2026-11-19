@@ -4217,6 +4217,18 @@ void Renderer::RecompileShaders()
     s_Data->UIRender.RecompileShaders();
 }
 
+void Renderer::MarkGrassFieldDirty(const UUID entity)
+{
+    if (s_Data)
+        s_Data->GrassSystem.MarkFieldDirty(entity);
+}
+
+void Renderer::RebakeGrassFields()
+{
+    if (s_Data)
+        s_Data->GrassSystem.MarkAllDirty();
+}
+
 glm::vec3 Renderer::GetLightPositionForShadowMapCalculation()
 {
     KBRAssert(s_Data != nullptr, "Renderer not initialized!");

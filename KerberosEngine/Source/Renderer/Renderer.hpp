@@ -170,6 +170,11 @@ public:
 
     static void RecompileShaders();
 
+    /// Marks an authored grass field for rebake after an editor change.
+    static void MarkGrassFieldDirty(UUID entity);
+    /// Marks every authored grass field for rebake.
+    static void RebakeGrassFields();
+
     static glm::vec3 GetLightPositionForShadowMapCalculation();
     static DepthBias& GetShadowMapDepthBiasSettings();
     static bool& GetIsPCFEnabledForShadowMap();
