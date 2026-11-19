@@ -893,15 +893,17 @@ namespace PROJECT_NAME
 	{
 		KBR_TRACY_FUNCTION();
 
-		m_ActiveScene = CreateRef<Scene>();
-		m_ActiveScene->OnViewportResize(static_cast<uint32_t>(m_ViewportSize.x), static_cast<uint32_t>(m_ViewportSize.y));
-		m_EditorScene = m_ActiveScene;
-		m_ActiveScenePath.clear();
-
-		ResetHoveredEntity();
-
-		m_HierarchyPanel.SetContext(m_ActiveScene);
-		m_UndoRedo.Clear();
+	    Application::Get().SubmitToMainThreadQueue([this]() {
+	        m_ActiveScene = CreateRef<Scene>();
+            m_ActiveScene->OnViewportResize(static_cast<uint32_t>(m_ViewportSize.x), static_cast<uint32_t>(m_ViewportSize.y));
+            m_EditorScene = m_ActiveScene;
+            m_ActiveScenePath.clear();
+            
+            ResetHoveredEntity();
+            
+            m_HierarchyPanel.SetContext(m_ActiveScene);
+            m_UndoRedo.Clear();
+        });
 	}
 
 	void EditorLayer::DrawViewport()

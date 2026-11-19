@@ -412,7 +412,11 @@ void HierarchyPanel::OnImGuiRender()
             DrawEntityNode(rootEntity);
         }
 
-        ImGui::TreePop();
+        /// An empty scene draws this node as a leaf with NoTreePushOnOpen, so
+        /// TreeNodeEx returns true without pushing an ID scope. Popping then
+        /// would pop the window's base ID and trip ImGui's IDStack assert.
+        if (!isEmptyScene)
+            ImGui::TreePop();
     }
 
     /// Apply a deferred entity selection once the mouse button is released.
