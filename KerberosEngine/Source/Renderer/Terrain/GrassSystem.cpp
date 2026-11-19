@@ -2,20 +2,39 @@
 
 #include "VulkanContext.hpp"
 #include "Utils.hpp"
-#include "Shaders/ShaderCache.hpp"
-#include "Shaders/SlangCompiler.hpp"
+#include "Renderer/Shaders/ShaderCache.hpp"
+#include "Renderer/Shaders/SlangCompiler.hpp"
 
 #include "Profiling/Profilers.hpp"
 
+#include <array>
+#include <vector>
+
 import Kerberos;
 
-namespace
+namespace {
+
+template <typename Container>
+constexpr size_t byte_size(const Container& container)
 {
-    template <typename Container>
-    constexpr size_t byte_size(const Container& container)
-    {
-        return container.size() * sizeof(typename Container::value_type);
-    }
+    return container.size() * sizeof(typename Container::value_type);
+}
+
+uint32_t Hash(uint32_t x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352dU;
+    x ^= x >> 15;
+    x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
+
+float Rand01(const uint32_t seed)
+{
+    return static_cast<float>(Hash(seed) & 0x00FFFFFFu) / 16777216.0f;
+}
+
 }
 
 namespace Kerberos
@@ -105,43 +124,23 @@ namespace Kerberos
 
     void GrassSystem::InitGrassDataBuffer()
     {
-		auto& context = VulkanContext::Get();
-        const VmaAllocator allocator = context.GetAllocator().get();
-        const auto& device = context.GetDevice();
-
 		std::vector<GrassChunk> initialChunks;
-		initialChunks.push_back({ glm::vec4(0.0f, 0.0f, 0.0f, 10.0f), glm::vec4(1.0f, 0.0f, 0.0f, 0.0f) });
-		initialChunks.push_back({ glm::vec4(20.0f, 0.0f, 20.0f, 10.0f), glm::vec4(1.0f, 1.0f, 0.0f, 0.0f) });
-		initialChunks.push_back({ glm::vec4(-20.0f, 0.0f, -20.0f, 10.0f), glm::vec4(1.0f, 2.0f, 0.0f, 0.0f) });
+		initialChunks.push_back({ glm::vec4(0.0f, 0.0f, 0.0f, 10.0f), glm::vec4(1.0f, 0.0f, 0.0f, 0.0f),
+                                  glm::vec4(1.0f, 1.0f, 1.0f, 0.0f), glm::vec4(1.0f, 0.0f, 0.0f, 0.0f) });
+		initialChunks.push_back({ glm::vec4(20.0f, 0.0f, 20.0f, 10.0f), glm::vec4(1.0f, 1.0f, 0.0f, 0.0f),
+                                  glm::vec4(1.0f, 1.0f, 1.0f, 0.0f), glm::vec4(2.0f, 0.0f, 0.0f, 0.0f) });
+		initialChunks.push_back({ glm::vec4(-20.0f, 0.0f, -20.0f, 10.0f), glm::vec4(1.0f, 2.0f, 0.0f, 0.0f),
+                                  glm::vec4(1.0f, 1.0f, 1.0f, 0.0f), glm::vec4(3.0f, 0.0f, 0.0f, 0.0f) });
 
-        VkBufferCreateInfo bufferInfo{};
-        bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bufferInfo.size = sizeof(GrassChunk) * MaxGrassCount;
-
-        // Storage Buffer for the shaders to read, Device Address for descriptor buffers
-        bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-            VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-
-        VmaAllocationCreateInfo allocInfo{};
-        // If terrain is entirely static, VMA_MEMORY_USAGE_GPU_ONLY + staging buffer is better.
-        // Using CPU_TO_GPU here for simplicity and dynamic terrain updates.
-        allocInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
-
-        VkBuffer buffer = nullptr;
-        if (vmaCreateBuffer(allocator, &bufferInfo, &allocInfo, &buffer, &m_ChunkBuffer.allocation, nullptr) != VK_SUCCESS)
-            KBRAssert(false, "Failed to create Grass Chunk SSBO!");
-
-        m_ChunkBuffer.Handle = vk::Buffer(buffer);
-        vmaMapMemory(allocator, m_ChunkBuffer.allocation, &m_ChunkBuffer.MappedData);
+        CreateBuffer(m_ChunkBuffer,
+                     sizeof(GrassChunk) * MaxGrassCount,
+                     vk::BufferUsageFlagBits::eStorageBuffer |
+                         vk::BufferUsageFlagBits::eTransferDst |
+                         vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                     true,
+                     "Grass Chunk Buffer");
 
         std::memcpy(m_ChunkBuffer.MappedData, initialChunks.data(), byte_size(initialChunks));
-
-        const vk::BufferDeviceAddressInfo addressInfo{ .buffer = m_ChunkBuffer.Handle };
-		m_ChunkBuffer.DeviceAddress = device.getBufferAddress(addressInfo);
-
-		context.SetObjectDebugName(reinterpret_cast<uint64_t>(static_cast<VkBuffer>(m_ChunkBuffer.Handle)), vk::ObjectType::eBuffer, "Grass Chunk Buffer");
     }
 
     void GrassSystem::InitDescriptorLayouts()
@@ -352,14 +351,8 @@ namespace Kerberos
         cmd.setLogicOpEnableEXT(false);
     }
 
-    void GrassSystem::Cleanup() const
+    void GrassSystem::Cleanup()
     {
-        if (m_ChunkBuffer.allocation == nullptr)
-            return; // Init() was skipped because the device does not support the required features.
-
-        const auto allocator = VulkanContext::Get().GetAllocator().get();
-
-        vmaUnmapMemory(allocator, m_ChunkBuffer.allocation);
-        vmaDestroyBuffer(allocator, m_ChunkBuffer.Handle, m_ChunkBuffer.allocation);
+        m_ChunkBuffer.Reset();
     }
 }

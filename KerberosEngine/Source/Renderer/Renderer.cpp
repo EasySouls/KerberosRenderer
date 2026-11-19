@@ -13,7 +13,7 @@
 #include "Core/EnginePaths.hpp"
 #include "DescriptorAllocator.hpp"
 #include "GraphicsPipeline.hpp"
-#include "GrassSystem.hpp"
+#include "Renderer/Terrain/GrassSystem.hpp"
 #include "MaterialRegistry.hpp"
 #include "ModelLoader.hpp"
 #include "ParticleSystem.hpp"

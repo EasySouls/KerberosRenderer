@@ -1104,3 +1104,89 @@ component serialization, paused/runtime timing, multiple emitters, texture
 selection, scene switching, resize, Vulkan synchronization, and GPU validation
 messages. Update this file whenever particle data layout, simulation order,
 resource ownership, editor controls, or shader behavior changes.
+
+# Terrain and grass ground-bake context
+
+Applies to `KerberosEngine/Source/Renderer/Terrain/**` and
+`KerberosEngine/Source/Renderer/Textures/HeightmapLoader.*`.
+
+## Ownership
+
+- `GrassSystem` now lives under `Renderer/Terrain`. It is still the
+  mesh-shader/descriptor-buffer rendering prototype; the CPU bake is not yet
+  uploaded into it.
+- `GrassFieldFootprint` maps local `[0,1]^2` UV space to world XZ and back.
+  `AxisX`/`AxisZ` are unit vectors; `Size` includes entity scale.
+- `GrassGroundSampler` is the CPU-only source interface:
+  `Prepare(footprint)` then `Sample(worldXZ) -> GrassGroundSample`.
+- `PlaneGroundSampler`, `HeightmapGroundSampler`, and `MeshGroundSampler` are
+  the three implementations.
+- `GrassGroundSamplerFactory` selects a sampler from
+  `GrassGroundSource` (`Auto` prefers valid heightmap data, then mesh data,
+  then plane).
+- `GrassBaker` produces the canonical CPU `GrassBakedField`:
+  `GrassHeightField`, density RGBA8, `GrassChunk` metadata, and stats.
+- `Renderer/Textures/HeightmapLoader` converts an imported KTX2 texture into
+  CPU `HeightmapData`.
+- `GrassTypes.hpp` owns `GrassGroundSource` and the 64-byte `GrassChunk`
+  layout shared by the baker and GPU.
+
+## Source-agnostic contract
+
+The runtime only needs the baked heightfield, density mask, and chunks. Do
+not add source branches to `grass.slang`. Ground sources differ only during
+the bake:
+
+- Plane: constant world height and up normal.
+- Heightmap: CPU bilinear sample in world XZ, with origin, world size, height
+  scale/offset, V flip, and clamp-or-invalid border behavior.
+- Mesh: world-space triangle soup, CSR XZ triangle grid, downward raycast,
+  highest hit wins, holes return invalid.
+
+Normals are always derived from the baked height grid, not from the source,
+so all three sources shade identically. The sampler normal is only a hint.
+
+## Heightmap loading
+
+`HeightmapLoader::LoadHeightmapKtx2` accepts uncompressed 2D single-layer KTX2
+textures. It supports R8/R16/R32 and RGBA variants (red channel), converts
+R16 half/UNORM and R32 float, normalizes row 0 to the top, and rejects
+supercompressed/BasisU inputs. Height is linear data; do not import it as sRGB.
+The engine texture importer flips raster images vertically, so expose the
+sampler's `FlipY` and verify orientation with a 2x2 known-value test.
+
+## Baker invariants
+
+- Resolution is derived from the longest field axis, clamped by
+  `MaxResolution`/`MaxResolutionLimit`.
+- Supersampling averages valid sub-samples only; all-invalid texels are holes.
+- Normal generation falls back to the center height for invalid neighbors to
+  avoid spikes.
+- Density is `edge falloff * slope mask * procedural noise * validity`, with
+  authored-mask multiplication reserved for later.
+- `DensityRGBA8` is R density, G variation, B tint, A validity.
+- `GrassChunk.Params` is x seed, y candidate blade count, z LOD0, w LOD1.
+- Bakes are deterministic: no time/random-device seeds.
+- The baker calls `GrassGroundSampler::Prepare` before sampling.
+
+## Current integration state
+
+The samplers and baker are CPU-only and unit-tested. They are not yet wired
+to `GrassSystem` texture uploads, the interaction map, or the editor. When
+wiring them, resolve the heightmap asset path (or add a CPU-readable heightmap
+asset) on the main thread, run the bake off the render thread, and upload the
+heightfield/density/chunks on the render thread with deferred destruction.
+Keep this file synchronized when that changes.
+
+## Validation
+
+```powershell
+cmake --preset vs2026
+cmake --build --preset vs2026-debug
+```
+
+`Tests/GrassBakerTests.cpp` covers footprint mapping, bilinear heightfield
+sampling, plane/heightmap/mesh behavior, source equivalence, slope normals,
+slope density rejection, chunk generation, determinism, holes, and the
+sampler factory. Run `KerberosEngineTests --gtest_filter=Grass*`.
+
