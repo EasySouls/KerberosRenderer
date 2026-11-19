@@ -88,6 +88,15 @@ namespace Kerberos
 
 		void StartWatching();
 		void EnsureAssetMetas();
+
+		/**
+		 * Registers the engine-bundled primitive meshes and makes sure their
+		 * native artifacts exist in the engine cache. Bundled entries are
+		 * Engine-root assets, so project registries reference the engine copies
+		 * without copying any files into the project.
+		 */
+		void EnsureBuiltinAssets();
+
 		std::vector<AssetBuildReport> BuildAssets(bool force = false);
 
 		ImporterRegistry& GetImporterRegistry() { return m_ImporterRegistry; }

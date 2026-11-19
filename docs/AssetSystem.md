@@ -162,6 +162,31 @@ A project has:
 - **`AssetRegistry.kbrar`** is the persisted registry index (derived and
   repairable from `.meta` + a successful build).
 
+### Engine-bundled assets
+
+Assets that ship with the engine are registered with `SourceRoot: 1`
+(`AssetSourceRoot::Engine`) and resolve against the engine content root instead
+of the project. The primitive meshes (`Cube`, `Sphere`, `Plane`, `Cylinder`,
+`Cone`, `Capsule`, `Torus`) live in
+`<engine>/Assets/Cache/Builtin/Meshes/<Name>.kbrmesh` and are registered as
+root `Mesh` entries with fixed handles.
+
+- `Assets/Builtin/BuiltinAssets.*` owns the definitions, procedural mesh
+  builders, and `EnsureRegistered`.
+- `EditorAssetManager::EnsureBuiltinAssets` writes missing or outdated
+  `.kbrmesh` artifacts and adds/updates the registry entries. It runs on
+  project load (after registry deserialization) and on new-project creation
+  (before the start scene import).
+- `Builtin/Meshes/BuiltinMeshes.revision` stores the builder revision. Bump
+  `BuiltinMeshRevision` when a primitive changes so existing engine caches
+  regenerate.
+- Projects store only the registry reference. `LibraryPath` is
+  engine-cache-relative (for example `Builtin/Meshes/Cube.kbrmesh`), so no
+  artifact is copied into the project. `EditorAssetManager::GetAsset` and
+  `RuntimeAssetResolver` select the engine cache root from `SourceRoot`.
+- Handles are fixed constants because scenes serialize them. Regenerate
+  artifacts rather than renaming or renumbering entries.
+
 ---
 
 ## 4. The import pipeline
@@ -410,6 +435,9 @@ AssetRegistry:
     ImportVersion: 3
     Dependencies: [ <uint64>, ... ]      # optional
 ```
+
+`SourceRoot` is `0` for project assets and `1` for engine-bundled assets
+(missing values default to `0` for older registries).
 
 `EditorAssetManager::SerializeAssetRegistry` writes it after successful
 builds; `DeserializeAssetRegistry` loads it at startup. The registry is

@@ -1,6 +1,7 @@
 #include "TestApplication.hpp"
 
 #include "Assets/AssetManager.hpp"
+#include "Assets/Builtin/BuiltinAssets.hpp"
 #include "Scene/Components/AnimationComponents.hpp"
 #include "Scene/Entity.hpp"
 
@@ -145,6 +146,34 @@ namespace
 	}
 }
 
+namespace
+{
+	void CheckBundledPrimitiveMeshes(bool& success)
+	{
+		const auto project = Kerberos::Project::GetActive();
+		ASSERT_NE(project, nullptr);
+		const auto manager = project->GetEditorAssetManager();
+		ASSERT_NE(manager, nullptr);
+
+		const auto definitions = Kerberos::BuiltinAssets::GetMeshDefinitions();
+		ASSERT_FALSE(definitions.empty());
+
+		for (const auto& definition : definitions)
+		{
+			ASSERT_TRUE(Kerberos::AssetManager::IsAssetHandleValid(definition.Handle)) << definition.Name;
+			ASSERT_EQ(Kerberos::AssetManager::GetAssetType(definition.Handle), Kerberos::AssetType::Mesh)
+				<< definition.Name;
+
+			const auto mesh = Kerberos::AssetManager::GetAsset<Kerberos::Mesh>(definition.Handle);
+			ASSERT_NE(mesh, nullptr) << definition.Name;
+			EXPECT_FALSE(mesh->GetVertices().empty()) << definition.Name;
+			EXPECT_FALSE(mesh->GetIndices().empty()) << definition.Name;
+		}
+
+		success = true;
+	}
+}
+
 TEST_F(ProjectIntegrationTest, LoadsProjectWithAssetManagerAndImportsSkinnedPrefab)
 {
 	const std::filesystem::path projectPath =
@@ -154,9 +183,11 @@ TEST_F(ProjectIntegrationTest, LoadsProjectWithAssetManagerAndImportsSkinnedPref
 
 	Kerberos::Tests::TestApplicationResult result;
 	bool prefabChecked = false;
+	bool bundledMeshesChecked = false;
 	{
-		Kerberos::Tests::TestApplication application(projectPath, result, [&prefabChecked]
+		Kerberos::Tests::TestApplication application(projectPath, result, [&prefabChecked, &bundledMeshesChecked]
 		{
+			CheckBundledPrimitiveMeshes(bundledMeshesChecked);
 			CheckImportedSkinnedPrefab(prefabChecked);
 		});
 		application.Run();
@@ -167,4 +198,5 @@ TEST_F(ProjectIntegrationTest, LoadsProjectWithAssetManagerAndImportsSkinnedPref
 	EXPECT_EQ(result.ProjectName, "TestProject");
 	EXPECT_EQ(result.AssetDirectory, std::filesystem::path{"Assets"});
 	EXPECT_TRUE(prefabChecked);
+	EXPECT_TRUE(bundledMeshesChecked);
 }

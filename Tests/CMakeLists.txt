@@ -9,6 +9,7 @@ add_executable(KerberosEngineTests
     AnimationBlendTests.cpp
     AnimationEvaluatorTests.cpp
     AnimationEventTests.cpp
+    BuiltinAssetTests.cpp
     GLTFImportTests.cpp
     GrassBakerTests.cpp
     MaterialAlphaTests.cpp

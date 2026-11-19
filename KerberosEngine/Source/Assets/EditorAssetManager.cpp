@@ -2,6 +2,7 @@
 #include "Core/Core.hpp"
 #include "Core/EnginePaths.hpp"
 
+#include "Assets/Builtin/BuiltinAssets.hpp"
 #include "Assets/Runtime/RuntimeAssetLoader.hpp"
 #include "Assets/Importers/StandaloneAssetPipelineImporter.hpp"
 #include "Assets/Importers/TexturePipelineImporter.hpp"
@@ -238,6 +239,14 @@ namespace Kerberos
 
         if (registryRepaired)
             SerializeAssetRegistry();
+	}
+
+	void EditorAssetManager::EnsureBuiltinAssets()
+	{
+		KBR_TRACY_FUNCTION();
+
+		if (BuiltinAssets::EnsureRegistered(m_AssetRegistry, m_EngineCacheRoot))
+			SerializeAssetRegistry();
 	}
 
 	std::vector<AssetBuildReport> EditorAssetManager::BuildAssets(const bool force)
@@ -625,7 +634,9 @@ namespace Kerberos
 	{
 		KBRAssert(m_DefaultCubeMesh != nullptr, "Default cube mesh has not been loaded");
 
-		// TODO: Package a cube.gltf alongside the editor or create a mesh programmatically
+		// In-memory fallback for scenes whose mesh handle cannot be resolved.
+		// User-selectable primitive meshes are the engine-bundled assets in
+		// BuiltinAssets (see EnsureBuiltinAssets), not this fallback.
 		return m_DefaultCubeMesh;
 	}
 

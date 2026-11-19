@@ -691,9 +691,14 @@ namespace PROJECT_NAME
 		newProject->SetInfo(projInfo);
 
 		/// Register the start scene immediately so the asset browser and the
-		/// persisted registry know about it before the watcher fires.
+		/// persisted registry know about it before the watcher fires. Bundled
+		/// engine meshes are registered first so this first persisted registry
+		/// already references them.
 		if (const Ref<EditorAssetManager> editorAssetManager = newProject->GetEditorAssetManager())
+		{
+			editorAssetManager->EnsureBuiltinAssets();
 			editorAssetManager->ImportAsset(scenePath);
+		}
 
 		m_ActiveScene = defaultScene;
 		m_EditorScene = m_ActiveScene;

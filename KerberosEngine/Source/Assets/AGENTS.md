@@ -44,6 +44,35 @@ Do not confuse a source asset with its generated library outputs.
   require user-facing folders such as `Assets/Prefabs`. Cache subdirectories
   are an internal organization choice only.
 
+## Engine-bundled assets
+
+`Assets/Builtin/BuiltinAssets.*` owns engine content that every project can
+reference without copying files. It defines the primitive meshes (`Cube`,
+`Sphere`, `Plane`, `Cylinder`, `Cone`, `Capsule`, `Torus`) with fixed asset
+handles and builds their native `.kbrmesh` payloads procedurally. Missing or
+outdated artifacts are written to
+`EnginePaths::Assets()/Cache/Builtin/Meshes/<Name>.kbrmesh`.
+
+`EditorAssetManager::EnsureBuiltinAssets` registers those artifacts as root
+`Mesh` entries with `AssetSourceRoot::Engine` and `RootSourceHandle` equal to
+the mesh handle. `Project::Load` calls it after registry deserialization, and
+`EditorLayer::CreateProject` calls it before importing the start scene, so a
+new project's persisted `AssetRegistry.kbrar` already references the bundled
+meshes. The registration is idempotent, does not use the source scanner or
+`.meta` files, and reserializes the registry only when an artifact or entry
+changed.
+
+Bundled handles are fixed constants (the `0x4B42524D4553480x` range) because
+scenes serialize mesh handles; never renumber them. The artifacts are cache
+data, not project sources, and must not be copied into projects. Engine-root
+`LibraryPath` values resolve against the engine cache root in both
+`EditorAssetManager` and `RuntimeAssetResolver`, which is what lets a project
+store only the reference. `Builtin/Meshes/BuiltinMeshes.revision` records the
+builder revision; bump `BuiltinMeshRevision` in `BuiltinAssets.cpp` whenever a
+primitive's geometry, winding, UVs, or normals change so existing engine caches
+regenerate instead of serving stale meshes. Regenerating an artifact requires
+no project change because registry entries are reconciled by handle.
+
 The active in-memory registry is `std::map<AssetHandle, AssetMetadata>`.
 `AssetRegistry` also maintains a dense per-`AssetType` handle index (vector plus
 handle-to-slot map) that is updated by `Add`/`Remove`/`Clear`; `GetAssetsOfType`
@@ -266,7 +295,9 @@ imported, or are imported lossily:
   UVs are absent, the generated tangent basis falls back to an arbitrary basis
   orthogonal to the normal; normal maps on such meshes are not correctly
   oriented. Bump the importer version when changing this behavior so cached
-  meshes rebuild.
+  meshes rebuild. The generator lives in `Assets/Formats/MeshTangents.hpp` and
+  is shared with the procedural engine-bundled meshes, so both paths produce
+  the same handedness convention.
 - Texture sampler wrap/filter modes and `KHR_texture_transform`.
 - Raster glTF images decode at 8-bit; KTX2 images keep their embedded format
   (including 16-bit/HDR when authored that way).
@@ -416,5 +447,8 @@ cmake --build --preset vs2026-debug
 
 For asset changes, validate initial source scanning and watcher add/modify/
 remove/rename behavior, metadata/registry persistence, extension normalization,
-and glTF sub-asset handle reuse. Keep this context file updated whenever the
-asset architecture or any of these invariants changes.
+and glTF sub-asset handle reuse. For bundled asset changes, run
+`KerberosEngineTests --gtest_filter=BuiltinAssets.*` and confirm a project load
+regenerates missing artifacts and persists `SourceRoot: 1` registry entries.
+Keep this context file updated whenever the asset architecture or any of these
+invariants changes.

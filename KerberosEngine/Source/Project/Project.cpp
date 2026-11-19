@@ -47,6 +47,7 @@ namespace Kerberos
 			s_ActiveProject->m_AssetManager = editorAssetManager;
 
 			editorAssetManager->DeserializeAssetRegistry();
+			editorAssetManager->EnsureBuiltinAssets();
 			editorAssetManager->EnsureAssetMetas();
 			const std::vector<AssetBuildReport> buildReports = editorAssetManager->BuildAssets();
             for (const auto& report : buildReports) {

@@ -10584,6 +10584,69 @@ AssetRegistry:
     ParentHandle: 11824251895976750977
     SubAssetKey: mesh:18_0
     ImportVersion: 1
+  - Handle: 5422987393136543745
+    Type: Mesh
+    Path: Builtin/Meshes/Cube.kbrmesh
+    SourceRoot: 1
+    LibraryPath: Builtin/Meshes/Cube.kbrmesh
+    RootSourceHandle: 5422987393136543745
+    ParentHandle: 0
+    SubAssetKey: ""
+    ImportVersion: 4
+  - Handle: 5422987393136543746
+    Type: Mesh
+    Path: Builtin/Meshes/Sphere.kbrmesh
+    SourceRoot: 1
+    LibraryPath: Builtin/Meshes/Sphere.kbrmesh
+    RootSourceHandle: 5422987393136543746
+    ParentHandle: 0
+    SubAssetKey: ""
+    ImportVersion: 4
+  - Handle: 5422987393136543747
+    Type: Mesh
+    Path: Builtin/Meshes/Plane.kbrmesh
+    SourceRoot: 1
+    LibraryPath: Builtin/Meshes/Plane.kbrmesh
+    RootSourceHandle: 5422987393136543747
+    ParentHandle: 0
+    SubAssetKey: ""
+    ImportVersion: 4
+  - Handle: 5422987393136543748
+    Type: Mesh
+    Path: Builtin/Meshes/Cylinder.kbrmesh
+    SourceRoot: 1
+    LibraryPath: Builtin/Meshes/Cylinder.kbrmesh
+    RootSourceHandle: 5422987393136543748
+    ParentHandle: 0
+    SubAssetKey: ""
+    ImportVersion: 4
+  - Handle: 5422987393136543749
+    Type: Mesh
+    Path: Builtin/Meshes/Cone.kbrmesh
+    SourceRoot: 1
+    LibraryPath: Builtin/Meshes/Cone.kbrmesh
+    RootSourceHandle: 5422987393136543749
+    ParentHandle: 0
+    SubAssetKey: ""
+    ImportVersion: 4
+  - Handle: 5422987393136543750
+    Type: Mesh
+    Path: Builtin/Meshes/Capsule.kbrmesh
+    SourceRoot: 1
+    LibraryPath: Builtin/Meshes/Capsule.kbrmesh
+    RootSourceHandle: 5422987393136543750
+    ParentHandle: 0
+    SubAssetKey: ""
+    ImportVersion: 4
+  - Handle: 5422987393136543751
+    Type: Mesh
+    Path: Builtin/Meshes/Torus.kbrmesh
+    SourceRoot: 1
+    LibraryPath: Builtin/Meshes/Torus.kbrmesh
+    RootSourceHandle: 5422987393136543751
+    ParentHandle: 0
+    SubAssetKey: ""
+    ImportVersion: 4
   - Handle: 5423346344364211286
     Type: Mesh
     Path: Models\chinesedragon\Meshes\mesh_0_0_meshId1_name.kbrmesh
@@ -13288,6 +13351,14 @@ AssetRegistry:
     RootSourceHandle: 2238632335295528690
     ParentHandle: 2238632335295528690
     SubAssetKey: mesh:84_0
+    ImportVersion: 1
+  - Handle: 6911964641350583023
+    Type: Scene
+    Path: Scenes\GrassDemo.kerberos
+    SourceRoot: 0
+    RootSourceHandle: 6911964641350583023
+    ParentHandle: 0
+    SubAssetKey: ""
     ImportVersion: 1
   - Handle: 6913098452901030745
     Type: Texture2D

@@ -423,9 +423,13 @@ types derive from the same `Entity` base type. The core assembly path comes from
 `FileDialog::SelectFolder`; the selected folder becomes the project directory
 and its name becomes the project name. The editor creates `Assets/Scenes`,
 writes a default `Untitled Scene.kerberos`, activates the new project, registers
-the start scene, and persists `<ProjectName>.kbrproj`. The default scene is
-written before the project is activated so a failure leaves the current project
-untouched.
+the engine-bundled primitive meshes
+(`EditorAssetManager::EnsureBuiltinAssets`), registers the start scene, and
+persists `<ProjectName>.kbrproj`. The default scene is written before the
+project is activated so a failure leaves the current project untouched, and
+the bundled meshes are registered before the start scene import so the first
+persisted registry already references them. Project loads also ensure the
+bundled meshes after deserializing an older registry.
 
 The UI thread is initialized as a single-threaded apartment with `OleInitialize`
 at the start of `Application` construction, before audio/other COM consumers
