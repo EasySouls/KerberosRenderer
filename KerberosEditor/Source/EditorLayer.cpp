@@ -150,7 +150,7 @@ namespace PROJECT_NAME
 
 		Log::EditorInfo("EditorLayer attached!");
 
-		constexpr bool isTesting = true;
+		constexpr bool isTesting = false;
 		if (isTesting)
 		{
 			OpenProject("TestProject.kbrproj");

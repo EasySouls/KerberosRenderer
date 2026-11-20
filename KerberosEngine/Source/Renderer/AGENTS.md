@@ -1185,11 +1185,12 @@ The grass set bindings are: 0 chunk storage buffer, 1 height/normal image,
 2 density image, 3 clamp sampler, 4 `GrassConstants`, 5 scene UBO, 6 global
 lighting UBO, 7 CSM shadow map, 8 irradiance cubemap, 9 prefiltered
 environment, 10 BRDF LUT, 11 GTAO, 12 light storage buffer, and 13 point-shadow
-cube array. Bindings 5-13 are fragment-stage. `grass.slang` imports `common`
-and `lights` and declares those resources at the same bindings, using the
-shared `SceneData`, `GlobalLighting`, and `GPULight` layouts. The per-frame
-slot is refreshed from `GrassFrameResources` in `RecordDraw`, so the scene
-pointers always match the frame being recorded.
+cube array. Bindings 5-13 are fragment-stage except binding 11 (GTAO), which
+is mesh + fragment so the mesh stage can sample root AO once per blade.
+`grass.slang` imports `common` and `lights` and declares those resources at
+the same bindings, using the shared `SceneData`, `GlobalLighting`, and
+`GPULight` layouts. The per-frame slot is refreshed from `GrassFrameResources`
+in `RecordDraw`, so the scene pointers always match the frame being recorded.
 
 The grass layout is created with the descriptor-buffer flag because
 `GrassSystem::IsSupportedByDevice` requires descriptor buffers. It therefore
@@ -1206,9 +1207,15 @@ applies density/validity, per-blade variation, lean, screen-space width
 clamping, and gust/flutter wind. The task shader culls by frustum, chunk AABB
 distance, cull distance, average density, and picks LOD from the chunk's LOD
 distances; LOD reduces the blade budget and segment count before dispatch.
-The fragment stage uses bent normals, two-sided wrapped sun lighting,
-backlight transmission, CSM shadows, irradiance IBL, GTAO, a subtle sun sheen
-and specular IBL, then fades distant blades toward the field's base color.
+The mesh stage wave-compacts alive blades so dead blades do not consume mesh
+output slots; `BLADES_PER_GROUP` (24) must fit inside one subgroup for the
+`WavePrefixCountBits`/`WaveActiveCountBits` counts to be group-wide. It also
+samples root-space GTAO once per blade and passes the combined root-to-tip AO
+to the fragment stage. The fragment stage uses per-segment curve-tangent
+normals, `SV_IsFrontFace` plus a view-facing correction, two-sided wrapped sun
+lighting, backlight transmission, CSM shadows, irradiance IBL, a subtle sun
+sheen and specular IBL, then fades distant blades toward the field's base
+color.
 Grass receives shadows but does not cast them, and local point lights are not
 sampled because the grass set does not expose the Forward+ cluster grid/indices;
 the shared light buffer and point-shadow cube array are bound for future use.

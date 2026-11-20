@@ -218,7 +218,7 @@ void GrassSystem::InitDescriptorLayouts()
 			.binding = 11,
 			.descriptorType = vk::DescriptorType::eCombinedImageSampler,
 			.descriptorCount = 1,
-			.stageFlags = vk::ShaderStageFlagBits::eFragment },
+			.stageFlags = vk::ShaderStageFlagBits::eMeshEXT | vk::ShaderStageFlagBits::eFragment },
 		vk::DescriptorSetLayoutBinding{ // Local light storage buffer
 			.binding = 12,
 			.descriptorType = vk::DescriptorType::eStorageBuffer,

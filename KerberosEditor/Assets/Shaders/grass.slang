@@ -76,6 +76,7 @@ public struct VertexOut
     public float2 uv : TEXCOORD0;
     public float density;
     public float variation;
+    public float ao;
 };
 
 public struct GrassPayload
@@ -133,6 +134,50 @@ float2 WorldXZToLocalUV(float2 worldXZ)
         dot(delta, Constants.fieldAxisZ.xy) / size.y + 0.5);
 }
 
+float3 EvaluateBladeCenter(
+    float t,
+    float3 root,
+    float3 up,
+    float3 lean,
+    float3 bendDir,
+    float bladeHeight,
+    float curvature,
+    float bendAmount)
+{
+    const float t2 = t * t;
+    return root
+        + up * (bladeHeight * t)
+        + lean * t2
+        + bendDir * (bladeHeight * curvature * t2)
+        + bendDir * (bladeHeight * bendAmount * pow(t, 1.7));
+}
+
+float3 EvaluateBladeTangent(
+    float t,
+    float3 up,
+    float3 lean,
+    float3 bendDir,
+    float bladeHeight,
+    float curvature,
+    float bendAmount)
+{
+    const float bendDerivative = 1.7 * bendAmount * pow(max(t, 0.0), 0.7);
+    return up * bladeHeight
+        + lean * (2.0 * t)
+        + bendDir * (bladeHeight * (2.0 * curvature * t + bendDerivative));
+}
+
+bool IsFrustumVisible(float3 center, float radius)
+{
+    [unroll]
+    for (int i = 0; i < 6; ++i)
+    {
+        if (dot(Constants.frustumPlanes[i].xyz, center) + Constants.frustumPlanes[i].w < -radius)
+            return false;
+    }
+    return true;
+}
+
 [shader("amplification")]
 [numthreads(1, 1, 1)]
 void taskMain(uint3 dispatchThreadID : SV_DispatchThreadID)
@@ -143,14 +188,9 @@ void taskMain(uint3 dispatchThreadID : SV_DispatchThreadID)
 
     if (bladeCount == 0 || chunk.BoundsMin.w <= 0.001)
         return;
-
-    // Frustum culling.
-    for (int i = 0; i < 6; ++i)
-    {
-        if (dot(Constants.frustumPlanes[i].xyz, chunk.CenterAndRadius.xyz)
-            + Constants.frustumPlanes[i].w < -chunk.CenterAndRadius.w)
-            return;
-    }
+    
+    if (!IsFrustumVisible(chunk.CenterAndRadius.xyz, chunk.CenterAndRadius.w))
+        return;
 
     // Conservative AABB distance, better than sphere distance for long chunks.
     const float3 cam = Constants.cameraPos.xyz;
@@ -217,14 +257,6 @@ void meshMain(
     const uint vertsPerBlade = 2u * (segments + 1u);
     const uint trisPerBlade = 2u * segments;
 
-    if (localID == 0)
-        SetMeshOutputCounts(active * vertsPerBlade, active * trisPerBlade);
-
-    GroupMemoryBarrierWithGroupSync();
-
-    if (active == 0 || localID >= active)
-        return;
-
     const uint chunkSeed = uint(chunk.Params.x);
     const uint bladeIndex = groupFirst + localID;
 
@@ -265,11 +297,31 @@ void meshMain(
     const float variation = densitySample.y;
     const float valid = densitySample.w;
 
-    const bool alive = valid >= 0.5 && density > 0.001;
+    const bool alive = (localID < active) && (valid >= 0.5) && (density > 0.001);
+
+    // Compact alive blades within the subgroup so dead blades consume no
+    // output vertex/primitive slots.
+    const uint outSlot = WavePrefixCountBits(alive);
+    const uint aliveCount = WaveActiveCountBits(alive);
+
+    if (localID == 0)
+        SetMeshOutputCounts(aliveCount * vertsPerBlade, aliveCount * trisPerBlade);
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (!alive)
+        return;
 
     const float3 groundNormal = normalize(heightNormal.yzw);
     const float3 up = normalize(lerp(groundNormal, float3(0.0, 1.0, 0.0), 0.65));
     const float3 root = float3(worldXZ.x, heightNormal.x, worldXZ.y);
+
+    // Sample GTAO once per blade at the static root, not per fragment. Grass is
+    // not in the depth prepass, so per-fragment AO would pick up terrain
+    // crevices behind the blade and shimmer as the blade moves.
+    const float4 rootClip = mul(Constants.viewProjMatrix, float4(root, 1.0));
+    const float2 rootUV = saturate(rootClip.xy / max(rootClip.w, 1e-5) * 0.5 + 0.5);
+    const float rootScreenAO = AmbientOcclusion.SampleLevel(rootUV, 0).r;
 
     // Random blade facing so the field has volume.
     const float yaw = 6.28318530718 * Rand(chunkSeed + bladeIndex * 1367130551u);
@@ -290,13 +342,7 @@ void meshMain(
     const float distanceToCamera = distance(Constants.cameraPos.xyz, root);
 
     // Clamp the width in screen space so thin blades do not shimmer.
-    if (alive)
-        bladeWidth = max(bladeWidth, distanceToCamera * 0.0015);
-    else
-    {
-        bladeHeight = 0.0;
-        bladeWidth = 0.0;
-    }
+    bladeWidth = max(bladeWidth, distanceToCamera * 0.0015);
 
     const float2 windDir2 = normalize(Constants.wind.xy + float2(1e-5, 0.0));
     const float3 windDir = float3(windDir2.x, 0.0, windDir2.y);
@@ -317,31 +363,33 @@ void meshMain(
 
     const float3 bendDir = normalize(windDir + side * (flutter * 0.15));
     const float3 lean = side * (leanScale * bladeHeight * Constants.blade.z * 0.25);
+    const float bendAmount = gustBend + flutter;
 
-    const uint vertexOffset = localID * vertsPerBlade;
-    const uint indexOffset = localID * trisPerBlade;
+    const float3 sideAtT = normalize(cross(up, bendDir));
+
+    const uint vertexOffset = outSlot * vertsPerBlade;
+    const uint indexOffset = outSlot * trisPerBlade;
 
     for (uint s = 0; s <= segments; ++s)
     {
         const float t = float(s) / float(segments);
-        const float t2 = t * t;
 
         const float width = max(
             bladeWidth * pow(1.0 - t, 0.7) * 0.5,
             bladeWidth * 0.05); // keep a visible tip for AA
 
-        const float3 center = root
-            + up * (bladeHeight * t)
-            + lean * t2
-            + bendDir * (bladeHeight * Constants.blade.z * t2)
-            + bendDir * (bladeHeight * (gustBend + flutter) * pow(t, 1.7));
+        const float3 center = EvaluateBladeCenter(
+            t, root, up, lean, bendDir, bladeHeight, Constants.blade.z, bendAmount);
 
-        const float3 sideAtT = normalize(cross(up, bendDir));
+        // Per-segment normal from the real curve tangent so bends catch light.
+        const float3 tangent = normalize(
+            EvaluateBladeTangent(t, up, lean, bendDir, bladeHeight, Constants.blade.z, bendAmount)
+            + float3(0.0, 1e-5, 0.0));
+        const float3 n = normalize(cross(sideAtT, tangent));
+
         const float3 left = center - sideAtT * width;
         const float3 right = center + sideAtT * width;
-
-        // Bent normal: root follows the ground, tip points up
-        const float3 n = normalize(lerp(groundNormal, float3(0.0, 1.0, 0.0), 0.8));
+        const float ao = lerp(0.35, 1.0, t) * lerp(1.0, rootScreenAO, 0.7);
 
         VertexOut l;
         VertexOut r;
@@ -358,6 +406,8 @@ void meshMain(
         r.density = density;
         l.variation = variation;
         r.variation = variation;
+        l.ao = ao;
+        r.ao = ao;
 
         const uint v = vertexOffset + s * 2;
         verts[v + 0] = l;
@@ -411,14 +461,18 @@ float SampleCsmShadow(float3 worldPos, float3 normal, float viewSpaceZ)
 }
 
 [shader("fragment")]
-FragmentOut fragmentMain(VertexOut input)
+FragmentOut fragmentMain(VertexOut input, bool isFrontFace : SV_IsFrontFace)
 {
     FragmentOut output;
 
-    float3 N = normalize(input.normal);
     float3 V = normalize(Constants.cameraPos.xyz - input.worldPos);
 
-    // Cull mode is none, so make both faces lit.
+    float3 N = normalize(input.normal);
+    if (!isFrontFace)
+        N = -N;
+
+    // The scene projection flips Y for Vulkan, so also guarantee that the
+    // visible side normal faces the camera.
     if (dot(N, V) < 0.0)
         N = -N;
 
@@ -460,12 +514,7 @@ FragmentOut fragmentMain(VertexOut input)
         albedo * Constants.tipColor.rgb * sunRadiance *
         back * sunVisibility * thickness * 0.6;
 
-    const float2 screenUV = input.position.xy / Scene.viewportSize;
-    const float screenAO = AmbientOcclusion.Sample(screenUV).r;
-
-    // Grass is naturally darker at the root.
-    const float baseAO = lerp(0.35, 1.0, heightT);
-    const float ao = baseAO * lerp(1.0, screenAO, 0.7);
+    const float ao = input.ao;
 
     const float environmentIntensity = GlobalLightingData.lightingParams.y;
     const float3 irradiance = IrradianceMap.Sample(N).rgb;
@@ -476,7 +525,7 @@ FragmentOut fragmentMain(VertexOut input)
     const float sheen = pow(saturate(dot(N, H)), 32.0) * 0.08 * heightT;
     const float3 specular = sunRadiance * sheen * sunVisibility;
 
-    // Very cheap specular IBL, keep it subtle so grass does not look plastic.
+    // Very cheap specular IBL; keep it subtle so grass does not look plastic.
     const float roughness = 0.85;
     const float3 R = reflect(-V, N);
     const float3 prefiltered = PrefilteredEnvironment.SampleLevel(R, roughness * 8.0).rgb;
