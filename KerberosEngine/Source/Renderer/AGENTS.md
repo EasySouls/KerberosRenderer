@@ -1185,9 +1185,11 @@ The grass set bindings are: 0 chunk storage buffer, 1 height/normal image,
 2 density image, 3 clamp sampler, 4 `GrassConstants`, 5 scene UBO, 6 global
 lighting UBO, 7 CSM shadow map, 8 irradiance cubemap, 9 prefiltered
 environment, 10 BRDF LUT, 11 GTAO, 12 light storage buffer, and 13 point-shadow
-cube array. Bindings 5-13 are fragment-stage. The per-frame slot is refreshed
-from `GrassFrameResources` in `RecordDraw`, so the scene pointers always match
-the frame being recorded.
+cube array. Bindings 5-13 are fragment-stage. `grass.slang` imports `common`
+and `lights` and declares those resources at the same bindings, using the
+shared `SceneData`, `GlobalLighting`, and `GPULight` layouts. The per-frame
+slot is refreshed from `GrassFrameResources` in `RecordDraw`, so the scene
+pointers always match the frame being recorded.
 
 The grass layout is created with the descriptor-buffer flag because
 `GrassSystem::IsSupportedByDevice` requires descriptor buffers. It therefore
@@ -1197,11 +1199,21 @@ duplicated into the grass set instead. `UniformBuffer` requests
 `SHADER_DEVICE_ADDRESS` so those per-frame UBOs can be written into a
 descriptor-buffer set.
 
-`GrassSystem` draws one task workgroup per chunk and consumes the heightfield
-and density in `grass.slang`; the blade geometry is still a debug-quality pass
-(no full LOD, masks, interaction, or lighting integration). Uploads currently
-use a device-wide `WaitIdle` when the bake revision changes; keep that bounded
-and move it to deferred/worker baking when the pipeline grows.
+`GrassSystem` draws one task workgroup per chunk. `grass.slang` uses the
+height/normal and density textures to place deterministic clumps, emits
+multi-segment tapered blades (24 blades per group, up to four segments), and
+applies density/validity, per-blade variation, lean, screen-space width
+clamping, and gust/flutter wind. The task shader culls by frustum, chunk AABB
+distance, cull distance, average density, and picks LOD from the chunk's LOD
+distances; LOD reduces the blade budget and segment count before dispatch.
+The fragment stage uses bent normals, two-sided wrapped sun lighting,
+backlight transmission, CSM shadows, irradiance IBL, GTAO, a subtle sun sheen
+and specular IBL, then fades distant blades toward the field's base color.
+Grass receives shadows but does not cast them, and local point lights are not
+sampled because the grass set does not expose the Forward+ cluster grid/indices;
+the shared light buffer and point-shadow cube array are bound for future use.
+Uploads currently use a device-wide `WaitIdle` when the bake revision changes;
+keep that bounded and move it to deferred/worker baking when the pipeline grows.
 
 The editor exposes `Add Component > Grass` for `GrassFieldComponent` and
 `GrassInteractorComponent`. The Grass Field inspector edits the authored
@@ -1209,8 +1221,9 @@ ground source, heightmap/mesh handles, bake resolution, blade/wind/interaction
 and LOD parameters, and marks the field dirty for rebake when an edit is
 released or the user presses `Rebake Now`.
 
-Still future work: async bake, interaction map, real blade geometry/LOD, and
-grass lighting/shadows. Keep this file synchronized when those land.
+Still future work: async bake, interaction map, grass shadow casting,
+point-light/cluster sampling for grass, and a textured far-card LOD. Keep this
+file synchronized when those land.
 
 ## Validation
 

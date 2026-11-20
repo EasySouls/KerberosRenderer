@@ -1,121 +1,5 @@
 Scene: Grass Demo Scene
 Entities:
-  - Entity: 8480220343401966537
-    TagComponent:
-      Tag: ""
-    TransformComponent:
-      Translation: [0, 1.7169418, 0]
-      Rotation: [0, -0, 0]
-      Scale: [1.5, 1.5, 1.5]
-    HierarchyComponent:
-      Parent: 11210423070980809576
-      Children:
-        []
-    StaticMeshComponent:
-      Mesh: 5422987393136543750
-      Material: 12968963011700777413
-  - Entity: 11210423070980809576
-    TagComponent:
-      Tag: World
-    TransformComponent:
-      Translation: [0, 0, 0]
-      Rotation: [0, 0, 0]
-      Scale: [1, 1, 1]
-    HierarchyComponent:
-      Parent: 0
-      Children:
-        - 14634409766203910888
-        - 12590929638296274758
-        - 2996881126822087039
-        - 1332167046724930777
-        - 10578889639460066382
-        - 8480220343401966537
-  - Entity: 3323049953210840669
-    TagComponent:
-      Tag: Sun
-    TransformComponent:
-      Translation: [0, 0, 0]
-      Rotation: [0, 0, 0]
-      Scale: [1, 1, 1]
-    HierarchyComponent:
-      Parent: 0
-      Children:
-        []
-    DirectionalLightComponent:
-      Color: [1, 1, 1]
-      Direction: [0, 0.8, 0]
-      Intensity: 50000
-      IntensityUnit: Lux
-  - Entity: 14634409766203910888
-    TagComponent:
-      Tag: Ground
-    TransformComponent:
-      Translation: [0, 0, 0]
-      Rotation: [0, 0, 0]
-      Scale: [40, 0.3, 40]
-    HierarchyComponent:
-      Parent: 11210423070980809576
-      Children:
-        []
-    StaticMeshComponent:
-      Mesh: 1873187767275561037
-      Material: 3828798869134544865
-  - Entity: 12590929638296274758
-    TagComponent:
-      Tag: Block 1
-    TransformComponent:
-      Translation: [27.300964, 5.7358217, 0]
-      Rotation: [0, -0, 0]
-      Scale: [1, 1, 1]
-    HierarchyComponent:
-      Parent: 11210423070980809576
-      Children:
-        []
-    StaticMeshComponent:
-      Mesh: 1873187767275561037
-      Material: 3828798869134544865
-  - Entity: 2996881126822087039
-    TagComponent:
-      Tag: Block 2
-    TransformComponent:
-      Translation: [-12.813823, 13.4850445, 20.957188]
-      Rotation: [0, -0, 0]
-      Scale: [1, 1, 1]
-    HierarchyComponent:
-      Parent: 11210423070980809576
-      Children:
-        []
-    StaticMeshComponent:
-      Mesh: 1873187767275561037
-      Material: 3828798869134544865
-  - Entity: 1332167046724930777
-    TagComponent:
-      Tag: Block 3
-    TransformComponent:
-      Translation: [-2.854988, 1.4525614, -17.198503]
-      Rotation: [0, -0, 0]
-      Scale: [1, 1, 1]
-    HierarchyComponent:
-      Parent: 11210423070980809576
-      Children:
-        []
-    StaticMeshComponent:
-      Mesh: 1873187767275561037
-      Material: 3828798869134544865
-  - Entity: 10578889639460066382
-    TagComponent:
-      Tag: Block 4
-    TransformComponent:
-      Translation: [-25.99044, 5.7358217, 0]
-      Rotation: [0, -0, 0]
-      Scale: [1, 1, 1]
-    HierarchyComponent:
-      Parent: 11210423070980809576
-      Children:
-        []
-    StaticMeshComponent:
-      Mesh: 1873187767275561037
-      Material: 3828798869134544865
   - Entity: 10125233687664640552
     TagComponent:
       Tag: Grass
@@ -129,9 +13,9 @@ Entities:
         []
     GrassFieldComponent:
       Size: [85, 85]
-      Density: 20
-      BladeHeight: 0.6
-      BladeWidth: 0.03
+      Density: 63
+      BladeHeight: 2.25
+      BladeWidth: 0.461
       BladeCurvature: 0.35
       BladeSegments: 16
       BaseColor: [0.05, 0.12, 0.03, 1]
@@ -161,3 +45,119 @@ Entities:
       BakeResolution: 1024
       Seed: 0
       Enabled: true
+  - Entity: 10578889639460066382
+    TagComponent:
+      Tag: Block 4
+    TransformComponent:
+      Translation: [-25.99044, 5.7358217, 0]
+      Rotation: [0, -0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 11210423070980809576
+      Children:
+        []
+    StaticMeshComponent:
+      Mesh: 1873187767275561037
+      Material: 3828798869134544865
+  - Entity: 1332167046724930777
+    TagComponent:
+      Tag: Block 3
+    TransformComponent:
+      Translation: [-2.854988, 1.4525614, -17.198503]
+      Rotation: [0, -0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 11210423070980809576
+      Children:
+        []
+    StaticMeshComponent:
+      Mesh: 1873187767275561037
+      Material: 3828798869134544865
+  - Entity: 2996881126822087039
+    TagComponent:
+      Tag: Block 2
+    TransformComponent:
+      Translation: [-12.813823, 13.4850445, 20.957188]
+      Rotation: [0, -0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 11210423070980809576
+      Children:
+        []
+    StaticMeshComponent:
+      Mesh: 1873187767275561037
+      Material: 3828798869134544865
+  - Entity: 12590929638296274758
+    TagComponent:
+      Tag: Block 1
+    TransformComponent:
+      Translation: [27.300964, 5.7358217, 0]
+      Rotation: [0, -0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 11210423070980809576
+      Children:
+        []
+    StaticMeshComponent:
+      Mesh: 1873187767275561037
+      Material: 3828798869134544865
+  - Entity: 14634409766203910888
+    TagComponent:
+      Tag: Ground
+    TransformComponent:
+      Translation: [0, 0, 0]
+      Rotation: [0, 0, 0]
+      Scale: [40, 0.3, 40]
+    HierarchyComponent:
+      Parent: 11210423070980809576
+      Children:
+        []
+    StaticMeshComponent:
+      Mesh: 1873187767275561037
+      Material: 3828798869134544865
+  - Entity: 3323049953210840669
+    TagComponent:
+      Tag: Sun
+    TransformComponent:
+      Translation: [0, 0, 0]
+      Rotation: [0, 0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 0
+      Children:
+        []
+    DirectionalLightComponent:
+      Color: [1, 1, 1]
+      Direction: [0, 0.8, 0]
+      Intensity: 50000
+      IntensityUnit: Lux
+  - Entity: 11210423070980809576
+    TagComponent:
+      Tag: World
+    TransformComponent:
+      Translation: [0, 0, 0]
+      Rotation: [0, 0, 0]
+      Scale: [1, 1, 1]
+    HierarchyComponent:
+      Parent: 0
+      Children:
+        - 14634409766203910888
+        - 12590929638296274758
+        - 2996881126822087039
+        - 1332167046724930777
+        - 10578889639460066382
+        - 8480220343401966537
+  - Entity: 8480220343401966537
+    TagComponent:
+      Tag: Entity
+    TransformComponent:
+      Translation: [0, 1.7169418, 0]
+      Rotation: [0, -0, 0]
+      Scale: [1.5, 1.5, 1.5]
+    HierarchyComponent:
+      Parent: 11210423070980809576
+      Children:
+        []
+    StaticMeshComponent:
+      Mesh: 5422987393136543750
+      Material: 12968963011700777413
