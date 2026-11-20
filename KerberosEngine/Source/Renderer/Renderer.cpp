@@ -6453,7 +6453,36 @@ void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd, const uint32_t fr
     }
     grassFrameData.cameraPos = glm::vec4(s_Data->SceneUniformData.camPos, 1.0f);
 
-    s_Data->GrassSystem.RecordDraw(cmd, frameIndex, grassFrameData, s_Data->SceneUniformData.time);
+    GrassFrameResources grassResources{};
+    grassResources.SceneUniformBuffer = *s_Data->UniformBuffers[frameIndex].scene->GetBuffer();
+    grassResources.SceneUniformBufferSize = sizeof(SceneUniformData);
+    grassResources.LightingUniformBuffer = *s_Data->UniformBuffers[frameIndex].globalLighting->GetBuffer();
+    grassResources.LightingUniformBufferSize = sizeof(GlobalLighting);
+    grassResources.LightsStorageBuffer = *s_Data->StorageBuffers[frameIndex].Lights->GetBuffer();
+    grassResources.LightsStorageBufferSize = sizeof(GPULight) * MaxLights;
+
+    grassResources.ShadowMap = { .sampler = *s_Data->ShadowMapSampler,
+                                 .imageView = *s_Data->ShadowMap.ReadImageView,
+                                 .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
+    grassResources.IrradianceMap = s_Data->Skybox.IrradianceCubeTexture->GetDescriptorInfo();
+    grassResources.PrefilteredEnvironment = s_Data->Skybox.PrefilteredCubeTexture->GetDescriptorInfo();
+    grassResources.BrdfLut = s_Data->Skybox.LutBrdfTexture->GetDescriptorInfo();
+    grassResources.AmbientOcclusion = { .sampler = *s_Data->LinearSampler,
+                                        .imageView = *s_Data->GTAOImage.ImageView,
+                                        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
+
+    const vk::ImageView pointShadowView = s_Data->PointShadowMap.Enabled
+        ? *s_Data->PointShadowMap.ReadImageView
+        : *s_Data->ShadowMap.ReadImageView;
+    grassResources.PointShadowMap = { .sampler = *s_Data->PointShadowSampler,
+                                      .imageView = pointShadowView,
+                                      .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
+
+    s_Data->GrassSystem.RecordDraw(cmd,
+                                   frameIndex,
+                                   grassFrameData,
+                                   s_Data->SceneUniformData.time,
+                                   grassResources);
 
     cmd.endRendering();
     //EndRenderPassDebugLabel(cmd);

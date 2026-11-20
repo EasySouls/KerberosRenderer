@@ -1112,9 +1112,9 @@ Applies to `KerberosEngine/Source/Renderer/Terrain/**` and
 
 ## Ownership
 
-- `GrassSystem` now lives under `Renderer/Terrain`. It is still the
-  mesh-shader/descriptor-buffer rendering prototype; the CPU bake is not yet
-  uploaded into it.
+- `GrassSystem` lives under `Renderer/Terrain`. It is the mesh-shader
+  rendering path and requires descriptor buffers; the CPU bake is uploaded
+  into it as sampled textures, a chunk storage buffer, and per-field constants.
 - `GrassFieldFootprint` maps local `[0,1]^2` UV space to world XZ and back.
   `AxisX`/`AxisZ` are unit vectors; `Size` includes entity scale.
 - `GrassGroundSampler` is the CPU-only source interface:
@@ -1179,7 +1179,23 @@ the service and uploads a new revision:
 - `GrassHeightField.Texels` -> `RGBA32F` sampled texture (height + normal),
 - `DensityRGBA8` -> `RGBA8` sampled texture,
 - `GrassChunk` list -> per-field storage buffer,
-- per-field descriptor set + field constants.
+- per-field constants and one descriptor set per frame in flight.
+
+The grass set bindings are: 0 chunk storage buffer, 1 height/normal image,
+2 density image, 3 clamp sampler, 4 `GrassConstants`, 5 scene UBO, 6 global
+lighting UBO, 7 CSM shadow map, 8 irradiance cubemap, 9 prefiltered
+environment, 10 BRDF LUT, 11 GTAO, 12 light storage buffer, and 13 point-shadow
+cube array. Bindings 5-13 are fragment-stage. The per-frame slot is refreshed
+from `GrassFrameResources` in `RecordDraw`, so the scene pointers always match
+the frame being recorded.
+
+The grass layout is created with the descriptor-buffer flag because
+`GrassSystem::IsSupportedByDevice` requires descriptor buffers. It therefore
+cannot share a pipeline layout with the renderer's traditional scene set
+(`VUID-VkPipelineLayoutCreateInfo-pSetLayouts-08008`); the scene resources are
+duplicated into the grass set instead. `UniformBuffer` requests
+`SHADER_DEVICE_ADDRESS` so those per-frame UBOs can be written into a
+descriptor-buffer set.
 
 `GrassSystem` draws one task workgroup per chunk and consumes the heightfield
 and density in `grass.slang`; the blade geometry is still a debug-quality pass

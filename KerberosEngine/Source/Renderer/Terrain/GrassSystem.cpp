@@ -70,14 +70,17 @@ void GrassSystem::MarkAllDirty()
 }
 
 void GrassSystem::RecordDraw(const vk::raii::CommandBuffer& cmd,
-                             uint32_t /*frameIndex*/,
+                             const uint32_t frameIndex,
                              const GrassSystemFrameData& frameData,
-                             const float time)
+                             const float time,
+                             const GrassFrameResources& frameResources)
 {
 	KBR_TRACY_FUNCTION();
 
 	if (!m_Supported || m_Fields.empty())
 		return;
+
+	const uint32_t frameSlot = frameIndex % VulkanContext::MaxFramesInFlight;
 
 	SetDefaultGraphicsState(cmd);
 
@@ -93,7 +96,7 @@ void GrassSystem::RecordDraw(const vk::raii::CommandBuffer& cmd,
 		{ vk::ShaderStageFlagBits::eTaskEXT, vk::ShaderStageFlagBits::eMeshEXT, vk::ShaderStageFlagBits::eFragment },
 		{ m_TaskShader, m_MeshShader, m_FragShader });
 
-	for (const FieldGPU& field : m_Fields)
+	for (FieldGPU& field : m_Fields)
 	{
 	    // Copy the relevant frame data into the field's constants buffer.
 	    // The first three members of GrassConstants are viewProjection, the
@@ -103,16 +106,51 @@ void GrassSystem::RecordDraw(const vk::raii::CommandBuffer& cmd,
 	    // Time lives in wind2.w, keep the authored gust/flutter/noise values intact.
 	    auto* constantsBytes = static_cast<uint8_t*>(field.ConstantsBuffer.MappedData);
 	    *reinterpret_cast<float*>(constantsBytes + offsetof(GrassConstants, wind2) + 3 * sizeof(float)) = time;
+
+		// The scene/lighting/shadow descriptors point at per-frame renderer
+		// resources, so the field's descriptor slot is refreshed every frame.
+		WriteFieldDescriptors(field, frameSlot, frameResources);
 	    
 		DescriptorManager::BindSets(
 			cmd,
 			vk::PipelineBindPoint::eGraphics,
 			m_PipelineLayout,
 			0,
-			{ field.Set });
+			{ field.Sets[frameSlot] });
 
 		cmd.drawMeshTasksEXT(field.ChunkCount, 1, 1);
 	}
+}
+
+void GrassSystem::WriteFieldDescriptors(FieldGPU& field,
+                                        const uint32_t frameSlot,
+                                        const GrassFrameResources& frameResources) const
+{
+	DescriptorWriter writer(m_SetLayout, field.Sets[frameSlot]);
+
+	writer.WriteStorageBuffer(0, field.ChunkBuffer.Handle, field.ChunkBuffer.Size);
+	writer.WriteSampledImage(1, *field.HeightNormal->GetImageView());
+	writer.WriteSampledImage(2, *field.Density->GetImageView());
+	writer.WriteSampler(3, *m_ClampSampler);
+	writer.WriteUniformBuffer(4, field.ConstantsBuffer.Handle, field.ConstantsBuffer.Size);
+
+	writer.WriteUniformBuffer(5,
+	                          frameResources.SceneUniformBuffer,
+	                          frameResources.SceneUniformBufferSize);
+	writer.WriteUniformBuffer(6,
+	                          frameResources.LightingUniformBuffer,
+	                          frameResources.LightingUniformBufferSize);
+	writer.WriteCombinedImageSampler(7, frameResources.ShadowMap);
+	writer.WriteCombinedImageSampler(8, frameResources.IrradianceMap);
+	writer.WriteCombinedImageSampler(9, frameResources.PrefilteredEnvironment);
+	writer.WriteCombinedImageSampler(10, frameResources.BrdfLut);
+	writer.WriteCombinedImageSampler(11, frameResources.AmbientOcclusion);
+	writer.WriteStorageBuffer(12,
+	                          frameResources.LightsStorageBuffer,
+	                          frameResources.LightsStorageBufferSize);
+	writer.WriteCombinedImageSampler(13, frameResources.PointShadowMap);
+
+	writer.Flush();
 }
 
 void GrassSystem::InitDescriptorLayouts()
@@ -145,7 +183,52 @@ void GrassSystem::InitDescriptorLayouts()
 		    .binding = 4,
                .descriptorType = vk::DescriptorType::eUniformBuffer,
                .descriptorCount = 1,
-               .stageFlags = vk::ShaderStageFlagBits::eTaskEXT | vk::ShaderStageFlagBits::eMeshEXT | vk::ShaderStageFlagBits::eFragment }
+               .stageFlags = vk::ShaderStageFlagBits::eTaskEXT | vk::ShaderStageFlagBits::eMeshEXT | vk::ShaderStageFlagBits::eFragment },
+		vk::DescriptorSetLayoutBinding{ // Scene constants (cascade matrices, time, camera)
+			.binding = 5,
+			.descriptorType = vk::DescriptorType::eUniformBuffer,
+			.descriptorCount = 1,
+			.stageFlags = vk::ShaderStageFlagBits::eFragment },
+		vk::DescriptorSetLayoutBinding{ // Global lighting (sun)
+			.binding = 6,
+			.descriptorType = vk::DescriptorType::eUniformBuffer,
+			.descriptorCount = 1,
+			.stageFlags = vk::ShaderStageFlagBits::eFragment },
+		vk::DescriptorSetLayoutBinding{ // Cascaded shadow map
+			.binding = 7,
+			.descriptorType = vk::DescriptorType::eCombinedImageSampler,
+			.descriptorCount = 1,
+			.stageFlags = vk::ShaderStageFlagBits::eFragment },
+		vk::DescriptorSetLayoutBinding{ // Irradiance cubemap
+			.binding = 8,
+			.descriptorType = vk::DescriptorType::eCombinedImageSampler,
+			.descriptorCount = 1,
+			.stageFlags = vk::ShaderStageFlagBits::eFragment },
+		vk::DescriptorSetLayoutBinding{ // Prefiltered environment cubemap
+			.binding = 9,
+			.descriptorType = vk::DescriptorType::eCombinedImageSampler,
+			.descriptorCount = 1,
+			.stageFlags = vk::ShaderStageFlagBits::eFragment },
+		vk::DescriptorSetLayoutBinding{ // BRDF LUT
+			.binding = 10,
+			.descriptorType = vk::DescriptorType::eCombinedImageSampler,
+			.descriptorCount = 1,
+			.stageFlags = vk::ShaderStageFlagBits::eFragment },
+		vk::DescriptorSetLayoutBinding{ // Ambient occlusion
+			.binding = 11,
+			.descriptorType = vk::DescriptorType::eCombinedImageSampler,
+			.descriptorCount = 1,
+			.stageFlags = vk::ShaderStageFlagBits::eFragment },
+		vk::DescriptorSetLayoutBinding{ // Local light storage buffer
+			.binding = 12,
+			.descriptorType = vk::DescriptorType::eStorageBuffer,
+			.descriptorCount = 1,
+			.stageFlags = vk::ShaderStageFlagBits::eFragment },
+		vk::DescriptorSetLayoutBinding{ // Point/omni shadow cubemap array
+			.binding = 13,
+			.descriptorType = vk::DescriptorType::eCombinedImageSampler,
+			.descriptorCount = 1,
+			.stageFlags = vk::ShaderStageFlagBits::eFragment }
 	};
 
 	m_SetLayout = DescriptorManager::CreateDescriptorSetLayout(bindings);
@@ -365,15 +448,10 @@ void GrassSystem::UploadBakedFields()
 	    
 	    std::memcpy(field.ConstantsBuffer.MappedData, &constants, sizeof(GrassConstants));
 
-		field.Set = m_DescriptorAllocator->Allocate(m_SetLayout, "Grass Field");
-
-		DescriptorWriter writer(m_SetLayout, field.Set);
-		writer.WriteStorageBuffer(0, field.ChunkBuffer.Handle, field.ChunkBuffer.Size);
-		writer.WriteSampledImage(1, *field.HeightNormal->GetImageView());
-		writer.WriteSampledImage(2, *field.Density->GetImageView());
-		writer.WriteSampler(3, *m_ClampSampler);
-	    writer.WriteUniformBuffer(4, field.ConstantsBuffer.Handle, field.ConstantsBuffer.Size);
-		writer.Flush();
+		// One descriptor slot per frame in flight: the scene/lighting/shadow
+		// descriptors point at that frame's renderer resources.
+		for (ShaderResourceSet& set : field.Sets)
+			set = m_DescriptorAllocator->Allocate(m_SetLayout, "Grass Field");
 
 		m_Fields.push_back(std::move(field));
 		totalChunks += m_Fields.back().ChunkCount;

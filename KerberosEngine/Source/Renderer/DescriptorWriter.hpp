@@ -18,6 +18,11 @@ public:
                            const vk::ImageView& imageView,
                            vk::ImageLayout layout = vk::ImageLayout::eShaderReadOnlyOptimal);
     void WriteSampler(uint32_t binding, const vk::Sampler& sampler);
+    void WriteCombinedImageSampler(uint32_t binding,
+                                   const vk::ImageView& imageView,
+                                   const vk::Sampler& sampler,
+                                   vk::ImageLayout layout = vk::ImageLayout::eShaderReadOnlyOptimal);
+    void WriteCombinedImageSampler(uint32_t binding, const vk::DescriptorImageInfo& imageInfo);
 
     void Flush();
 

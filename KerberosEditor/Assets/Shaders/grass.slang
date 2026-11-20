@@ -38,6 +38,33 @@ SamplerState LinearClampSampler;
 [[vk::binding(4, 0)]]
 ConstantBuffer<GrassConstants> Constants;
 
+[[vk::binding(5, 0)]]
+ConstantBuffer<SceneData> Scene;
+
+[[vk::binding(6, 0)]]
+ConstantBuffer<GlobalLighting> GlobalLightingData;
+
+[[vk::binding(7, 0)]]
+Sampler2DArrayShadow ShadowMap;
+
+[[vk::binding(8, 0)]]
+SamplerCube IrradianceMap;
+
+[[vk::binding(9, 0)]]
+SamplerCube PrefilteredEnvironment;
+
+[[vk::binding(10, 0)]]
+Sampler2D BrdfLut;
+
+[[vk::binding(11, 0)]]
+Sampler2D<float> AmbientOcclusion;
+
+[[vk::binding(12, 0)]]
+StructuredBuffer<GPULight> SceneLights;
+
+[[vk::binding(13, 0)]]
+SamplerCubeArrayShadow PointShadowMap;
+
 public struct VertexOut
 {
     public float4 position : SV_Position;

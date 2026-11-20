@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Vulkan.hpp"
+#include "VulkanContext.hpp"
 #include "Renderer/DescriptorAllocator.hpp"
 #include "Renderer/VulkanBuffer.hpp"
 #include "Renderer/Terrain/GrassFieldBakeService.hpp"
@@ -10,7 +11,7 @@
 #include <glm/mat4x4.hpp>
 #include <glm/vec4.hpp>
 
-#include <cstdint>
+#include <array>
 #include <limits>
 #include <vector>
 
@@ -56,6 +57,24 @@ struct GrassSystemFrameData
     glm::vec4 cameraPos;
 };
 
+/// Per-frame scene resources the grass shaders consume for lighting and shadows.
+struct GrassFrameResources
+{
+    vk::Buffer SceneUniformBuffer = nullptr;
+    vk::DeviceSize SceneUniformBufferSize = 0;
+    vk::Buffer LightingUniformBuffer = nullptr;
+    vk::DeviceSize LightingUniformBufferSize = 0;
+    vk::Buffer LightsStorageBuffer = nullptr;
+    vk::DeviceSize LightsStorageBufferSize = 0;
+
+    vk::DescriptorImageInfo ShadowMap{};
+    vk::DescriptorImageInfo IrradianceMap{};
+    vk::DescriptorImageInfo PrefilteredEnvironment{};
+    vk::DescriptorImageInfo BrdfLut{};
+    vk::DescriptorImageInfo AmbientOcclusion{};
+    vk::DescriptorImageInfo PointShadowMap{};
+};
+
 class GrassSystem
 {
 public:
@@ -78,7 +97,11 @@ public:
 	/// Marks every authored field for rebake on the next BeginFrame.
 	void MarkAllDirty();
 
-	void RecordDraw(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex, const GrassSystemFrameData& frameData, float time);
+	void RecordDraw(const vk::raii::CommandBuffer& cmd,
+	                uint32_t frameIndex,
+	                const GrassSystemFrameData& frameData,
+	                float time,
+	                const GrassFrameResources& frameResources);
 
 private:
 	void InitDescriptorLayouts();
@@ -104,8 +127,12 @@ private:
 	    VulkanBuffer ConstantsBuffer{};
 		Ref<Texture2D> HeightNormal = nullptr;
 		Ref<Texture2D> Density = nullptr;
-		ShaderResourceSet Set{};
+		std::array<ShaderResourceSet, VulkanContext::MaxFramesInFlight> Sets{};
 	};
+
+	void WriteFieldDescriptors(FieldGPU& field,
+	                           uint32_t frameSlot,
+	                           const GrassFrameResources& frameResources) const;
 
 	DescriptorAllocator* m_DescriptorAllocator = nullptr;
 
