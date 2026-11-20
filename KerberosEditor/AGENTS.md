@@ -222,7 +222,12 @@ Editor windows live mainly under
   staged locally and applied with Apply/Revert, which persists the `.meta` and
   re-imports the source.
 - `ViewportPanel`: rendered image display, viewport resize, camera input, and
-  GPU mouse picking. The `View` menu can overlay physics colliders and AI
+  GPU mouse picking. Its top-right overlay button (or `F11`) toggles a
+  borderless fullscreen viewport drawn as a `NoDocking` window over the whole
+  ImGui main viewport; the docked `Viewport` window keeps being submitted
+  (empty) while fullscreen so Dear ImGui does not prune its dock node, and the
+  overlay controls are excluded from scene picking and game-UI clicks. The
+  `View` menu can overlay physics colliders and AI
   perception cones; the AI Editor runtime bar also exposes the perception
   toggle. Perception cones show sight/retain sectors, FOV direction, eye height,
   and the current target or last-known-position line.

@@ -389,6 +389,11 @@ namespace PROJECT_NAME
 
 		ImGui::End();
 
+		/// Drawn last so the borderless viewport sits above the dockspace, the
+		/// floating toolbar, and notifications.
+		if (m_ViewportFullscreen)
+			DrawFullscreenViewport();
+
 		m_DoesImGuiWantInput = DoesImGuiWantInput();
 
 		if (Input::IsKeyPressed(Key::RightControl))
@@ -919,6 +924,48 @@ namespace PROJECT_NAME
 		ImGui::Begin("Viewport");
 		ImGui::PopStyleVar();
 
+		/// Keep the docked window submitted while fullscreen. ImGui prunes
+		/// the dock node of a docked window that stops being submitted, which
+		/// would lose the saved layout position when fullscreen ends.
+		if (!m_ViewportFullscreen)
+			DrawViewportContent();
+
+		ImGui::End();
+	}
+
+	void EditorLayer::DrawFullscreenViewport()
+	{
+		KBR_TRACY_FUNCTION();
+
+		const ImGuiViewport *viewport = ImGui::GetMainViewport();
+		ImGui::SetNextWindowPos(viewport->Pos);
+		ImGui::SetNextWindowSize(viewport->Size);
+		ImGui::SetNextWindowViewport(viewport->ID);
+
+		constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
+			ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollWithMouse |
+			ImGuiWindowFlags_NoSavedSettings;
+
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+		ImGui::Begin("Viewport##Fullscreen", nullptr, flags);
+		ImGui::PopStyleVar(3);
+
+		/// Bring the overlay above the floating toolbar/debug window when it
+		/// appears, so the viewport owns the screen and the keyboard.
+		if (ImGui::IsWindowAppearing())
+			ImGui::SetWindowFocus();
+
+		DrawViewportContent();
+
+		ImGui::End();
+	}
+
+	void EditorLayer::DrawViewportContent()
+	{
+		KBR_TRACY_FUNCTION();
+
 		m_ViewportFocused = ImGui::IsWindowFocused();
 		m_ViewportHovered = ImGui::IsWindowHovered();
 
@@ -939,6 +986,22 @@ namespace PROJECT_NAME
 		/// Set the bounds of the viewport to the actual image item.
 		m_ViewportBounds[0] = {viewportMin.x, viewportMin.y};
 		m_ViewportBounds[1] = {viewportMax.x, viewportMax.y};
+
+		/// Fullscreen toggle drawn over the top-right corner of the viewport image.
+		constexpr float fullscreenButtonSize = 22.0f;
+		constexpr float fullscreenButtonMargin = 8.0f;
+		const float fullscreenButtonX = m_ViewportSize.x > fullscreenButtonSize + fullscreenButtonMargin * 2.0f
+			? m_ViewportSize.x - fullscreenButtonSize - fullscreenButtonMargin
+			: fullscreenButtonMargin;
+		ImGui::SetCursorPos(ImVec2(fullscreenButtonX, fullscreenButtonMargin));
+		if (EditorIcons::ImageButton("##ViewportFullscreenButton", EditorIcon::ActionFullscreen,
+		                             fullscreenButtonSize, m_ViewportFullscreen))
+		{
+			m_ViewportFullscreen = !m_ViewportFullscreen;
+		}
+		m_ViewportOverlayHovered = ImGui::IsItemHovered();
+		if (m_ViewportOverlayHovered)
+			ImGui::SetTooltip(m_ViewportFullscreen ? "Exit Fullscreen (F11)" : "Fullscreen Viewport (F11)");
 
 		/// Gizmos
 		const bool gizmosEnabled = m_SceneState == SceneState::Edit || m_SceneState == SceneState::Simulate;
@@ -1010,8 +1073,6 @@ namespace PROJECT_NAME
 			/// The gizmo stopped being drawn mid-gesture (selection/gizmo/mode change)
 			CommitGizmoEdit();
 		}
-
-		ImGui::End();
 	}
 
 	void EditorLayer::BeginGizmoEdit(const Entity& entity)
@@ -1770,7 +1831,8 @@ namespace PROJECT_NAME
 
 		const glm::vec2 local = (Input::GetMousePosition() - glm::vec2(m_ViewportBounds[0].x, m_ViewportBounds[0].y)) * scale;
 		input.MousePosition = local;
-		input.MouseInsideViewport = m_ViewportHovered && local.x >= 0.0f && local.y >= 0.0f &&
+		input.MouseInsideViewport = m_ViewportHovered && !m_ViewportOverlayHovered &&
+		                           local.x >= 0.0f && local.y >= 0.0f &&
 		                           local.x <= outputSize.x && local.y <= outputSize.y;
 		input.LeftDown = Input::IsMouseButtonPressed(Mouse::ButtonLeft);
 		input.RightDown = Input::IsMouseButtonPressed(Mouse::ButtonRight);
@@ -1884,6 +1946,13 @@ namespace PROJECT_NAME
 			}
 			break;
 
+		case Key::F11:
+			if (!isInputCaptured)
+			{
+				m_ViewportFullscreen = !m_ViewportFullscreen;
+			}
+			break;
+
 			/// Gizmos
 		case Key::Q: 
 		    if (!isInputCaptured)
@@ -1932,7 +2001,8 @@ namespace PROJECT_NAME
 		/// Handle mouse picking
 		/// Only select the entity if we are not using the gizmos or the camera
 		/// TODO: Check if isViewportHovered is needed, Application::BlockEvents should prevent this from firing
-		if (event.GetButton() == Mouse::ButtonLeft && !ImGuizmo::IsOver() && !Input::IsKeyPressed(Key::LeftAlt) && m_ViewportHovered)
+		if (event.GetButton() == Mouse::ButtonLeft && !ImGuizmo::IsOver() && !Input::IsKeyPressed(Key::LeftAlt) &&
+			m_ViewportHovered && !m_ViewportOverlayHovered)
 		{
 			if (m_HoveredEntity && m_ActiveScene && m_ActiveScene->IsEntityValid(m_HoveredEntity))
 				m_HierarchyPanel.SetSelectedEntity(m_HoveredEntity);

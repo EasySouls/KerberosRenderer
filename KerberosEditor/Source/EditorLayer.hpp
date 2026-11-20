@@ -75,6 +75,8 @@ namespace Kerberos
 		void NewScene();
 
 		void DrawViewport();
+		void DrawViewportContent();
+		void DrawFullscreenViewport();
 		void DrawUIToolbar();
 		void DrawMenuBar();
 		void DrawDebugWindow() const;
@@ -150,6 +152,11 @@ namespace Kerberos
 
 		bool m_ViewportFocused = false;
 		bool m_ViewportHovered = false;
+		bool m_ViewportFullscreen = false;
+		/// True while the cursor is over the viewport overlay controls (e.g. the
+		/// fullscreen button), so clicks there are not turned into scene picks or
+		/// game-UI clicks.
+		bool m_ViewportOverlayHovered = false;
 		std::array<glm::vec2, 2> m_ViewportBounds{ glm::vec2(0.0f), glm::vec2(0.0f) };
 
 		/// Buffered game-UI keyboard input for the current frame.
