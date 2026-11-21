@@ -21,8 +21,16 @@ struct GrassConstants
     float4 wind;             // x = dir.x, y = dir.y, z = strength, w = speed
     float4 wind2;            // x = gust strength, y = flutter strength, z = noise scale, w = time
     float4 color;            // xyz = base color, w = variation
-    float4 tipColor;         // xyz = tip color, w = unused
+    float4 tipColor;         // xyz = tip color, w = interactorCount
     float4 lod;              // x = lod0 distance, y = lod1 distance, z = cull distance, w = density scale
+};
+
+public struct GrassInteractor
+{
+    float3 position;    // World-space feet/capsule center
+    float  radius;      // Influence radius in meters (e.g., 0.8f - 1.5f)
+    float3 velocity;    // World-space XZ velocity (for directional push)
+    float  strength;    // 1.0f = normal walk, 2.0f = sprint/dash/roll
 };
 
 
@@ -68,6 +76,9 @@ StructuredBuffer<GPULight> SceneLights;
 [[vk::binding(13, 0)]]
 SamplerCubeArrayShadow PointShadowMap;
 
+[[vk::binding(14, 0)]]
+StructuredBuffer<GrassInteractor> Interactors;
+
 public struct VertexOut
 {
     public float4 position : SV_Position;
@@ -97,6 +108,8 @@ static const uint MAX_PRIMITIVES = BLADES_PER_GROUP * MAX_TRIS_PER_BLADE;  // 19
 
 static const uint  BLADES_PER_CLUMP = 12;
 static const float CLUMP_RADIUS     = 0.35;
+
+static const uint MAX_INTERACTORS = 16;
 
 uint Hash(uint x)
 {
@@ -132,40 +145,7 @@ float2 WorldXZToLocalUV(float2 worldXZ)
     return float2(
         dot(delta, Constants.fieldAxisX.xy) / size.x + 0.5,
         dot(delta, Constants.fieldAxisZ.xy) / size.y + 0.5);
-}
-
-float3 EvaluateBladeCenter(
-    float t,
-    float3 root,
-    float3 up,
-    float3 lean,
-    float3 bendDir,
-    float bladeHeight,
-    float curvature,
-    float bendAmount)
-{
-    const float t2 = t * t;
-    return root
-        + up * (bladeHeight * t)
-        + lean * t2
-        + bendDir * (bladeHeight * curvature * t2)
-        + bendDir * (bladeHeight * bendAmount * pow(t, 1.7));
-}
-
-float3 EvaluateBladeTangent(
-    float t,
-    float3 up,
-    float3 lean,
-    float3 bendDir,
-    float bladeHeight,
-    float curvature,
-    float bendAmount)
-{
-    const float bendDerivative = 1.7 * bendAmount * pow(max(t, 0.0), 0.7);
-    return up * bladeHeight
-        + lean * (2.0 * t)
-        + bendDir * (bladeHeight * (2.0 * curvature * t + bendDerivative));
-}
+} 
 
 bool IsFrustumVisible(float3 center, float radius)
 {
@@ -237,6 +217,50 @@ float3 EvalBezier(float3 p0, float3 p1, float3 p2, float t)
 float3 EvalBezierTangent(float3 p0, float3 p1, float3 p2, float t)
 {
     return normalize(2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1));
+}
+
+void EvaluateTrample(
+    float3 root,
+    uint interactorCount,
+    out float3 outPushOffset,
+    out float outFlatten)
+{
+    outPushOffset = float3(0.0, 0.0, 0.0);
+    outFlatten = 0.0;
+    
+    for (uint i = 0; i < interactorCount; ++i)
+    {
+        const GrassInteractor actor = Interactors[i];
+        const float3 toBlade = root - actor.position;
+        
+        // Ignore interactors on bridges/ledges far above or below the grass
+        if (abs(toBlade.y) > 2.0 || actor.radius <= 0.001)
+            continue;
+        
+        const float distXZ = length(toBlade.xz);
+        if (distXZ >= actor.radius)
+            continue;
+        
+        // Smooth cubic falloff: 1.0 at center -> 0.0 at radius edge
+        float falloff = 1.0 - (distXZ / actor.radius);
+        falloff = falloff * falloff * (3.0 - 2.0 * falloff);
+        
+        // Radial push away from actor center
+        float2 radialDir = (distXZ > 1e-4) ? (toBlade.xz / distXZ) : float2(1.0, 0.0);
+        
+        // Blend in actor's movement direction so grass parts forward/outward like a wake
+        float speedXZ = length(actor.velocity.xz);
+        float2 pushDir = radialDir;
+        if (speedXZ > 0.1)
+        {
+            float2 moveDir = actor.velocity.xz / speedXZ;
+            pushDir = normalize(radialDir + moveDir * 0.55);
+        }
+        
+        const float weight = falloff * actor.strength;
+        outPushOffset.xz += pushDir * (actor.radius * 0.85 * weight);
+        outFlatten = max(outFlatten, saturate(weight));
+    }
 }
 
 [shader("mesh")]
@@ -377,16 +401,38 @@ void meshMain(
 
     const float3 bendDir = normalize(windDir + side * (flutter * 0.15));
     const float3 lean = side * (leanScale * bladeHeight * Constants.blade.z * 0.25);
-    const float bendAmount = gustBend + flutter;
-    const float totalBend  = bladeHeight * (Constants.blade.z + bendAmount);
+    
+    // Evaluate active interactors at the blade's root
+    const uint interactorCount = min(uint(Constants.tipColor.w), MAX_INTERACTORS);
+    float3 tramplePush = float3(0.0, 0.0, 0.0);
+    float  trampleFlatten = 0.0;
+    EvaluateTrample(root, interactorCount, tramplePush, trampleFlatten);
+    
+    // Squash blade height & damp wind flutter when pinned underfoot
+    const float effectiveHeight = bladeHeight * lerp(1.0, 0.22, trampleFlatten);
+    const float windDamp        = lerp(1.0, 0.15, trampleFlatten);
+    
+    const float bendAmount = (gustBend + flutter) * windDamp;
+    const float totalBend  = effectiveHeight * (Constants.blade.z + bendAmount);
     // Droop slightly downward as horizontal bend increases so the blade arches rather than stretches
-    const float droop      = min(totalBend * 0.35, bladeHeight * 0.45);
+    const float droop      = min(totalBend * 0.35, effectiveHeight * 0.45);
+    
+    // Combine wind bend + trample push into Quadratic Bezier control points
+    const float3 totalHorizontalDisp = bendDir * totalBend + tramplePush;
     
     const float3 p0 = root;
-    const float3 p1 = root + up * (bladeHeight * 0.55) + lean * 0.25 + bendDir * (totalBend * 0.30);
-    const float3 p2 = root + up * (bladeHeight - droop) + lean + bendDir * totalBend;
+    const float3 p1 = root
+        + up * (effectiveHeight * 0.55)
+        + lean * 0.25
+        + totalHorizontalDisp * 0.30;
+    const float3 p2 = root
+        + up * (effectiveHeight - droop)
+        + lean
+        + totalHorizontalDisp;
 
-    const float3 sideAtT = normalize(cross(up, bendDir));
+    // Update ribbon orientation so the blade face twists cleanly with the push direction
+    const float3 effectiveBendDir = normalize(bendDir + tramplePush + float3(0.0, 1e-5, 0.0));
+    const float3 sideAtT = normalize(cross(up, effectiveBendDir));
 
     const uint vertexOffset = outSlot * vertsPerBlade;
     const uint indexOffset = outSlot * trisPerBlade;

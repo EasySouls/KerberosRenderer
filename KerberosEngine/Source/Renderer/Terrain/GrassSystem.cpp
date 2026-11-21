@@ -6,6 +6,8 @@
 #include "Renderer/Shaders/ShaderCache.hpp"
 #include "Renderer/Shaders/SlangCompiler.hpp"
 #include "Profiling/Profilers.hpp"
+#include "Scene/Scene.hpp"
+#include "Scene/Components/TerrainComponents.hpp"
 
 #include <array>
 #include <cstddef>
@@ -44,6 +46,7 @@ void GrassSystem::Init(const Owner<DescriptorAllocator>& allocator)
 
 	m_Supported = true;
 
+    CreateInteractorsBuffers();
 	InitDescriptorLayouts();
 	InitShaderObjects();
 	InitSampler();
@@ -57,7 +60,10 @@ void GrassSystem::BeginFrame(const Ref<Scene>& scene)
 	m_BakeService.Update(scene);
 
 	if (m_BakeService.GetRevision() != m_UploadedRevision)
-		UploadBakedFields();}
+		UploadBakedFields();
+    
+    GatherInteractors(scene);
+}
 
 void GrassSystem::MarkFieldDirty(const UUID entity)
 {
@@ -81,6 +87,15 @@ void GrassSystem::RecordDraw(const vk::raii::CommandBuffer& cmd,
 		return;
 
 	const uint32_t frameSlot = frameIndex % VulkanContext::MaxFramesInFlight;
+    
+    // Upload the interactors buffer for this frame
+    {
+        const size_t bufferSize = sizeof(GrassInteractorGPU) * m_Interactors.size();
+	    KBRAssert(bufferSize <= m_InteractorsBuffers[frameSlot].Size, "Too many grass interactors: {} exceeds max of {}", m_Interactors.size(), MaxInteractors);
+        
+        if (bufferSize > 0)
+            std::memcpy(m_InteractorsBuffers[frameSlot].MappedData, m_Interactors.data(), bufferSize);
+    }
 
 	SetDefaultGraphicsState(cmd);
 
@@ -103,9 +118,11 @@ void GrassSystem::RecordDraw(const vk::raii::CommandBuffer& cmd,
 	    // six frustum planes, and the camera position.
 	    std::memcpy(field.ConstantsBuffer.MappedData, &frameData, sizeof(GrassSystemFrameData));
 
-	    // Time lives in wind2.w, keep the authored gust/flutter/noise values intact.
 	    auto* constantsBytes = static_cast<uint8_t*>(field.ConstantsBuffer.MappedData);
+	    // Time lives in wind2.w, keep the authored gust/flutter/noise values intact.
 	    *reinterpret_cast<float*>(constantsBytes + offsetof(GrassConstants, wind2) + 3 * sizeof(float)) = time;
+	    //  Interactor coutn is written as the last element of tipColor
+	    *reinterpret_cast<float*>(constantsBytes + offsetof(GrassConstants, tipColor) + 3 * sizeof(float)) = static_cast<float>(m_Interactors.size());
 
 		// The scene/lighting/shadow descriptors point at per-frame renderer
 		// resources, so the field's descriptor slot is refreshed every frame.
@@ -120,6 +137,21 @@ void GrassSystem::RecordDraw(const vk::raii::CommandBuffer& cmd,
 
 		cmd.drawMeshTasksEXT(field.ChunkCount, 1, 1);
 	}
+}
+
+void GrassSystem::CreateInteractorsBuffers()
+{
+    for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; ++i)
+    {
+        constexpr size_t bufferSize = sizeof(GrassInteractorGPU) * MaxInteractors;
+        constexpr vk::BufferUsageFlags bufferUsage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eShaderDeviceAddress;
+        constexpr bool hostVisible = true;
+        const std::string name = std::format("GrassSystem Interactors Buffer (Frame {})", i);
+        
+        m_InteractorsBuffers.emplace_back();
+        CreateBuffer(m_InteractorsBuffers.back(), bufferSize, bufferUsage, hostVisible, name.c_str());
+        std::memset(m_InteractorsBuffers.back().MappedData, 0, bufferSize);
+    }
 }
 
 void GrassSystem::WriteFieldDescriptors(FieldGPU& field,
@@ -149,6 +181,9 @@ void GrassSystem::WriteFieldDescriptors(FieldGPU& field,
 	                          frameResources.LightsStorageBuffer,
 	                          frameResources.LightsStorageBufferSize);
 	writer.WriteCombinedImageSampler(13, frameResources.PointShadowMap);
+    writer.WriteStorageBuffer(14,
+                              m_InteractorsBuffers[frameSlot].Handle,
+                              m_InteractorsBuffers[frameSlot].Size);
 
 	writer.Flush();
 }
@@ -228,7 +263,12 @@ void GrassSystem::InitDescriptorLayouts()
 			.binding = 13,
 			.descriptorType = vk::DescriptorType::eCombinedImageSampler,
 			.descriptorCount = 1,
-			.stageFlags = vk::ShaderStageFlagBits::eFragment }
+			.stageFlags = vk::ShaderStageFlagBits::eFragment },
+	            vk::DescriptorSetLayoutBinding{ // Grass interactors
+            .binding = 14,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .descriptorCount = 1,
+            .stageFlags = vk::ShaderStageFlagBits::eMeshEXT }
 	};
 
 	m_SetLayout = DescriptorManager::CreateDescriptorSetLayout(bindings);
@@ -395,7 +435,7 @@ void GrassSystem::UploadBakedFields()
             settings.TipColor.x,
             settings.TipColor.y,
             settings.TipColor.z,
-            0.0f); // w is unused
+            0.0f); // interactor count is set each frame
 	    constants.lod = glm::vec4(
             settings.LOD0Distance,
             settings.LOD1Distance,
@@ -475,6 +515,35 @@ void GrassSystem::ResetFields()
 	m_Fields.clear();
 }
 
+void GrassSystem::GatherInteractors(const Ref<Scene>& scene)
+{
+    m_Interactors.clear();
+    
+    const auto view = scene->GetRegistry().view<TransformComponent, GrassInteractorComponent>();
+    for (const auto entity : view)
+    {
+        const auto& interactor = view.get<GrassInteractorComponent>(entity);
+        const auto& transform = view.get<TransformComponent>(entity);
+        
+        if (!interactor.Enabled)
+            continue;
+        
+        if (m_Interactors.size() >= MaxInteractors)
+        {
+            Log::CoreWarn("GrassSystem: maximum number of interactors ({}) reached, ignoring additional interactors", MaxInteractors);
+            break;
+        }
+        
+        GrassInteractorGPU gpuInteractor{};
+        gpuInteractor.position = transform.WorldTransform[3];
+        gpuInteractor.radius = interactor.Radius;
+        gpuInteractor.velocity = glm::vec3{3.0f};
+        gpuInteractor.strength = interactor.Strength;
+        
+        m_Interactors.push_back(gpuInteractor);
+    }
+}
+
 void GrassSystem::SetDefaultGraphicsState(const vk::raii::CommandBuffer& cmd)
 {
 	cmd.setRasterizerDiscardEnable(false);
@@ -517,6 +586,9 @@ void GrassSystem::Cleanup()
 	m_BakeService.Reset();
 
 	m_ClampSampler.clear();
+    
+    for (auto& interactorsBuffer : m_InteractorsBuffers)
+        interactorsBuffer.Reset();
 }
 
 }

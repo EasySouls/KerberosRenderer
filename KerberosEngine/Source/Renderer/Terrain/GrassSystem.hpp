@@ -12,6 +12,7 @@
 #include <glm/vec4.hpp>
 
 #include <array>
+#include <cstddef>
 #include <limits>
 #include <vector>
 
@@ -33,7 +34,7 @@ struct GrassConstants
     glm::vec4 wind;             // x = dir.x, y = dir.y, z = strength, w = speed
     glm::vec4 wind2;            // x = gust strength, y = flutter strength, z = noise scale, w = time
     glm::vec4 color;            // xyz = base color, w = variation
-    glm::vec4 tipColor;         // xyz = tip color, w = unused
+    glm::vec4 tipColor;         // xyz = tip color, w = interactorCount
     glm::vec4 lod;              // x = lod0 distance, y = lod1 distance, z = cull distance, w = density scale
 };
 static_assert(sizeof(GrassConstants) == 320, "GrassConstants must match the Slang push constant layout");
@@ -75,6 +76,20 @@ struct GrassFrameResources
     vk::DescriptorImageInfo PointShadowMap{};
 };
 
+struct GrassInteractorGPU 
+{
+    glm::vec3 position;   // World-space feet/capsule center
+    float     radius;     // Influence radius in meters (e.g., 0.8f - 1.5f)
+    glm::vec3 velocity;   // World-space XZ velocity (for directional push)
+    float     strength;   // 1.0f = normal walk, 2.0f = sprint/dash/roll
+};
+
+static_assert(sizeof(GrassInteractorGPU) == 32, "GrassInteractorGPU must match GrassInteractor in grass.slang");
+static_assert(offsetof(GrassInteractorGPU, position) == 0);
+static_assert(offsetof(GrassInteractorGPU, radius) == 12);
+static_assert(offsetof(GrassInteractorGPU, velocity) == 16);
+static_assert(offsetof(GrassInteractorGPU, strength) == 28);
+
 class GrassSystem
 {
 public:
@@ -104,12 +119,14 @@ public:
 	                const GrassFrameResources& frameResources);
 
 private:
+    void CreateInteractorsBuffers();
 	void InitDescriptorLayouts();
 	void InitShaderObjects();
 	void InitSampler();
 
 	void UploadBakedFields();
 	void ResetFields();
+    void GatherInteractors(const Ref<Scene>& scene);
     
 	static void SetDefaultGraphicsState(const vk::raii::CommandBuffer& cmd);
 
@@ -145,9 +162,13 @@ private:
 	vk::raii::ShaderEXT m_TaskShader = nullptr;
 	vk::raii::ShaderEXT m_MeshShader = nullptr;
 	vk::raii::ShaderEXT m_FragShader = nullptr;
+    
+    static constexpr uint32_t MaxInteractors = 16;
 
 	GrassFieldBakeService m_BakeService;
 	std::vector<FieldGPU> m_Fields;
+    std::vector<VulkanBuffer> m_InteractorsBuffers;
+    std::vector<GrassInteractorGPU> m_Interactors;
 	uint64_t m_UploadedRevision = std::numeric_limits<uint64_t>::max();
 };
 

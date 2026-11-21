@@ -1184,9 +1184,10 @@ the service and uploads a new revision:
 The grass set bindings are: 0 chunk storage buffer, 1 height/normal image,
 2 density image, 3 clamp sampler, 4 `GrassConstants`, 5 scene UBO, 6 global
 lighting UBO, 7 CSM shadow map, 8 irradiance cubemap, 9 prefiltered
-environment, 10 BRDF LUT, 11 GTAO, 12 light storage buffer, and 13 point-shadow
-cube array. Bindings 5-13 are fragment-stage except binding 11 (GTAO), which
-is mesh + fragment so the mesh stage can sample root AO once per blade.
+environment, 10 BRDF LUT, 11 GTAO, 12 light storage buffer, 13 point-shadow
+cube array, and 14 interactor storage buffer. Bindings 5-13 are fragment-stage
+except binding 11 (GTAO), which is mesh + fragment so the mesh stage can sample
+root AO once per blade; binding 14 is mesh-stage.
 `grass.slang` imports `common` and `lights` and declares those resources at
 the same bindings, using the shared `SceneData`, `GlobalLighting`, and
 `GPULight` layouts. The per-frame slot is refreshed from `GrassFrameResources`
@@ -1211,7 +1212,16 @@ The mesh stage wave-compacts alive blades so dead blades do not consume mesh
 output slots; `BLADES_PER_GROUP` (24) must fit inside one subgroup for the
 `WavePrefixCountBits`/`WaveActiveCountBits` counts to be group-wide. It also
 samples root-space GTAO once per blade and passes the combined root-to-tip AO
-to the fragment stage. The fragment stage uses per-segment curve-tangent
+to the fragment stage.
+
+`GrassSystem::BeginFrame` gathers enabled `GrassInteractorComponent` entities
+into a per-frame host-visible buffer capped at `MaxInteractors` (16). The count
+travels in `GrassConstants.tipColor.w` as a float; `grass.slang` converts it
+with `uint()` and clamps it to `MAX_INTERACTORS`. Never use `asuint` for this
+value: it would bit-cast `1.0f` to `0x3F800000` and run a billion-iteration
+trample loop, hanging the GPU. Interactor velocity is currently a constant
+placeholder, and `Height`/`AffectWhenStill` are not uploaded to the shader yet.
+ The fragment stage uses per-segment curve-tangent
 normals, `SV_IsFrontFace` plus a view-facing correction, two-sided wrapped sun
 lighting, backlight transmission, CSM shadows, irradiance IBL, a subtle sun
 sheen and specular IBL, then fades distant blades toward the field's base
