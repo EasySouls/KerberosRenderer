@@ -228,6 +228,17 @@ void taskMain(uint3 dispatchThreadID : SV_DispatchThreadID)
     DispatchMesh(groupCount, 1, 1, payload);
 }
 
+float3 EvalBezier(float3 p0, float3 p1, float3 p2, float t)
+{
+    float u = 1.0 - t;
+    return (u * u) * p0 + (2.0 * u * t) * p1 + (t * t) * p2;
+}
+
+float3 EvalBezierTangent(float3 p0, float3 p1, float3 p2, float t)
+{
+    return normalize(2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1));
+}
+
 [shader("mesh")]
 [numthreads(BLADES_PER_GROUP, 1, 1)]
 [outputtopology("triangle")]
@@ -324,7 +335,10 @@ void meshMain(
     const float rootScreenAO = AmbientOcclusion.SampleLevel(rootUV, 0).r;
 
     // Random blade facing so the field has volume.
-    const float yaw = 6.28318530718 * Rand(chunkSeed + bladeIndex * 1367130551u);
+    const float clumpYaw = 6.28318530718 * Rand(chunkSeed + clumpIndex * 1664525u + 17u);
+    const float bladeYaw = 6.28318530718 * Rand(chunkSeed + bladeIndex * 1367130551u);
+    // 65% shared clump direction + 35% individual blade variation
+    const float yaw = lerp(clumpYaw, bladeYaw, 0.35);
     const float3 faceDir = float3(cos(yaw), 0.0, sin(yaw));
     const float3 side = normalize(cross(up, faceDir));
 
@@ -364,6 +378,13 @@ void meshMain(
     const float3 bendDir = normalize(windDir + side * (flutter * 0.15));
     const float3 lean = side * (leanScale * bladeHeight * Constants.blade.z * 0.25);
     const float bendAmount = gustBend + flutter;
+    const float totalBend  = bladeHeight * (Constants.blade.z + bendAmount);
+    // Droop slightly downward as horizontal bend increases so the blade arches rather than stretches
+    const float droop      = min(totalBend * 0.35, bladeHeight * 0.45);
+    
+    const float3 p0 = root;
+    const float3 p1 = root + up * (bladeHeight * 0.55) + lean * 0.25 + bendDir * (totalBend * 0.30);
+    const float3 p2 = root + up * (bladeHeight - droop) + lean + bendDir * totalBend;
 
     const float3 sideAtT = normalize(cross(up, bendDir));
 
@@ -378,13 +399,10 @@ void meshMain(
             bladeWidth * pow(1.0 - t, 0.7) * 0.5,
             bladeWidth * 0.05); // keep a visible tip for AA
 
-        const float3 center = EvaluateBladeCenter(
-            t, root, up, lean, bendDir, bladeHeight, Constants.blade.z, bendAmount);
+        const float3 center = EvalBezier(p0, p1, p2, t);
 
         // Per-segment normal from the real curve tangent so bends catch light.
-        const float3 tangent = normalize(
-            EvaluateBladeTangent(t, up, lean, bendDir, bladeHeight, Constants.blade.z, bendAmount)
-            + float3(0.0, 1e-5, 0.0));
+        const float3 tangent = normalize(EvalBezierTangent(p0, p1, p2, t) + float3(0.0, 1e-5, 0.0));
         const float3 n = normalize(cross(sideAtT, tangent));
 
         const float3 left = center - sideAtT * width;
@@ -398,8 +416,9 @@ void meshMain(
         r.position = mul(Constants.viewProjMatrix, float4(right, 1.0));
         l.worldPos = left;
         r.worldPos = right;
-        l.normal = n;
-        r.normal = n;
+        // Tilt left/right normals outward for a rounded cross-section
+        l.normal = normalize(n - sideAtT * 0.35);
+        r.normal = normalize(n + sideAtT * 0.35);
         l.uv = float2(0.0, t);
         r.uv = float2(1.0, t);
         l.density = density;
