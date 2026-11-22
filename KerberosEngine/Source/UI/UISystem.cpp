@@ -215,7 +215,7 @@ void UISystem::ResolveElements(Scene& scene, const glm::vec2 screenSize, const g
 
 			const glm::vec2 ndc{ clip.x / clip.w, clip.y / clip.w };
 			const glm::vec2 screenPosition{ (ndc.x * 0.5f + 0.5f) * screenSize.x,
-				                            (0.5f - ndc.y * 0.5f) * screenSize.y };
+				                            (ndc.y * 0.5f + 0.5f) * screenSize.y };
 			const glm::vec2 size = element.Size;
 			const glm::vec2 position = screenPosition + element.Offset - element.Pivot * size;
 

@@ -210,6 +210,13 @@ UI into `FinalImage` in a "Game UI" graph pass between `Tonemapping` and
 
 - Draw data is rebuilt during command recording from live component values, so a
   script changing a bar value is visible in the same frame.
+- The UI pipeline uses the dedicated `BlendMode::AlphaBlendRGB` attachment: the
+  color blend is straight alpha (`SrcAlpha`/`OneMinusSrcAlpha`) and the write
+  mask excludes alpha, so the overlay never owns `FinalImage`'s alpha channel.
+  Tonemapping leaves it at 1.0 and the editor viewport samples `FinalImage` as an
+  ImGui image, which alpha-blends; writing the UI's own coverage alpha there
+  turned every glyph quad and translucent panel into a black box. Keep the shader
+  output straight-alpha (not premultiplied) to match the color factors.
 - World-space labels use `PendingRender.Projection * PendingRender.View`
   (unjittered), not the FSR3-jittered projection.
 - UI colors are display-referred; the shader writes them without exposure or
@@ -221,13 +228,17 @@ UI into `FinalImage` in a "Game UI" graph pass between `Tonemapping` and
   after `VulkanContext::WaitIdle()`.
 - `ui.slang` uses the global bindless texture set (set 0, bindings 0/1) and a
   push constant block containing the screen size in the vertex and fragment
-  stages. Integer attributes must not be `nointerpolation` in `VSInput` (SPIR-V
-  forbids `Flat` on vertex inputs) but must be in `VSOutput`.
+  stages. UI vertex positions are output pixels with a top-left origin and the
+  vertex stage must not negate NDC Y: Vulkan maps NDC `-1` to the top row and the
+  scene/camera projections already negate `[1][1]` for Vulkan. Integer attributes
+  must not be `nointerpolation` in `VSInput` (SPIR-V forbids `Flat` on vertex
+  inputs) but must be in `VSOutput`.
 - Font atlases are runtime textures, not assets; `UIFontLibrary` registers them
   through `TextureManager::RegisterTexture`, which allocates a bindless slot
   keyed by texture pointer. `Font::GenerateAtlas` uploads the atlas unchanged
-  (rows are stored top-down and glyph atlas bounds are row indices), matching
-  the glyph UVs in `UITextLayout`.
+  (bitmap rows are stored y-up, so row 0 is the atlas bottom and glyph atlas
+  bounds are row indices counted from the bottom), matching the glyph V mapping
+  in `UITextLayout` (quad top edge samples `at`, bottom edge `ab`).
 
 ## Lighting, exposure, and environment
 

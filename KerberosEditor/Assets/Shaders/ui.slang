@@ -50,10 +50,10 @@ struct VSOutput
 VSOutput vertexMain(VSInput input)
 {
     VSOutput output;
+    
+    const float2 ndc = input.position / pc.screenSize * 2.0 - 1.0;
 
-    float2 ndc = input.position / pc.screenSize * 2.0 - 1.0;
-
-    output.position = float4(ndc.x, -ndc.y, 0.0, 1.0);
+    output.position = float4(ndc, 0.0, 1.0);
     output.uv = input.uv;
     output.color = input.color;
     output.localUV = input.localUV;

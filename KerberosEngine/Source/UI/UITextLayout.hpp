@@ -28,14 +28,17 @@ class UITextLayout
 public:
     static float GetLineHeight(const Font& font, float fontSize);
     static float GetAscender(const Font& font, float fontSize);
+    /// Distance from the baseline to the font's descender, as a positive value.
+    static float GetDescenderDepth(const Font& font, float fontSize);
     static float MeasureLineWidth(const Font& font, const std::string& line, float fontSize);
 
     /// Splits on explicit newlines and greedily wraps on spaces when maxWidth > 0.
     static std::vector<std::string> WrapLines(const Font& font, const std::string& text,
                                               float fontSize, float maxWidth);
 
-    /// Appends MSDF glyph quads for text laid out inside rect. The block is
-    /// vertically centered in rect (top-aligned when it does not fit) and
+    /// Appends MSDF glyph quads for text laid out inside rect. The first baseline
+    /// is derived from the font's ascent/descent and the block is vertically
+    /// centered in rect (top-aligned when it does not fit); lines are
     /// horizontally aligned by style.Align. Glyphs outside clipRect are dropped.
     /// Returns the height used by the wrapped block.
     static float AppendText(UIDrawData& out, const UITextStyle& style, const std::string& text,

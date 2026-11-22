@@ -65,9 +65,10 @@ namespace Kerberos
 		spec.Format = ImageFormat::RGBA8;
 		spec.GenerateMips = false;
 
-		// Uploaded as generated. The atlas rows are stored top-down (the packer
-		// places boxes in y-down atlas space and `getQuadAtlasBounds` returns the
-		// first/last row of a glyph box), which is what UITextLayout samples.
+		// Uploaded as generated. msdf-atlas-gen stores bitmap rows y-up (row 0 is
+		// the bottom of the atlas), so V grows upward and UITextLayout maps the
+		// quad's top edge to the glyph's upper atlas row. Flipping the rows here or
+		// swapping the V bounds there mirrors every glyph inside its own cell.
 		Buffer textureBuffer;
 		const uint64_t bufferSize = static_cast<uint64_t>(bitmap.width) * bitmap.height * sizeof(T) * N;
 		textureBuffer.Allocate(bufferSize);

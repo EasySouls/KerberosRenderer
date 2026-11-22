@@ -39,8 +39,11 @@ backdrop).
 
 - `Panel` — rounded/gradient rectangle with optional border.
 - `Text` — word-wrapped, `TextAlign`-aligned MSDF text, optional drop shadow. Text
-  blocks are vertically centered in the element rect (`UITextLayout::AppendText`);
-  a block taller than the rect starts at the top instead of spilling above it.
+  blocks are vertically centered in the element rect (`UITextLayout::AppendText`).
+  The first baseline is `block top + half-leading + font ascent` (ascender and
+  descender are em metrics scaled by `FontSize`), so a font whose ascender is
+  shorter than its line box is centered instead of hugging the rect top. A block
+  taller than the rect starts at the top instead of spilling above it.
 - `Button` — panel + centered label; hover/press/disabled colors are tint
   multipliers (`HoverColor`/`PressColor`/`DisabledColor` multiply `Color`).
 - `Toggle` — button that flips `IsOn` on click and draws a knob.
@@ -152,6 +155,14 @@ vertex attributes in order:
 5. `uint textureIndex` (`TextureManager::Pack(index, sampler)`)
 6. `uint mode` (0 rect, 1 text, 2 image, 3 border ring)
 
+Positions are pixels with a **top-left origin** and the vertex stage must not
+negate NDC Y. Vulkan already maps NDC `-1` to the top framebuffer row, and the
+renderer's view-projections carry their own `[1][1] *= -1` flip, so an extra
+negation draws the whole UI upside down (mirrored canvas layout and mirrored
+glyphs) and forces the glyph V mapping to compensate. World-space labels
+therefore convert clip space with `y = (ndc.y * 0.5f + 0.5f) * height`; flipping
+that expression together with the shader double-mirrors the labels.
+
 `UIVertex` must remain 64 bytes and match the attribute layout in
 `UIRenderer::Init`. Integer attributes must not be marked `nointerpolation` in
 `VSInput` (SPIR-V forbids `Flat` on vertex inputs) but must be
@@ -174,12 +185,16 @@ the shape inside out, and the AA ramp uses `1 - smoothstep(-aa, aa, x)` because
 `smoothstep` is undefined for reversed edges. The border ring is
 `max(outer - inner, 0)`.
 
-Font atlases are uploaded exactly as msdf-atlas-gen packs them: rows are stored
-top-down (boxes are placed in y-down atlas space) and `getQuadAtlasBounds`
-returns the first and last row of a glyph box, so `UITextLayout` maps the quad's
-top edge to the first row. Do not flip the rows on upload or complement the V
-coordinates; that samples the mirrored cell (gibberish) or mirrors each glyph
-inside its cell.
+Font atlases are uploaded exactly as msdf-atlas-gen packs them: bitmap rows are
+stored **y-up**, so atlas row 0 is the bottom of the atlas and
+`getQuadAtlasBounds` counts rows from the bottom (`ab` is the glyph's lower,
+descender-side row and `at` its upper, ascender-side row). The upload is
+unchanged, so V grows with the stored row index and `UITextLayout` maps the
+quad's top edge to `at` and its bottom edge to `ab`. Do not flip the rows on
+upload, and do not map `ab` to the top edge: either mistake mirrors every glyph
+inside its own cell (`p/q/b/d/g/y` hang upward, `W`/`M` look wrong). This mapping
+is the only compensation for the atlas layout, the vertex stage must not add a
+second one (see the shader contract).
 
 ## Editor authoring
 

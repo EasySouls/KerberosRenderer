@@ -42,6 +42,13 @@ float UITextLayout::GetAscender(const Font& font, const float fontSize)
 	return static_cast<float>(font.GetMetrics().Ascender) * fontSize;
 }
 
+float UITextLayout::GetDescenderDepth(const Font& font, const float fontSize)
+{
+	// Font metrics store the descender as a negative em value, expose it as a
+	// positive depth below the baseline.
+	return -static_cast<float>(font.GetMetrics().Descender) * fontSize;
+}
+
 float UITextLayout::MeasureLineWidth(const Font& font, const std::string& line, const float fontSize)
 {
     KBR_TRACY_FUNCTION();
@@ -154,17 +161,20 @@ float UITextLayout::AppendText(UIDrawData& out, const UITextStyle& style, const 
 	const float fontSize = style.FontSize;
 	const float lineHeight = GetLineHeight(font, fontSize);
 	const float ascender = GetAscender(font, fontSize);
+	const float descender = GetDescenderDepth(font, fontSize);
 
 	const float wrapWidth = style.WrapWidth > 0.0f ? style.WrapWidth : rect.Size().x;
 	const std::vector<std::string> lines = WrapLines(font, text, fontSize, wrapWidth);
 
 	// The wrapped block is vertically centered in the rect, which is what labels,
-	// buttons and text fields assume. A block taller than the rect starts at the
-	// top instead of spilling above it.
+	// buttons and text fields assume. The first baseline is placed from the block
+	// top plus the line's ascent, and the half-leading centers the font's
+	// ascent/descent box inside each line box. A block taller than the rect starts
+	// at the top instead of spilling above it.
 	const float blockHeight = static_cast<float>(lines.size()) * lineHeight;
-	float baselineY = rect.Min.y + ascender;
-	if (const float slack = rect.Size().y - blockHeight; slack > 0.0f)
-		baselineY += slack * 0.5f;
+	const float slack = glm::max(rect.Size().y - blockHeight, 0.0f);
+	const float halfLeading = glm::max(0.0f, lineHeight - (ascender + descender)) * 0.5f;
+	float baselineY = rect.Min.y + slack * 0.5f + halfLeading + ascender;
 
 	float usedHeight = 0.0f;
 
@@ -204,16 +214,18 @@ float UITextLayout::AppendText(UIDrawData& out, const UITextStyle& style, const 
 				double al = 0.0, ab = 0.0, ar = 0.0, at = 0.0;
 				font.GetQuadAtlasBounds(current, al, ab, ar, at);
 
-				// `getQuadAtlasBounds` returns the first and last atlas row of the
-				// glyph box (`ab`/`at`); the atlas is uploaded top-down and rows are
-				// stored top-down, so the quad's top edge samples the first row.
+				// msdf-atlas-gen stores bitmap rows y-up: row 0 is the bottom of the
+				// atlas, so `ab` (the glyph's bottom bound, a lower atlas row) and
+				// `at` (the top bound, a higher row) increase upward. The atlas is
+				// uploaded unchanged and V grows with the stored row index, so the
+				// quad's top edge samples `at` and its bottom edge `ab`.
 				UIQuad quad;
 				quad.Rect = {
                     .Min = { penX + static_cast<float>(pl) * fontSize, baselineY - static_cast<float>(pt) * fontSize },
                     .Max = { penX + static_cast<float>(pr) * fontSize, baselineY - static_cast<float>(pb) * fontSize }
                 };
-				quad.UVMin = { static_cast<float>(al) / atlasWidth, static_cast<float>(ab) / atlasHeight };
-				quad.UVMax = { static_cast<float>(ar) / atlasWidth, static_cast<float>(at) / atlasHeight };
+				quad.UVMin = { static_cast<float>(al) / atlasWidth, static_cast<float>(at) / atlasHeight };
+				quad.UVMax = { static_cast<float>(ar) / atlasWidth, static_cast<float>(ab) / atlasHeight };
 				quad.TextureIndex = style.TextureIndex;
 				quad.Mode = UIDrawMode::Text;
 
