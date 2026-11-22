@@ -42,7 +42,8 @@ namespace Kerberos
 		Additive = 1,
 		AlphaBlend = 2,
 		Multiplicative = 3,
-		PremultipliedAlpha = 4
+		PremultipliedAlpha = 4,
+	    AlphaBlendRGB = 5,
 	};
 
 	enum class PrimitiveTopology : uint8_t

@@ -5,8 +5,6 @@
 
 #include "Profiling/Profilers.hpp"
 
-#include <map>
-
 import Kerberos;
 
 namespace 
@@ -113,11 +111,23 @@ namespace
 		.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
 	};
 
+constexpr vk::PipelineColorBlendAttachmentState alphaBlendRGBAttachment{
+		.blendEnable = vk::True,
+		.srcColorBlendFactor = vk::BlendFactor::eSrcAlpha,
+		.dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+		.colorBlendOp = vk::BlendOp::eAdd,
+		.srcAlphaBlendFactor = vk::BlendFactor::eZero,
+		.dstAlphaBlendFactor = vk::BlendFactor::eOne,
+		.alphaBlendOp = vk::BlendOp::eAdd,
+		.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB
+	};
+
 	constexpr std::array blendModeToVkBlendState{ noBlendAttachment,
                                                   additiveBlendAttachment,
                                                   alphaBlendAttachment,
                                                   multiplicativeBlendAttachment,
-                                                  premultipliedAlphaBlendAttachment };
+                                                  premultipliedAlphaBlendAttachment,
+                                                  alphaBlendRGBAttachment };
 
 	constexpr const vk::PipelineColorBlendAttachmentState& GetVkBlendState(Kerberos::BlendMode mode)
     {

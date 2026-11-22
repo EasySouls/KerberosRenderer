@@ -99,7 +99,7 @@ void UIRenderer::Init(TextureManager& textureManager, const vk::Format colorForm
 	spec.EnableDepthTest = false;
 	spec.EnableDepthWrite = false;
 	spec.Topology = PrimitiveTopology::TriangleList;
-	spec.BlendModes = { BlendMode::AlphaBlend };
+	spec.BlendModes = { BlendMode::AlphaBlendRGB };
 	spec.ColorAttachmentFormats = { colorFormat };
 	spec.DepthAttachmentFormat = std::nullopt;
 	spec.DynamicStates = { vk::DynamicState::eViewport, vk::DynamicState::eScissor };
