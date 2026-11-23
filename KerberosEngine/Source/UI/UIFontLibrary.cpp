@@ -79,8 +79,9 @@ void UIFontLibrary::Initialize(TextureManager* textureManager)
 
 void UIFontLibrary::Shutdown()
 {
-	m_Entries.clear();
-	m_ResolvedPaths.clear();
+	m_Families.clear();
+	m_Fonts.clear();
+	m_TextureIndices.clear();
 	m_HasProject = false;
 	m_ProjectDirectory.clear();
 	m_FontFiles.clear();
@@ -155,10 +156,18 @@ void UIFontLibrary::EnsureProjectKey()
 	}
 
 	// Authored font paths resolve against the project asset directory and the
-	// discovered file list is built from it, so both caches are stale.
+	// discovered file list is built from it, so both caches are stale. The fonts
+	// themselves stay: they are keyed by resolved absolute path and their atlas
+	// textures own bindless slots that TextureManager never releases.
 	m_HasProject = hasProject;
 	m_ProjectDirectory = hasProject ? Project::GetProjectDirectory() : std::filesystem::path{};
-	m_ResolvedPaths.clear();
+
+	for (Family& family : m_Families | std::views::values)
+	{
+		family.ResolvedPath.clear();
+		family.ResolutionAttempted = false;
+	}
+
 	m_FontFilesScanned = false;
 	m_NextFontFileCheck = {};
 }
@@ -247,17 +256,20 @@ void UIFontLibrary::InvalidateFontFiles()
 	m_NextFontFileCheck = {};
 }
 
-double UIFontLibrary::SelectEmSize(const float fontSize)
+size_t UIFontLibrary::SelectEmBucket(const float fontSize)
 {
     KBR_TRACY_FUNCTION();
-    
+
+	static_assert(FontEmBuckets.size() == BucketCount,
+	              "FontEmBuckets and UIFontLibrary::BucketCount must stay in sync");
+
 	const double requested = std::clamp<double>(fontSize, 8.0, 96.0);
-	for (const double bucket : FontEmBuckets)
+	for (size_t i = 0; i < FontEmBuckets.size(); ++i)
 	{
-		if (bucket >= requested)
-			return bucket;
+		if (FontEmBuckets[i] >= requested)
+			return i;
 	}
-	return FontEmBuckets.back();
+	return FontEmBuckets.size() - 1;
 }
 
 Ref<Font> UIFontLibrary::Get(const std::string& authoredPath, const float fontSize)
@@ -266,41 +278,44 @@ Ref<Font> UIFontLibrary::Get(const std::string& authoredPath, const float fontSi
     
 	EnsureProjectKey();
 
-	std::filesystem::path resolved;
-	if (const auto cached = m_ResolvedPaths.find(authoredPath); cached != m_ResolvedPaths.end())
-	{
-		resolved = cached->second;
-	}
-	else
-	{
-		resolved = ResolveFontPath(authoredPath);
-		m_ResolvedPaths[authoredPath] = resolved;
-	}
+	// One hash for the whole family. The em-size bucket then indexes its array,
+	// so no `path#size` key is built per call.
+	Family& family = m_Families[authoredPath];
 
-	if (resolved.empty())
+	if (!family.ResolutionAttempted)
 	{
-		Log::CoreWarn("UI font '{}' could not be resolved; falling back to the default UI font.",
-		              authoredPath.empty() ? "<empty>" : authoredPath);
-		resolved = ResolveFontPath(DefaultFontPath());
-		if (resolved.empty())
+		family.ResolutionAttempted = true;
+		family.ResolvedPath = ResolveFontPath(authoredPath);
+
+		if (family.ResolvedPath.empty())
 		{
-			KBRAssert(false, "Default UI font could not be resolved: {}", DefaultFontPath());
-			return nullptr;
+			Log::CoreWarn("UI font '{}' could not be resolved; falling back to the default UI font.",
+			              authoredPath.empty() ? "<empty>" : authoredPath);
+			family.ResolvedPath = ResolveFontPath(DefaultFontPath());
+			if (family.ResolvedPath.empty())
+			{
+				KBRAssert(false, "Default UI font could not be resolved: {}", DefaultFontPath());
+				return nullptr;
+			}
 		}
-		m_ResolvedPaths[authoredPath] = resolved;
 	}
 
-	const double emSize = SelectEmSize(fontSize);
-	const std::string key = NormalizePathString(resolved) + "#" + std::to_string(static_cast<int>(emSize));
+	if (family.ResolvedPath.empty())
+		return nullptr;
 
-	auto& entry = m_Entries[key];
+	const size_t bucket = SelectEmBucket(fontSize);
+	Entry& entry = m_Fonts[family.ResolvedPath][bucket];
 	if (entry.Font)
 		return entry.Font;
 
-	entry.Font = CreateRef<Font>(resolved.stem().string(), resolved, emSize);
+	entry.Font = CreateRef<Font>(family.ResolvedPath.stem().string(), family.ResolvedPath,
+	                             FontEmBuckets[bucket]);
 
 	if (m_TextureManager && entry.Font->GetAtlasTexture())
+	{
 		entry.TextureIndex = m_TextureManager->RegisterTexture(entry.Font->GetAtlasTexture());
+		m_TextureIndices[entry.Font.get()] = entry.TextureIndex;
+	}
 
 	return entry.Font;
 }
@@ -312,14 +327,15 @@ uint32_t UIFontLibrary::GetTextureIndex(const Ref<Font>& font)
 	if (!font)
 		return 0;
 
-	for (const auto& [Font, TextureIndex] : m_Entries | std::views::values)
-	{
-		if (Font == font)
-			return TextureIndex;
-	}
+	if (const auto it = m_TextureIndices.find(font.get()); it != m_TextureIndices.end())
+		return it->second;
 
 	if (m_TextureManager && font->GetAtlasTexture())
-		return m_TextureManager->RegisterTexture(font->GetAtlasTexture());
+	{
+		const uint32_t index = m_TextureManager->RegisterTexture(font->GetAtlasTexture());
+		m_TextureIndices[font.get()] = index;
+		return index;
+	}
 
 	return 0;
 }

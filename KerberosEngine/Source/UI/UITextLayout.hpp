@@ -5,6 +5,7 @@
 #include "UI/UITypes.hpp"
 #include "Scene/Components/UIComponents.hpp"
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,23 @@ struct UITextStyle
     float WrapWidth = 0.0f;
 };
 
+/// One wrapped line as a byte range into `UITextScratch::Text`, with its measured
+/// width in pixels.
+struct UITextLine
+{
+    size_t Begin = 0;
+    size_t End = 0;
+    float Width = 0.0f;
+};
+
+/// Reusable wrapping storage. Owned by the caller (the UI system) so laying out
+/// text every frame does not allocate.
+struct UITextScratch
+{
+    std::string Text;
+    std::vector<UITextLine> Lines;
+};
+
 class UITextLayout
 {
 public:
@@ -33,8 +51,10 @@ public:
     static float MeasureLineWidth(const Font& font, const std::string& line, float fontSize);
 
     /// Splits on explicit newlines and greedily wraps on spaces when maxWidth > 0.
-    static std::vector<std::string> WrapLines(const Font& font, const std::string& text,
-                                              float fontSize, float maxWidth);
+    /// Line ranges refer to `scratch.Text`, which receives a whitespace-normalized
+    /// copy of `text`. Runs in a single pass with running widths.
+    static void WrapLines(const Font& font, const std::string& text, float fontSize,
+                          float maxWidth, UITextScratch& scratch);
 
     /// Appends MSDF glyph quads for text laid out inside rect. The first baseline
     /// is derived from the font's ascent/descent and the block is vertically
@@ -42,7 +62,8 @@ public:
     /// horizontally aligned by style.Align. Glyphs outside clipRect are dropped.
     /// Returns the height used by the wrapped block.
     static float AppendText(UIDrawData& out, const UITextStyle& style, const std::string& text,
-                            const UIRect& rect, const UIRect& clipRect, bool clipEnabled);
+                            const UIRect& rect, const UIRect& clipRect, bool clipEnabled,
+                            UITextScratch& scratch);
 };
 
 void AppendUIQuad(UIDrawData& data, const UIQuad& quad);

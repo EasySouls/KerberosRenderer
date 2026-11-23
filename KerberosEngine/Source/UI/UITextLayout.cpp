@@ -15,18 +15,15 @@ bool IsWhitespace(const char c)
 double AdvanceWithKerning(const Font& font, const char current, const char next)
 {
     KBR_TRACY_FUNCTION();
-    
-	if (!font.HasCharacter(current))
+
+	const Font::GlyphData& glyph = font.GetGlyphData(current);
+	if (!glyph.Has)
 		return 0.0;
 
-	if (font.HasCharacter(next))
-	{
-		double advance = font.GetAdvance(current);
-		font.GetNextAdvance(advance, current, next);
-		return advance;
-	}
+	if (font.GetGlyphData(next).Has)
+		return glyph.Advance + font.GetKerning(current, next);
 
-	return font.GetAdvance(current);
+	return glyph.Advance;
 }
 
 }
@@ -64,86 +61,120 @@ float UITextLayout::MeasureLineWidth(const Font& font, const std::string& line, 
 	return static_cast<float>(width) * fontSize;
 }
 
-std::vector<std::string> UITextLayout::WrapLines(const Font& font, const std::string& text,
-                                                 const float fontSize, const float maxWidth)
+void UITextLayout::WrapLines(const Font& font, const std::string& text, const float fontSize,
+                             const float maxWidth, UITextScratch& scratch)
 {
     KBR_TRACY_FUNCTION();
-    
-	std::vector<std::string> lines;
-	std::string paragraph;
-	paragraph.reserve(text.size());
 
-	const auto flushParagraph = [&](std::string value)
+	std::string& normalized = scratch.Text;
+	std::vector<UITextLine>& lines = scratch.Lines;
+	normalized.clear();
+	normalized.reserve(text.size());
+	lines.clear();
+
+	// Runs of whitespace become a single space and each paragraph loses its
+	// leading/trailing spaces, so a line range always starts and ends on a word
+	// and drawing matches the measured width without re-collapsing.
+	bool pendingSpace = false;
+	bool hasParagraphText = false;
+	for (const char c : text)
 	{
-		if (maxWidth <= 0.0f)
+		if (c == '\n')
 		{
-			lines.push_back(std::move(value));
-			return;
+			normalized += '\n';
+			pendingSpace = false;
+			hasParagraphText = false;
+			continue;
 		}
 
-		std::string line;
-		std::string word;
-		const auto pushWord = [&](const std::string& candidate)
+		if (IsWhitespace(c))
 		{
-			if (candidate.empty())
-				return;
+			pendingSpace = hasParagraphText;
+			continue;
+		}
 
-			std::string probe = line;
-			if (!probe.empty())
-				probe += ' ';
-			probe += candidate;
+		if (pendingSpace)
+		{
+			normalized += ' ';
+			pendingSpace = false;
+		}
 
-			if (MeasureLineWidth(font, probe, fontSize) <= maxWidth || line.empty())
+		normalized += c;
+		hasParagraphText = true;
+	}
+
+	// Greedy wrap in one pass. The candidate width is composed from the accepted
+	// line width and the next word's own width instead of re-measuring the whole
+	// line-so-far for every word.
+	size_t paragraphBegin = 0;
+	for (size_t i = 0; i <= normalized.size(); ++i)
+	{
+		if (i < normalized.size() && normalized[i] != '\n')
+			continue;
+
+		const size_t paragraphEnd = i;
+		size_t lineBegin = paragraphBegin;
+		size_t lineEnd = paragraphBegin;
+		double lineWidth = 0.0;
+
+		size_t wordBegin = paragraphBegin;
+		while (wordBegin < paragraphEnd)
+		{
+			size_t wordEnd = wordBegin;
+			while (wordEnd < paragraphEnd && normalized[wordEnd] != ' ')
+				++wordEnd;
+
+			double wordWidth = 0.0;
+			for (size_t c = wordBegin; c < wordEnd; ++c)
 			{
-				line = std::move(probe);
-				return;
+				const char next = (c + 1 < wordEnd) ? normalized[c + 1] : '\0';
+				wordWidth += AdvanceWithKerning(font, normalized[c], next);
 			}
 
-			lines.push_back(line);
-			line = candidate;
-		};
-
-		for (const char c : value)
-		{
-			if (IsWhitespace(c))
+			double candidateWidth = wordWidth;
+			if (lineEnd > lineBegin)
 			{
-				pushWord(word);
-				word.clear();
+				// Compose the width of `line + ' ' + word` from the accepted line
+				// width instead of re-measuring the whole line-so-far. The line's
+				// last character acquires a kerning partner, so its bare advance is
+				// replaced by the two kerned advances around the space.
+				const char lineLast = normalized[lineEnd - 1];
+				candidateWidth = lineWidth
+				                 - font.GetGlyphData(lineLast).Advance
+				                 + AdvanceWithKerning(font, lineLast, ' ')
+				                 + AdvanceWithKerning(font, ' ', normalized[wordBegin])
+				                 + wordWidth;
+			}
+
+			if (maxWidth <= 0.0f || lineEnd == lineBegin ||
+			    static_cast<float>(candidateWidth) * fontSize <= maxWidth)
+			{
+				lineWidth = candidateWidth;
+				lineEnd = wordEnd;
 			}
 			else
 			{
-				word += c;
+				lines.push_back({ .Begin = lineBegin,
+				                  .End = lineEnd,
+				                  .Width = static_cast<float>(lineWidth) * fontSize });
+				lineBegin = wordBegin;
+				lineEnd = wordEnd;
+				lineWidth = wordWidth;
 			}
+
+			wordBegin = wordEnd + 1; // Skip the separator space.
 		}
 
-		pushWord(word);
-		lines.push_back(line);
-	};
-
-	for (size_t i = 0; i < text.size(); ++i)
-	{
-		const char c = text[i];
-		if (c == '\n')
-		{
-			flushParagraph(paragraph);
-			paragraph.clear();
-		}
-		else
-		{
-			paragraph += c;
-		}
+		lines.push_back({ .Begin = lineBegin,
+		                  .End = lineEnd,
+		                  .Width = static_cast<float>(lineWidth) * fontSize });
+		paragraphBegin = paragraphEnd + 1;
 	}
-
-	flushParagraph(paragraph);
-
-	if (lines.empty())
-		lines.emplace_back();
-
-	return lines;
 }
 
 float UITextLayout::AppendText(UIDrawData& out, const UITextStyle& style, const std::string& text,
-                               const UIRect& rect, const UIRect& clipRect, const bool clipEnabled)
+                               const UIRect& rect, const UIRect& clipRect, const bool clipEnabled,
+                               UITextScratch& scratch)
 {
     KBR_TRACY_FUNCTION();
     
@@ -164,7 +195,9 @@ float UITextLayout::AppendText(UIDrawData& out, const UITextStyle& style, const 
 	const float descender = GetDescenderDepth(font, fontSize);
 
 	const float wrapWidth = style.WrapWidth > 0.0f ? style.WrapWidth : rect.Size().x;
-	const std::vector<std::string> lines = WrapLines(font, text, fontSize, wrapWidth);
+	WrapLines(font, text, fontSize, wrapWidth, scratch);
+	const std::string& shaped = scratch.Text;
+	const std::vector<UITextLine>& lines = scratch.Lines;
 
 	// The wrapped block is vertically centered in the rect, which is what labels,
 	// buttons and text fields assume. The first baseline is placed from the block
@@ -178,9 +211,9 @@ float UITextLayout::AppendText(UIDrawData& out, const UITextStyle& style, const 
 
 	float usedHeight = 0.0f;
 
-	for (const std::string& line : lines)
+	for (const UITextLine& line : lines)
 	{
-		const float lineWidth = MeasureLineWidth(font, line, fontSize);
+		const float lineWidth = line.Width;
 
 		float penX = rect.Min.x;
 		switch (style.Align)
@@ -190,30 +223,25 @@ float UITextLayout::AppendText(UIDrawData& out, const UITextStyle& style, const 
 		default: break;
 		}
 
-		for (size_t i = 0; i < line.size(); ++i)
+		for (size_t i = line.Begin; i < line.End; ++i)
 		{
-			const char current = line[i];
-			const char next = (i + 1 < line.size()) ? line[i + 1] : '\0';
+			const char current = shaped[i];
+			const char next = (i + 1 < line.End) ? shaped[i + 1] : '\0';
 
-			if (!font.HasCharacter(current))
+			const Font::GlyphData& glyph = font.GetGlyphData(current);
+			if (!glyph.Has)
 			{
 				continue;
 			}
 
-			double pl = 0.0, pb = 0.0, pr = 0.0, pt = 0.0;
-			font.GetQuadPlaneBounds(current, pl, pb, pr, pt);
-
 			const double advance = AdvanceWithKerning(font, current, next);
 			const float advancePx = static_cast<float>(advance) * fontSize;
 
-			const float glyphWidth = static_cast<float>(pr - pl) * fontSize;
-			const float glyphHeight = static_cast<float>(pt - pb) * fontSize;
+			const float glyphWidth = static_cast<float>(glyph.PlaneRight - glyph.PlaneLeft) * fontSize;
+			const float glyphHeight = static_cast<float>(glyph.PlaneTop - glyph.PlaneBottom) * fontSize;
 
-			if (glyphWidth > 0.0f && glyphHeight > 0.0f)
+			if (glyph.IsVisible() && glyphWidth > 0.0f && glyphHeight > 0.0f)
 			{
-				double al = 0.0, ab = 0.0, ar = 0.0, at = 0.0;
-				font.GetQuadAtlasBounds(current, al, ab, ar, at);
-
 				// msdf-atlas-gen stores bitmap rows y-up: row 0 is the bottom of the
 				// atlas, so `ab` (the glyph's bottom bound, a lower atlas row) and
 				// `at` (the top bound, a higher row) increase upward. The atlas is
@@ -221,11 +249,15 @@ float UITextLayout::AppendText(UIDrawData& out, const UITextStyle& style, const 
 				// quad's top edge samples `at` and its bottom edge `ab`.
 				UIQuad quad;
 				quad.Rect = {
-                    .Min = { penX + static_cast<float>(pl) * fontSize, baselineY - static_cast<float>(pt) * fontSize },
-                    .Max = { penX + static_cast<float>(pr) * fontSize, baselineY - static_cast<float>(pb) * fontSize }
+                    .Min = { penX + static_cast<float>(glyph.PlaneLeft) * fontSize,
+                             baselineY - static_cast<float>(glyph.PlaneTop) * fontSize },
+                    .Max = { penX + static_cast<float>(glyph.PlaneRight) * fontSize,
+                             baselineY - static_cast<float>(glyph.PlaneBottom) * fontSize }
                 };
-				quad.UVMin = { static_cast<float>(al) / atlasWidth, static_cast<float>(at) / atlasHeight };
-				quad.UVMax = { static_cast<float>(ar) / atlasWidth, static_cast<float>(ab) / atlasHeight };
+				quad.UVMin = { static_cast<float>(glyph.AtlasLeft) / atlasWidth,
+				               static_cast<float>(glyph.AtlasTop) / atlasHeight };
+				quad.UVMax = { static_cast<float>(glyph.AtlasRight) / atlasWidth,
+				               static_cast<float>(glyph.AtlasBottom) / atlasHeight };
 				quad.TextureIndex = style.TextureIndex;
 				quad.Mode = UIDrawMode::Text;
 

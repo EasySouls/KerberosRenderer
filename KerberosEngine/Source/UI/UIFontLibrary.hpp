@@ -3,6 +3,7 @@
 #include "Core/Core.hpp"
 #include "Renderer/Font.hpp"
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <string>
@@ -60,7 +61,11 @@ private:
     UIFontLibrary() = default;
     ~UIFontLibrary() = default;
 
-    static double SelectEmSize(float fontSize);
+    /// Number of em-size buckets FontEmBuckets holds in the implementation.
+    static constexpr size_t BucketCount = 7;
+
+    /// Index into the em-size buckets for the requested pixel size.
+    static size_t SelectEmBucket(float fontSize);
 
     /// Drops the project-relative caches when the active project changed.
     /// Authored font paths and the discovered file list are project-relative,
@@ -82,9 +87,24 @@ private:
         uint32_t TextureIndex = 0;
     };
 
+    /// Cache for one authored font path: the resolved absolute path plus a flag
+    /// so a failed resolution is attempted and logged once, not every call.
+    struct Family
+    {
+        std::filesystem::path ResolvedPath{};
+        bool ResolutionAttempted = false;
+    };
+
     TextureManager* m_TextureManager = nullptr;
-    std::unordered_map<std::string, Entry> m_Entries;
-    std::unordered_map<std::string, std::filesystem::path> m_ResolvedPaths;
+    /// Authored path -> resolved path (one string hash per lookup).
+    std::unordered_map<std::string, Family> m_Families;
+    /// Resolved absolute path -> one font per em-size bucket. Keying by the
+    /// resolved path keeps two authored spellings of the same file sharing one
+    /// atlas, and lets fonts outlive a project switch without being destroyed
+    /// (their atlas textures own bindless slots that TextureManager never frees).
+    std::unordered_map<std::filesystem::path, std::array<Entry, BucketCount>> m_Fonts;
+    /// Font -> bindless atlas index, so GetTextureIndex does not scan entries.
+    std::unordered_map<const Font*, uint32_t> m_TextureIndices;
 
     // Identity of the project the project-relative caches were built for.
     bool m_HasProject = false;

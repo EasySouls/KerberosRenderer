@@ -238,7 +238,10 @@ UI into `FinalImage` in a "Game UI" graph pass between `Tonemapping` and
   keyed by texture pointer. `Font::GenerateAtlas` uploads the atlas unchanged
   (bitmap rows are stored y-up, so row 0 is the atlas bottom and glyph atlas
   bounds are row indices counted from the bottom), matching the glyph V mapping
-  in `UITextLayout` (quad top edge samples `at`, bottom edge `ab`).
+  in `UITextLayout` (quad top edge samples `at`, bottom edge `ab`). After
+  packing, `Font` bakes a per-character metrics/kerning table (`GetGlyphData`,
+  `GetKerning`) that the UI layout reads instead of the `FontGeometry` maps; keep
+  it in sync if the atlas charset changes.
 
 ## Lighting, exposure, and environment
 

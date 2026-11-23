@@ -154,6 +154,8 @@ namespace Kerberos
 		atlasPacker.getDimensions(width, height);
 		atlasEmSize = atlasPacker.getScale();
 
+		BuildGlyphTable();
+
 		constexpr uint64_t lcgMultiplier = 6364136223846793005ull;
 		constexpr uint64_t lcgIncrement = 1442695040888963407ull;
 
@@ -191,6 +193,61 @@ namespace Kerberos
 		delete m_MSDFData;
 	}
 
+	void Font::BuildGlyphTable()
+	{
+		for (GlyphData& data : m_Glyphs)
+			data = GlyphData{};
+		m_Kerning.clear();
+
+		std::unordered_map<int, unsigned> codepointsByIndex;
+		codepointsByIndex.reserve(m_MSDFData->Glyphs.size());
+
+		for (const msdf_atlas::GlyphGeometry& glyph : m_MSDFData->FontGeometry.getGlyphs())
+		{
+			const unsigned codepoint = glyph.getCodepoint();
+			codepointsByIndex.emplace(glyph.getIndex(), codepoint);
+
+			if (codepoint == 0 || codepoint >= GlyphCount)
+				continue;
+
+			GlyphData& data = m_Glyphs[codepoint];
+			data.Has = true;
+			data.Advance = glyph.getAdvance();
+			glyph.getQuadPlaneBounds(data.PlaneLeft, data.PlaneBottom, data.PlaneRight, data.PlaneTop);
+			glyph.getQuadAtlasBounds(data.AtlasLeft, data.AtlasBottom, data.AtlasRight, data.AtlasTop);
+		}
+
+		// msdf-atlas-gen keys kerning by font glyph index.
+		// Translate the pairs to the byte characters the layout works with.
+		for (const auto& [pair, adjustment] : m_MSDFData->FontGeometry.getKerning())
+		{
+			const auto left = codepointsByIndex.find(pair.first);
+			const auto right = codepointsByIndex.find(pair.second);
+			if (left == codepointsByIndex.end() || right == codepointsByIndex.end())
+				continue;
+			if (left->second == 0 || right->second == 0 ||
+			    left->second >= GlyphCount || right->second >= GlyphCount)
+				continue;
+
+			const uint32_t key = (static_cast<uint32_t>(left->second) << 8) | static_cast<uint32_t>(right->second);
+			m_Kerning.emplace(key, static_cast<float>(adjustment));
+		}
+	}
+
+	const Font::GlyphData& Font::GetGlyphData(const char c) const
+	{
+		return m_Glyphs[static_cast<unsigned char>(c)];
+	}
+
+	double Font::GetKerning(const char left, const char right) const
+	{
+		const uint32_t key = (static_cast<uint32_t>(static_cast<unsigned char>(left)) << 8) |
+		                     static_cast<uint32_t>(static_cast<unsigned char>(right));
+		if (const auto it = m_Kerning.find(key); it != m_Kerning.end())
+			return static_cast<double>(it->second);
+		return 0.0;
+	}
+
 	FontMetrics Font::GetMetrics() const
 	{
 		const auto& msdfMetrics = m_MSDFData->FontGeometry.getMetrics();
@@ -204,36 +261,46 @@ namespace Kerberos
 
 	bool Font::HasCharacter(const char c) const
 	{
-		return m_MSDFData->FontGeometry.getGlyph(c) != nullptr;
+		return GetGlyphData(c).Has;
 	}
 
-	void Font::GetQuadAtlasBounds(char character, double& al, double& ab, double& ar, double& at) const
+	void Font::GetQuadAtlasBounds(const char character, double& al, double& ab, double& ar, double& at) const
 	{
-		const auto& glyph = m_MSDFData->FontGeometry.getGlyph(character);
-		KBRAssert(glyph != nullptr, "Font does not contain character: {0}", character);
+		const GlyphData& data = GetGlyphData(character);
+		KBRAssert(data.Has, "Font does not contain character: {0}", character);
 
-		glyph->getQuadAtlasBounds(al, ab, ar, at);
-
+		al = data.AtlasLeft;
+		ab = data.AtlasBottom;
+		ar = data.AtlasRight;
+		at = data.AtlasTop;
 	}
 
-	void Font::GetQuadPlaneBounds(char character, double& pl, double& pb, double& pr, double& pt) const
+	void Font::GetQuadPlaneBounds(const char character, double& pl, double& pb, double& pr, double& pt) const
 	{
-		const auto& glyph = m_MSDFData->FontGeometry.getGlyph(character);
-		KBRAssert(glyph != nullptr, "Font does not contain character: {0}", character);
+		const GlyphData& data = GetGlyphData(character);
+		KBRAssert(data.Has, "Font does not contain character: {0}", character);
 
-		glyph->getQuadPlaneBounds(pl, pb, pr, pt);
+		pl = data.PlaneLeft;
+		pb = data.PlaneBottom;
+		pr = data.PlaneRight;
+		pt = data.PlaneTop;
 	}
 
-	double Font::GetAdvance(char character) const
+	double Font::GetAdvance(const char character) const
 	{
-		const auto& glyph = m_MSDFData->FontGeometry.getGlyph(character);
-		KBRAssert(glyph != nullptr, "Font does not contain character: {0}", character);
+		const GlyphData& data = GetGlyphData(character);
+		KBRAssert(data.Has, "Font does not contain character: {0}", character);
 
-		return glyph->getAdvance();
+		return data.Advance;
 	}
 
 	void Font::GetNextAdvance(double& advance, const char character, const char nextCharacter) const
 	{
-		m_MSDFData->FontGeometry.getAdvance(advance, character, nextCharacter);
+		const GlyphData& data = GetGlyphData(character);
+		const GlyphData& next = GetGlyphData(nextCharacter);
+		if (!data.Has || !next.Has)
+			return;
+
+		advance = data.Advance + GetKerning(character, nextCharacter);
 	}
 }

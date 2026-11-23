@@ -130,6 +130,31 @@ are in em units.
 `UIFontLibrary` never depends on `EditorAssetManager`, so a future standalone
 game executable can use the same path.
 
+After the atlas packer runs, `Font` bakes a per-character `GlyphData` table
+(presence, advance, quad plane bounds, atlas cell bounds) and a compact kerning
+map keyed by the character pair. `GetGlyphData(char)` is one array read and
+`GetKerning(left, right)` is one hashed lookup, so layout must use those instead
+of the `FontGeometry` glyph maps, which are `std::map` lookups per character per
+call. Character index 0 is deliberately absent (layout passes `'\0'` as the
+"no next character" marker).
+
+`UITextLayout::WrapLines` fills a caller-owned `UITextScratch` with a
+whitespace-normalized copy of the text plus one `UITextLine` (byte range and
+measured pixel width) per line, in a single pass that carries the running line
+width and the pending kerning pair. `AppendText` draws those ranges and uses the
+stored widths, so it never re-measures a line; `UISystem` owns one scratch and
+reuses it every frame. Wrapping must stay O(n): do not go back to measuring a
+line-so-far per word, and keep the wrap and the draw path using the same space
+advances or center/right alignment drifts.
+
+`UIFontLibrary::Get` caches one `Family` per authored path (resolved path plus a
+"resolution attempted" flag, so a missing font is resolved and logged once). The
+fonts themselves live in a second cache keyed by resolved absolute path with one
+entry per em bucket, so two authored spellings of the same file share one atlas
+and a project switch never destroys a font. A lookup is a string hash plus a path
+hash and an array index, with no `path#size` key string. The bindless atlas index
+is cached per `Font*`, so `GetTextureIndex` is O(1) instead of an entry scan.
+
 `UIFontLibrary::GetFontFiles()` is the cached list the editor font picker draws.
 It must never be re-derived per frame: the list is built once (project
 `Fonts/`, project asset-tree fallback, then `EnginePaths::Assets()/Fonts`) and

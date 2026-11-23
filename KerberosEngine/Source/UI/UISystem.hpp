@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Scene/Components/UIComponents.hpp"
+#include "UI/UITextLayout.hpp"
 #include "UI/UITypes.hpp"
 
 #include <entt/single_include/entt/entt.hpp>
@@ -65,13 +66,15 @@ private:
 
     static UIElementComponent* TryGetElement(Scene& scene, entt::entity entity);
 
-    static void AppendElementDrawData(const ResolvedElement& resolved, 
-                                      UIDrawData& out,
-                                      const std::function<uint32_t(const AssetHandle&)>& resolveTexture);
+    void AppendElementDrawData(const ResolvedElement& resolved, 
+                               UIDrawData& out,
+                               const std::function<uint32_t(const AssetHandle&)>& resolveTexture);
     
 private:
     std::vector<ResolvedElement> m_Elements;
     UIDrawData m_DrawData;
+    /// Reused wrapping storage so per-frame text layout does not allocate.
+    UITextScratch m_TextScratch;
 
     UIInputState m_PreviousInput{};
     entt::entity m_PressedEntity = entt::null;

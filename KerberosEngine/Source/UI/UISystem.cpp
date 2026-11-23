@@ -671,7 +671,7 @@ void UISystem::AppendElementDrawData(const ResolvedElement& resolved,
 			style.Align = UITextAlign::Center;
 			const UIRect textRect{ rect.Min + glm::vec2(8.0f * scale, 0.0f),
 				                   rect.Max - glm::vec2(knobSize + 12.0f * scale, 0.0f) };
-			UITextLayout::AppendText(out, style, element.Text, textRect, rect, true);
+			UITextLayout::AppendText(out, style, element.Text, textRect, rect, true, m_TextScratch);
 		}
 
 		if (borderWidth > 0.0f)
@@ -698,7 +698,7 @@ void UISystem::AppendElementDrawData(const ResolvedElement& resolved,
 			UITextStyle style = MakeTextStyle(element, scale);
 			style.Align = UITextAlign::Center;
 			const UIRect textRect{ rect.Min + glm::vec2(6.0f * scale), rect.Max - glm::vec2(6.0f * scale) };
-			UITextLayout::AppendText(out, style, element.Text, textRect, rect, true);
+			UITextLayout::AppendText(out, style, element.Text, textRect, rect, true, m_TextScratch);
 		}
 		break;
 	}
@@ -707,7 +707,7 @@ void UISystem::AppendElementDrawData(const ResolvedElement& resolved,
 		if (!element.Text.empty())
 		{
 			UITextStyle style = MakeTextStyle(element, scale);
-			UITextLayout::AppendText(out, style, element.Text, rect, rect, false);
+			UITextLayout::AppendText(out, style, element.Text, rect, rect, false, m_TextScratch);
 		}
 		break;
 	}
@@ -736,7 +736,7 @@ void UISystem::AppendElementDrawData(const ResolvedElement& resolved,
 
 		const UIRect textRect{ rect.Min + glm::vec2(8.0f * scale, 0.0f),
 			                   rect.Max - glm::vec2(8.0f * scale, 0.0f) };
-		UITextLayout::AppendText(out, style, content, textRect, rect, true);
+		UITextLayout::AppendText(out, style, content, textRect, rect, true, m_TextScratch);
 
 		if (element.IsFocused && !showPlaceholder && style.Font)
 		{
