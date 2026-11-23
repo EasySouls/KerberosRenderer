@@ -89,6 +89,7 @@ public float3 CalculateLightColor(GPULight light, float3 worldPos)
 
 public float CalculatePointShadowVisibility(
     SamplerCubeArrayShadow shadowMap,
+    float2 shadowMapSize,
     GPULight light,
     float3 worldPos,
     float3 N,
@@ -104,8 +105,8 @@ public float CalculatePointShadowVisibility(
         return 1.0;
 
     // TODO: Might be able to hardcode the widht and height, since we use only one size currently
-    uint width, height, elements;
-    shadowMap.GetDimensions(width, height, elements);
+    const uint width = uint(shadowMapSize.x);
+    const uint height = uint(shadowMapSize.y);
     const float resolution = max((float)width, 1.0);
 
     // At 90 degrees, a face spans 2 * distance world units.

@@ -19,6 +19,8 @@ public struct SceneData
     
     public uint4 clusterGridSize;   // tilesX, tilesY, slices, lightCount
     public float4 clusterDepthParams; // nearZ, farZ, sliceScale, maxPerCluster
+    
+    public float2 shadowMapSize;
 };
 
 public struct Material 

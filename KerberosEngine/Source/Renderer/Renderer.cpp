@@ -358,6 +358,8 @@ struct SceneUniformData
     
     glm::uvec4 clusterGridSize{ 0u, 0u, 0u, 0u }; // tilesX, tilesY, slices, effectiveLightCount
     glm::vec4 clusterDepthParams{ 0.1f, 1000.0f, 0.0f, 0.0f }; // nearZ, farZ, slices/log(far/near), maxPerCluster
+    
+    glm::vec2 shadowMapSize{ 0.0f, 0.0f };
 };
 
 static_assert(offsetof(SceneUniformData, camPos) == 528);
@@ -368,7 +370,8 @@ static_assert(offsetof(SceneUniformData, time) == 588);
 static_assert(offsetof(SceneUniformData, motionProjection) == 592);
 static_assert(offsetof(SceneUniformData, clusterGridSize) == 656);
 static_assert(offsetof(SceneUniformData, clusterDepthParams) == 672);
-static_assert(sizeof(SceneUniformData) == 688);
+static_assert(offsetof(SceneUniformData, shadowMapSize) == 688);
+static_assert(sizeof(SceneUniformData) == 696);
 
 struct GlobalLighting
 {
@@ -1979,6 +1982,7 @@ void Renderer::RecordQueuedSceneRender(const vk::raii::CommandBuffer& cmd)
                               lightSpaceMatrices,
                               cascadeSplits,
                               lightCount,
+                              { s_Data->ShadowMap.Size, s_Data->ShadowMap.Size },
                               s_Data->PendingRender.DeltaTime);
 
     static float time = 0.0f;
@@ -4909,6 +4913,7 @@ void Renderer::UpdateSceneUniformBuffers(const uint32_t currentImage,
                                          const std::vector<glm::mat4>& lightSpaceMatrices,
                                          const glm::vec4& cascadeSplits,
                                          const uint32_t lightCount,
+                                         const glm::vec2& shadowMapSize,
                                          const float deltaTime)
 {
     KBR_TRACY_FUNCTION();
@@ -4925,6 +4930,7 @@ void Renderer::UpdateSceneUniformBuffers(const uint32_t currentImage,
                               lightSpaceMatrices,
                               cascadeSplits,
                               lightCount,
+                              shadowMapSize,
                               deltaTime);
 }
 
@@ -4936,6 +4942,7 @@ void Renderer::UpdateSceneUniformBuffers(const uint32_t currentImage,
                                          const std::vector<glm::mat4>& lightSpaceMatrices,
                                          const glm::vec4& cascadeSplits,
                                          const uint32_t lightCount,
+                                         const glm::vec2& shadowMapSize,
                                          const float deltaTime)
 {
     KBR_TRACY_FUNCTION();
@@ -4963,6 +4970,8 @@ void Renderer::UpdateSceneUniformBuffers(const uint32_t currentImage,
         Log::CoreError("Number of light space matrices exceeds the maximum supported count of {}",
                        s_Data->SceneUniformData.lightSpaceMatrices.size());
     }
+    
+    s_Data->SceneUniformData.shadowMapSize = shadowMapSize;
 
     std::memcpy(s_Data->UniformBuffers[currentImage].scene->GetMappedData(),
                 &s_Data->SceneUniformData,

@@ -106,8 +106,8 @@ float ShadowCalculation(float3 lightDir, float3 normal, float3 fragPosWorldSpace
         }
     }
 
-    uint width, height, elements;
-    shadowMap.GetDimensions(width, height, elements);
+    const uint width = uint(scene.shadowMapSize.x);
+    const uint height = uint(scene.shadowMapSize.y);
     float2 texelSize = 1.0 / float2(width, height);
 
     // Normal offset bias
@@ -248,7 +248,7 @@ PBOITData fragmentMain(VSOutput input)
             
             if (max(radiance.r, max(radiance.g, radiance.b)) > 0.0)
             {
-                const float visibility = CalculatePointShadowVisibility(pointShadowMap, light, input.FragPos_WorldSpace, N, globalLighting.lightingParams.z > 0.5);
+                const float visibility = CalculatePointShadowVisibility(pointShadowMap, scene.shadowMapSize, light, input.FragPos_WorldSpace, N, globalLighting.lightingParams.z > 0.5);
                 lightResult.diffuse *= visibility;
                 lightResult.specular *= visibility;
             }
@@ -268,7 +268,7 @@ PBOITData fragmentMain(VSOutput input)
             
             if (max(radiance.r, max(radiance.g, radiance.b)) > 0.0)
             {
-                const float visibility = CalculatePointShadowVisibility(pointShadowMap, light, input.FragPos_WorldSpace, N, globalLighting.lightingParams.z > 0.5);
+                const float visibility = CalculatePointShadowVisibility(pointShadowMap, scene.shadowMapSize, light, input.FragPos_WorldSpace, N, globalLighting.lightingParams.z > 0.5);
                 lightResult.diffuse *= visibility;
                 lightResult.specular *= visibility;
             }

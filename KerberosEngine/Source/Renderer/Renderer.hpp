@@ -256,6 +256,7 @@ private:
                                           const std::vector<glm::mat4>& lightSpaceMatrices,
                                           const glm::vec4& cascadeSplits,
                                           uint32_t lightCount,
+                                          const glm::vec2& shadowMapSize,
                                           float deltaTime);
 
     static void UpdateSceneUniformBuffers(uint32_t currentImage,
@@ -266,6 +267,7 @@ private:
                                           const std::vector<glm::mat4>& lightSpaceMatrices,
                                           const glm::vec4& cascadeSplits,
                                           uint32_t lightCount,
+                                          const glm::vec2& shadowMapSize,
                                           float deltaTime);
 
     static void UpdatePerObjectUniformBuffer(uint32_t currentImage,

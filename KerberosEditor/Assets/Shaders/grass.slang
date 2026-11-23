@@ -505,8 +505,8 @@ float SampleCsmShadow(float3 worldPos, float3 normal, float viewSpaceZ)
             cascade = i + 1;
     }
 
-    uint width, height, elements;
-    ShadowMap.GetDimensions(width, height, elements);
+    const uint width = uint(Scene.shadowMapSize.x);
+    const uint height = uint(Scene.shadowMapSize.y);
     const float2 texelSize = 1.0 / float2(width, height);
 
     // Normal offset bias.
