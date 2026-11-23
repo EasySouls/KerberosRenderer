@@ -1230,8 +1230,35 @@ into a per-frame host-visible buffer capped at `MaxInteractors` (16). The count
 travels in `GrassConstants.tipColor.w` as a float; `grass.slang` converts it
 with `uint()` and clamps it to `MAX_INTERACTORS`. Never use `asuint` for this
 value: it would bit-cast `1.0f` to `0x3F800000` and run a billion-iteration
-trample loop, hanging the GPU. Interactor velocity is currently a constant
-placeholder, and `Height`/`AffectWhenStill` are not uploaded to the shader yet.
+trample loop, hanging the GPU. Each GPU interactor is now 48 bytes
+(`position/radius`, `velocity/strength`, `height`, `affectWhenStill`, padding;
+keep the `GrassInteractorGPU` static asserts and the Slang `GrassInteractor`
+layout synchronized). Velocity is resolved per frame in
+`GatherInteractors`/`ResolveInteractorVelocity`:
+
+- `UseRigidbodyForVelocityCalculation` reads `RigidBody3DComponent::Velocity`
+  from `RigidbodyEntity` (invalid means the interactor entity). Jolt only writes
+  solver velocity back for dynamic bodies, so static/kinematic sources fall
+  through to auto instead of reporting a stale zero.
+- `AutoCalculateVelocity` derives XZ velocity from the entity's world position
+  delta using `BeginFrame`'s delta time (fed from `PendingRender.DeltaTime`).
+  History is stored per UUID, cleared on scene change, pruned every frame, and
+  skipped while paused or when `deltaTime <= 0`; speed is clamped to
+  30 m/s and dead-zoned so gizmo drags, respawns, and frame hitches cannot
+  fling the field.
+- Otherwise the authored/scripted `Velocity` is used verbatim.
+
+`grass.slang` uses velocity magnitude to scale the crush
+(`TRAMPLE_REFERENCE_SPEED`) and direction to build a directional footprint
+under the actor that turns radial toward the rim, so there is no center dead
+spot and no fixed world-space bias. The bend is now a rotation of the blade
+around an axis (preserving arc length) instead of a horizontal control-point
+offset plus height squash; per-blade stiffness and radius jitter break up
+clump uniformity and soften the footprint boundary. `Height` gates the vertical capsule test and
+`AffectWhenStill` suppresses deformation below `TRAMPLE_STILL_SPEED`. Crushed
+blades darken (contact AO), desaturate toward a dry tint, and lose transmission
+and sheen. There is still no temporal recovery; `RecoveryRate` is authored and
+serialized but unused by the shader.
  The fragment stage uses per-segment curve-tangent
 normals, `SV_IsFrontFace` plus a view-facing correction, two-sided wrapped sun
 lighting, backlight transmission, CSM shadows, irradiance IBL, a subtle sun

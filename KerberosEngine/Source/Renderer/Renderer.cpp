@@ -1808,7 +1808,7 @@ void Renderer::RecordQueuedSceneRender(const vk::raii::CommandBuffer& cmd)
 
     s_Data->AnimationSystem.BeginFrame(s_Data->PendingRender.Scene, frameIndex);
     s_Data->SkinningSystem.BeginFrame(s_Data->PendingRender.Scene, s_Data->AnimationSystem.GetSkinningSnapshot(), frameIndex);
-    s_Data->GrassSystem.BeginFrame(s_Data->PendingRender.Scene);
+    s_Data->GrassSystem.BeginFrame(s_Data->PendingRender.Scene, s_Data->PendingRender.DeltaTime);
 
     if (IsUsingAccelerationStructures()) {
         // TODO: This should happen after animation and skinning passes, so that the acceleration structures are built

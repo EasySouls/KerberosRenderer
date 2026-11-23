@@ -2532,6 +2532,39 @@ void HierarchyPanel::DrawComponents(const Entity entity)
             ImGui::DragFloat("Height", &interactor.Height, 0.01f, 0.01f, 50.0f);
             ImGui::DragFloat("Strength", &interactor.Strength, 0.01f, 0.0f, 20.0f);
             ImGui::Checkbox("Affect When Still", &interactor.AffectWhenStill);
+
+            ImGui::SeparatorText("Velocity");
+            if (ImGui::Checkbox("Auto Calculate Velocity", &interactor.AutoCalculateVelocity) &&
+                interactor.AutoCalculateVelocity)
+            {
+                interactor.UseRigidbodyForVelocityCalculation = false;
+            }
+            if (ImGui::Checkbox("Use Rigidbody Velocity", &interactor.UseRigidbodyForVelocityCalculation) &&
+                interactor.UseRigidbodyForVelocityCalculation)
+            {
+                interactor.AutoCalculateVelocity = false;
+            }
+
+            if (interactor.UseRigidbodyForVelocityCalculation)
+            {
+                if (const auto newBodyEntity = DrawComponentEntityReferenceField<RigidBody3DComponent>(
+                        "Rigidbody Entity", m_Context, interactor.RigidbodyEntity))
+                {
+                    interactor.RigidbodyEntity = *newBodyEntity;
+                }
+                ImGui::TextDisabled("None uses this entity. Only dynamic bodies report velocity; "
+                                    "static and kinematic bodies fall back to auto.");
+            }
+            else
+            {
+                ImGui::BeginDisabled(interactor.AutoCalculateVelocity);
+                ImGui::DragFloat3("Velocity##GrassInteractor",
+                                  glm::value_ptr(interactor.Velocity), 0.05f, -100.0f, 100.0f);
+                ImGui::EndDisabled();
+                ImGui::TextDisabled(interactor.AutoCalculateVelocity
+                    ? "Derived from world movement between frames."
+                    : "Authored or script driven. Only XZ is pushed into the grass.");
+            }
             ImGui::TreePop();
         }
 

@@ -7,17 +7,30 @@
 #include "Renderer/Shaders/SlangCompiler.hpp"
 #include "Profiling/Profilers.hpp"
 #include "Scene/Scene.hpp"
+#include "Scene/Entity.hpp"
 #include "Scene/Components/TerrainComponents.hpp"
+#include "Scene/Components/PhysicsComponents.hpp"
 
 #include <array>
 #include <cstddef>
 #include <ranges>
+#include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include <glm/geometric.hpp>
 
 import Kerberos;
 
 namespace Kerberos {
+
+namespace
+{
+	// Auto-calculated interactor velocity is clamped so editor gizmo drags, scene loads,
+	// and respawns cannot throw a teleport-sized impulse into the field.
+	constexpr float kAutoVelocityMaxSpeed = 30.0f;
+	constexpr float kAutoVelocityDeadZone = 0.05f;
+}
 
 GrassSystem::~GrassSystem()
 {
@@ -52,8 +65,10 @@ void GrassSystem::Init(const Owner<DescriptorAllocator>& allocator)
 	InitSampler();
 }
 
-void GrassSystem::BeginFrame(const Ref<Scene>& scene)
+void GrassSystem::BeginFrame(const Ref<Scene>& scene, const float deltaTime)
 {
+    KBR_TRACY_FUNCTION();
+
 	if (!m_Supported)
 		return;
 
@@ -62,7 +77,7 @@ void GrassSystem::BeginFrame(const Ref<Scene>& scene)
 	if (m_BakeService.GetRevision() != m_UploadedRevision)
 		UploadBakedFields();
     
-    GatherInteractors(scene);
+    GatherInteractors(scene, deltaTime);
 }
 
 void GrassSystem::MarkFieldDirty(const UUID entity)
@@ -515,33 +530,110 @@ void GrassSystem::ResetFields()
 	m_Fields.clear();
 }
 
-void GrassSystem::GatherInteractors(const Ref<Scene>& scene)
+glm::vec3 GrassSystem::ResolveInteractorVelocity(const Ref<Scene>& scene,
+                                                 const Entity& entity,
+                                                 const GrassInteractorComponent& interactor,
+                                                 const glm::vec3& position,
+                                                 const float deltaTime) const
+{
+    KBR_TRACY_FUNCTION();
+    
+    if (interactor.UseRigidbodyForVelocityCalculation)
+    {
+        const UUID bodyEntityID = interactor.RigidbodyEntity.IsValid()
+            ? interactor.RigidbodyEntity
+            : entity.GetUUID();
+        const Entity bodyEntity = scene->TryGetEntityByUUID(bodyEntityID);
+
+        if (bodyEntity && bodyEntity.HasComponent<RigidBody3DComponent>())
+        {
+            const auto& body = bodyEntity.GetComponent<RigidBody3DComponent>();
+
+            // Jolt only writes solver velocity back for dynamic bodies; static and kinematic
+            // bodies keep whatever the component holds, so fall through to auto instead of
+            // silently reporting zero.
+            if (body.Type == RigidBody3DComponent::BodyType::Dynamic)
+                return glm::vec3(body.Velocity.x, 0.0f, body.Velocity.z);
+        }
+    }
+
+    if (interactor.AutoCalculateVelocity)
+    {
+        if (deltaTime <= 0.0f || scene->IsPaused())
+            return glm::vec3(0.0f);
+
+        const auto previous = m_PreviousInteractorPositions.find(entity.GetUUID());
+        if (previous == m_PreviousInteractorPositions.end())
+            return glm::vec3(0.0f);
+
+        glm::vec3 velocity = (position - previous->second) / deltaTime;
+        velocity.y = 0.0f;
+
+        const float speed = glm::length(velocity);
+        if (speed < kAutoVelocityDeadZone)
+            return glm::vec3(0.0f);
+        if (speed > kAutoVelocityMaxSpeed)
+            velocity *= kAutoVelocityMaxSpeed / speed;
+
+        return velocity;
+    }
+
+    return glm::vec3(interactor.Velocity.x, 0.0f, interactor.Velocity.z);
+}
+
+void GrassSystem::GatherInteractors(const Ref<Scene>& scene, const float deltaTime)
 {
     m_Interactors.clear();
-    
-    const auto view = scene->GetRegistry().view<TransformComponent, GrassInteractorComponent>();
-    for (const auto entity : view)
+
+    if (!scene)
     {
-        const auto& interactor = view.get<GrassInteractorComponent>(entity);
-        const auto& transform = view.get<TransformComponent>(entity);
-        
+        m_PreviousInteractorPositions.clear();
+        m_VelocityHistoryScene = nullptr;
+        return;
+    }
+
+    // UUIDs are only meaningful inside one scene, so drop the history when it changes.
+    if (m_VelocityHistoryScene != scene.get())
+    {
+        m_PreviousInteractorPositions.clear();
+        m_VelocityHistoryScene = scene.get();
+    }
+
+    // Rebuild the history each frame so destroyed/unregistered interactors are pruned.
+    std::unordered_map<UUID, glm::vec3> nextPositions;
+    nextPositions.reserve(m_PreviousInteractorPositions.size());
+
+    const auto view = scene->GetRegistry().view<TransformComponent, GrassInteractorComponent>();
+    for (const auto entityHandle : view)
+    {
+        const auto& interactor = view.get<GrassInteractorComponent>(entityHandle);
+        const auto& transform = view.get<TransformComponent>(entityHandle);
+        const Entity entity(entityHandle, scene.get());
+
+        const glm::vec3 position = glm::vec3(transform.WorldTransform[3]);
+        nextPositions[entity.GetUUID()] = position;
+
         if (!interactor.Enabled)
             continue;
-        
+
         if (m_Interactors.size() >= MaxInteractors)
         {
             Log::CoreWarn("GrassSystem: maximum number of interactors ({}) reached, ignoring additional interactors", MaxInteractors);
             break;
         }
-        
+
         GrassInteractorGPU gpuInteractor{};
-        gpuInteractor.position = transform.WorldTransform[3];
+        gpuInteractor.position = position;
         gpuInteractor.radius = interactor.Radius;
-        gpuInteractor.velocity = glm::vec3{3.0f};
+        gpuInteractor.velocity = ResolveInteractorVelocity(scene, entity, interactor, position, deltaTime);
         gpuInteractor.strength = interactor.Strength;
-        
+        gpuInteractor.height = interactor.Height;
+        gpuInteractor.affectWhenStill = interactor.AffectWhenStill ? 1.0f : 0.0f;
+
         m_Interactors.push_back(gpuInteractor);
     }
+
+    m_PreviousInteractorPositions = std::move(nextPositions);
 }
 
 void GrassSystem::SetDefaultGraphicsState(const vk::raii::CommandBuffer& cmd)

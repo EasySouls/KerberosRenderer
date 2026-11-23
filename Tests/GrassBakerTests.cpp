@@ -661,3 +661,38 @@ TEST(GrassFieldBakeService, SerializesGrassFieldComponent)
     EXPECT_EQ(restoredField.Seed, field.Seed);
     EXPECT_FALSE(restoredField.Enabled);
 }
+
+TEST(GrassFieldBakeService, SerializesGrassInteractorVelocitySettings)
+{
+    const Ref<Scene> sourceScene = CreateRef<Scene>();
+    Entity entity = sourceScene->CreateEntity("Grass Interactor");
+
+    GrassInteractorComponent& interactor = entity.AddComponent<GrassInteractorComponent>();
+    interactor.Radius = 1.25f;
+    interactor.Height = 2.1f;
+    interactor.Strength = 1.75f;
+    interactor.AffectWhenStill = false;
+    interactor.Velocity = glm::vec3(1.5f, -0.25f, 3.25f);
+    interactor.AutoCalculateVelocity = false;
+    interactor.UseRigidbodyForVelocityCalculation = true;
+    interactor.RigidbodyEntity = Kerberos::UUID(123456);
+
+    const std::string blob = SceneSerializer::SerializeEntitySubtree(sourceScene, entity);
+
+    const Ref<Scene> targetScene = CreateRef<Scene>();
+    const Entity restored = SceneSerializer::DeserializeEntitySubtree(targetScene, blob);
+
+    ASSERT_TRUE(restored);
+    ASSERT_TRUE(restored.HasComponent<GrassInteractorComponent>());
+
+    const GrassInteractorComponent& restoredInteractor =
+        restored.GetComponent<GrassInteractorComponent>();
+    EXPECT_FLOAT_EQ(restoredInteractor.Radius, interactor.Radius);
+    EXPECT_FLOAT_EQ(restoredInteractor.Height, interactor.Height);
+    EXPECT_FLOAT_EQ(restoredInteractor.Strength, interactor.Strength);
+    EXPECT_FALSE(restoredInteractor.AffectWhenStill);
+    EXPECT_EQ(restoredInteractor.Velocity, interactor.Velocity);
+    EXPECT_FALSE(restoredInteractor.AutoCalculateVelocity);
+    EXPECT_TRUE(restoredInteractor.UseRigidbodyForVelocityCalculation);
+    EXPECT_TRUE(restoredInteractor.RigidbodyEntity == interactor.RigidbodyEntity);
+}

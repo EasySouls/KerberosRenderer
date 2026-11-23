@@ -27,10 +27,13 @@ struct GrassConstants
 
 public struct GrassInteractor
 {
-    float3 position;    // World-space feet/capsule center
-    float  radius;      // Influence radius in meters (e.g., 0.8f - 1.5f)
-    float3 velocity;    // World-space XZ velocity (for directional push)
-    float  strength;    // 1.0f = normal walk, 2.0f = sprint/dash/roll
+    float3 position;         // World-space feet/capsule center
+    float  radius;           // Influence radius in meters (e.g., 0.8f - 1.5f)
+    float3 velocity;         // World-space XZ velocity (for directional push)
+    float  strength;         // 1.0f = normal walk, 2.0f = sprint/dash/roll
+    float  height;           // Capsule height in meters
+    float  affectWhenStill;  // 1 = stationary interactors still bend grass
+    float2 padding;
 };
 
 
@@ -88,6 +91,7 @@ public struct VertexOut
     public float density;
     public float variation;
     public float ao;
+    public float crush;
 };
 
 public struct GrassPayload
@@ -110,6 +114,16 @@ static const uint  BLADES_PER_CLUMP = 12;
 static const float CLUMP_RADIUS     = 0.35;
 
 static const uint MAX_INTERACTORS = 16;
+
+// Interactor velocity is normalized against this speed. 
+// A slow walk bends less than a sprint, and both Strength and speed feed the crush depth.
+static const float TRAMPLE_REFERENCE_SPEED = 4.5;
+// Below this speed an interactor counts as standing still.
+static const float TRAMPLE_STILL_SPEED     = 0.35;
+// Maximum tip rotation from trampling (radians, ~83 degrees).
+static const float TRAMPLE_MAX_BEND        = 1.45;
+// Wind bend plus trample bend is clamped here so blades never fold through the ground.
+static const float TRAMPLE_MAX_TOTAL_BEND  = 1.60;
 
 uint Hash(uint x)
 {
@@ -219,48 +233,83 @@ float3 EvalBezierTangent(float3 p0, float3 p1, float3 p2, float t)
     return normalize(2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1));
 }
 
+float3 RotateAroundAxis(float3 v, float3 axis, float angle)
+{
+    const float c = cos(angle);
+    const float s = sin(angle);
+    return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1.0 - c);
+}
+
+/// Returns a normalized push direction and a 0..1 crush amount for one blade root.
+/// The direction follows travel under the actor and turns radial toward the rim, so
+/// there is no dead spot at the center and no fixed world-space bias.
 void EvaluateTrample(
     float3 root,
+    float2 fallbackDir,
+    float radiusScale,
     uint interactorCount,
-    out float3 outPushOffset,
+    out float3 outPushDir,
     out float outFlatten)
 {
-    outPushOffset = float3(0.0, 0.0, 0.0);
+    outPushDir = float3(0.0, 0.0, 0.0);
     outFlatten = 0.0;
-    
+
+    float3 directionSum = float3(0.0, 0.0, 0.0);
+
     for (uint i = 0; i < interactorCount; ++i)
     {
         const GrassInteractor actor = Interactors[i];
+        if (actor.radius <= 0.001)
+            continue;
+
         const float3 toBlade = root - actor.position;
-        
-        // Ignore interactors on bridges/ledges far above or below the grass
-        if (abs(toBlade.y) > 2.0 || actor.radius <= 0.001)
+
+        // Vertical capsule test using the authored height: walking under a bridge or
+        // jumping well above the field should not flatten grass.
+        const float verticalLimit = max(actor.height, 0.5) + 0.5;
+        if (abs(toBlade.y) > verticalLimit)
             continue;
-        
+
+        // Per-blade radius jitter softens the footprint boundary instead of leaving a
+        // clean ring where deformation stops.
+        const float radius = max(actor.radius * radiusScale, 1e-4);
+
         const float distXZ = length(toBlade.xz);
-        if (distXZ >= actor.radius)
+        if (distXZ >= radius)
             continue;
-        
+
+        const float speed = length(actor.velocity.xz);
+        const float speedNorm = saturate(speed / TRAMPLE_REFERENCE_SPEED);
+        if (actor.affectWhenStill < 0.5 && speed < TRAMPLE_STILL_SPEED)
+            continue;
+
         // Smooth cubic falloff: 1.0 at center -> 0.0 at radius edge
-        float falloff = 1.0 - (distXZ / actor.radius);
+        float falloff = saturate(1.0 - distXZ / radius);
         falloff = falloff * falloff * (3.0 - 2.0 * falloff);
-        
-        // Radial push away from actor center
-        float2 radialDir = (distXZ > 1e-4) ? (toBlade.xz / distXZ) : float2(1.0, 0.0);
-        
-        // Blend in actor's movement direction so grass parts forward/outward like a wake
-        float speedXZ = length(actor.velocity.xz);
-        float2 pushDir = radialDir;
-        if (speedXZ > 0.1)
-        {
-            float2 moveDir = actor.velocity.xz / speedXZ;
-            pushDir = normalize(radialDir + moveDir * 0.55);
-        }
-        
-        const float weight = falloff * actor.strength;
-        outPushOffset.xz += pushDir * (actor.radius * 0.85 * weight);
+
+        const float2 radialDir = (distXZ > 1e-4) ? (toBlade.xz / distXZ) : fallbackDir;
+        const float2 moveDir = (speed > 1e-4) ? (actor.velocity.xz / speed) : float2(0.0, 0.0);
+
+        // Underfoot blades follow the travel direction, rim blades part outward. The
+        // radial weight fades at the center so the footprint centre is not a dead spot.
+        const float radialWeight = saturate(distXZ / max(radius * 0.35, 1e-4));
+        float2 pushXZ = radialDir * radialWeight +
+            moveDir * (1.0 - 0.35 * radialWeight) * lerp(0.35, 1.0, speedNorm);
+        if (length(pushXZ) < 1e-4)
+            pushXZ = fallbackDir;
+        pushXZ = normalize(pushXZ);
+
+        // Standing still barely bends, walking bends, sprinting presses deepest.
+        const float amplitude = lerp(0.55, 1.0, speedNorm) * saturate(actor.strength);
+        const float weight = falloff * amplitude;
+
+        directionSum += float3(pushXZ.x, 0.0, pushXZ.y) * weight;
         outFlatten = max(outFlatten, saturate(weight));
     }
+
+    outPushDir = length(directionSum.xz) > 1e-4
+        ? normalize(directionSum)
+        : float3(fallbackDir.x, 0.0, fallbackDir.y);
 }
 
 [shader("mesh")]
@@ -399,40 +448,57 @@ void meshMain(
     const float flutter = Constants.wind2.y *
         sin(Constants.wind2.w * 3.0 + bladePhase);
 
-    const float3 bendDir = normalize(windDir + side * (flutter * 0.15));
+    const float3 windBendDir = normalize(windDir + side * (flutter * 0.15));
     const float3 lean = side * (leanScale * bladeHeight * Constants.blade.z * 0.25);
     
-    // Evaluate active interactors at the blade's root
+    // Evaluate active interactors at the blade's root.
     const uint interactorCount = min(uint(Constants.tipColor.w), MAX_INTERACTORS);
-    float3 tramplePush = float3(0.0, 0.0, 0.0);
+    float3 trampleDir = windBendDir;
     float  trampleFlatten = 0.0;
-    EvaluateTrample(root, interactorCount, tramplePush, trampleFlatten);
-    
-    // Squash blade height & damp wind flutter when pinned underfoot
-    const float effectiveHeight = bladeHeight * lerp(1.0, 0.22, trampleFlatten);
-    const float windDamp        = lerp(1.0, 0.15, trampleFlatten);
-    
-    const float bendAmount = (gustBend + flutter) * windDamp;
-    const float totalBend  = effectiveHeight * (Constants.blade.z + bendAmount);
-    // Droop slightly downward as horizontal bend increases so the blade arches rather than stretches
-    const float droop      = min(totalBend * 0.35, effectiveHeight * 0.45);
-    
-    // Combine wind bend + trample push into Quadratic Bezier control points
-    const float3 totalHorizontalDisp = bendDir * totalBend + tramplePush;
-    
+    const float trampleRadiusScale = lerp(0.86, 1.14, Rand(chunkSeed + bladeIndex * 3266489917u));
+    EvaluateTrample(root, float2(faceDir.x, faceDir.z), trampleRadiusScale,
+                    interactorCount, trampleDir, trampleFlatten);
+
+    // Per-blade stiffness keeps a trampled patch from folding as one rigid sheet.
+    const float bladeStiffness = lerp(0.72, 1.15, Rand(chunkSeed + bladeIndex * 2246822519u));
+    const float crush = trampleFlatten;
+
+    // Wind is damped underfoot, then wind and crush become one tip angle. Rotating the
+    // blade (instead of offsetting the control points and squashing height) keeps the
+    // blade's arc length, so trampled grass folds over instead of stretching.
+    const float windDamp        = lerp(1.0, 0.15, crush);
+    const float windBendAmount  = (gustBend + flutter) * windDamp;
+    const float windHorizontal  = bladeHeight * (Constants.blade.z + windBendAmount);
+    const float windAngle       = asin(saturate(windHorizontal / max(bladeHeight, 1e-3)));
+    const float crushAngle      = crush * TRAMPLE_MAX_BEND * bladeStiffness;
+    const float bendAngle       = min(
+        windAngle * lerp(1.0, 0.20, crush) + crushAngle,
+        TRAMPLE_MAX_TOTAL_BEND);
+
+    const float3 bendDir = normalize(
+        lerp(windBendDir, trampleDir, saturate(crush * 1.35)) + float3(0.0, 1e-5, 0.0));
+
+    float3 bendAxis = cross(up, bendDir);
+    const float bendAxisLength = length(bendAxis);
+    bendAxis = bendAxisLength > 1e-5
+        ? bendAxis / bendAxisLength
+        : normalize(cross(up, side) + float3(1e-5, 0.0, 0.0));
+
+    const float3 dirMid = RotateAroundAxis(up, bendAxis, bendAngle * 0.55);
+    const float3 dirTip = RotateAroundAxis(up, bendAxis, bendAngle);
+    // Crushed blades compress slightly in addition to folding.
+    const float foldedHeight = bladeHeight * lerp(1.0, 0.90, crush);
+
     const float3 p0 = root;
     const float3 p1 = root
-        + up * (effectiveHeight * 0.55)
-        + lean * 0.25
-        + totalHorizontalDisp * 0.30;
+        + dirMid * (foldedHeight * 0.55)
+        + lean * 0.25;
     const float3 p2 = root
-        + up * (effectiveHeight - droop)
-        + lean
-        + totalHorizontalDisp;
+        + dirTip * foldedHeight
+        + lean;
 
     // Update ribbon orientation so the blade face twists cleanly with the push direction
-    const float3 effectiveBendDir = normalize(bendDir + tramplePush + float3(0.0, 1e-5, 0.0));
-    const float3 sideAtT = normalize(cross(up, effectiveBendDir));
+    const float3 sideAtT = normalize(cross(up, bendDir));
 
     const uint vertexOffset = outSlot * vertsPerBlade;
     const uint indexOffset = outSlot * trisPerBlade;
@@ -453,7 +519,9 @@ void meshMain(
 
         const float3 left = center - sideAtT * width;
         const float3 right = center + sideAtT * width;
-        const float ao = lerp(0.35, 1.0, t) * lerp(1.0, rootScreenAO, 0.7);
+        // Crushed blades sit in their own contact shadow instead of catching open sky.
+        const float ao = lerp(0.35, 1.0, t) * lerp(1.0, rootScreenAO, 0.7) *
+            lerp(1.0, 0.55, crush);
 
         VertexOut l;
         VertexOut r;
@@ -473,6 +541,8 @@ void meshMain(
         r.variation = variation;
         l.ao = ao;
         r.ao = ao;
+        l.crush = crush;
+        r.crush = crush;
 
         const uint v = vertexOffset + s * 2;
         verts[v + 0] = l;
@@ -542,6 +612,7 @@ FragmentOut fragmentMain(VertexOut input, bool isFrontFace : SV_IsFrontFace)
         N = -N;
 
     const float heightT = saturate(input.uv.y);
+    const float crush = saturate(input.crush);
 
     float3 albedo = lerp(
         Constants.color.rgb,
@@ -556,6 +627,12 @@ FragmentOut fragmentMain(VertexOut input, bool isFrontFace : SV_IsFrontFace)
 
     // Thinner / sparser blades are slightly darker.
     albedo *= lerp(0.75, 1.0, saturate(input.density));
+
+    // Trampled grass shows its underside
+    const float3 crushedAlbedo =
+        (Constants.color.rgb * 0.65 + Constants.tipColor.rgb * 0.12) *
+        float3(1.0, 0.92, 0.72);
+    albedo = lerp(albedo, crushedAlbedo, crush * 0.65);
 
     const float3 L = normalize(GlobalLightingData.sunDirection.xyz);
     const float3 sunRadiance =
@@ -575,9 +652,10 @@ FragmentOut fragmentMain(VertexOut input, bool isFrontFace : SV_IsFrontFace)
 
     const float3 diffuse = albedo * sunRadiance * ndl * sunVisibility;
 
+    // Crushed blades should not be thin upright leaves
     const float3 transmission =
         albedo * Constants.tipColor.rgb * sunRadiance *
-        back * sunVisibility * thickness * 0.6;
+        back * sunVisibility * thickness * 0.6 * (1.0 - 0.85 * crush);
 
     const float ao = input.ao;
 
@@ -587,7 +665,7 @@ FragmentOut fragmentMain(VertexOut input, bool isFrontFace : SV_IsFrontFace)
 
     // Subtle strand sheen.
     const float3 H = normalize(L + V + float3(0.0, 1e-5, 0.0));
-    const float sheen = pow(saturate(dot(N, H)), 32.0) * 0.08 * heightT;
+    const float sheen = pow(saturate(dot(N, H)), 32.0) * 0.08 * heightT * (1.0 - crush);
     const float3 specular = sunRadiance * sheen * sunVisibility;
 
     // Very cheap specular IBL; keep it subtle so grass does not look plastic.

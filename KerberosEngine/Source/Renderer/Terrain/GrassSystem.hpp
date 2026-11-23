@@ -14,11 +14,14 @@
 #include <array>
 #include <cstddef>
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
 namespace Kerberos {
 
 class Scene;
+class Entity;
+struct GrassInteractorComponent;
 
 /// Per-field constant buffer shared by the task, mesh, and fragment stages.
 /// Keep this layout synchronized with grass.slang.
@@ -78,17 +81,23 @@ struct GrassFrameResources
 
 struct GrassInteractorGPU 
 {
-    glm::vec3 position;   // World-space feet/capsule center
-    float     radius;     // Influence radius in meters (e.g., 0.8f - 1.5f)
-    glm::vec3 velocity;   // World-space XZ velocity (for directional push)
-    float     strength;   // 1.0f = normal walk, 2.0f = sprint/dash/roll
+    glm::vec3 position;        // World-space feet/capsule center
+    float     radius;          // Influence radius in meters (e.g., 0.8f - 1.5f)
+    glm::vec3 velocity;        // World-space XZ velocity (for directional push)
+    float     strength;        // 1.0f = normal walk, 2.0f = sprint/dash/roll
+    float     height;          // Capsule height, used to reject interactors above/below the grass
+    float     affectWhenStill; // 1 when a stationary interactor should still bend grass
+    float     padding0 = 0.0f;
+    float     padding1 = 0.0f;
 };
 
-static_assert(sizeof(GrassInteractorGPU) == 32, "GrassInteractorGPU must match GrassInteractor in grass.slang");
+static_assert(sizeof(GrassInteractorGPU) == 48, "GrassInteractorGPU must match GrassInteractor in grass.slang");
 static_assert(offsetof(GrassInteractorGPU, position) == 0);
 static_assert(offsetof(GrassInteractorGPU, radius) == 12);
 static_assert(offsetof(GrassInteractorGPU, velocity) == 16);
 static_assert(offsetof(GrassInteractorGPU, strength) == 28);
+static_assert(offsetof(GrassInteractorGPU, height) == 32);
+static_assert(offsetof(GrassInteractorGPU, affectWhenStill) == 36);
 
 class GrassSystem
 {
@@ -105,7 +114,8 @@ public:
 
 	/// Bakes dirty grass fields and uploads changed baked fields.
 	/// Must run on the render thread before the render graph is rebuilt.
-	void BeginFrame(const Ref<Scene>& scene);
+	/// deltaTime is the scene frame delta and drives auto-calculated interactor velocity.
+	void BeginFrame(const Ref<Scene>& scene, float deltaTime);
 
 	/// Marks one authored field for rebake on the next BeginFrame.
 	void MarkFieldDirty(UUID entity);
@@ -126,7 +136,12 @@ private:
 
 	void UploadBakedFields();
 	void ResetFields();
-    void GatherInteractors(const Ref<Scene>& scene);
+    void GatherInteractors(const Ref<Scene>& scene, float deltaTime);
+    glm::vec3 ResolveInteractorVelocity(const Ref<Scene>& scene,
+                                        const Entity& entity,
+                                        const GrassInteractorComponent& interactor,
+                                        const glm::vec3& position,
+                                        float deltaTime) const;
     
 	static void SetDefaultGraphicsState(const vk::raii::CommandBuffer& cmd);
 
@@ -167,8 +182,13 @@ private:
 
 	GrassFieldBakeService m_BakeService;
 	std::vector<FieldGPU> m_Fields;
+    
     std::vector<VulkanBuffer> m_InteractorsBuffers;
     std::vector<GrassInteractorGPU> m_Interactors;
+    /// Last frame's world position per interactor entity, used for auto velocity.
+    std::unordered_map<UUID, glm::vec3> m_PreviousInteractorPositions;
+    const Scene* m_VelocityHistoryScene = nullptr;
+    
 	uint64_t m_UploadedRevision = std::numeric_limits<uint64_t>::max();
 };
 

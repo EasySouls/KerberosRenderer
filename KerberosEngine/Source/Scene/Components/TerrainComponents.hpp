@@ -2,6 +2,7 @@
 
 #include "Renderer/Terrain/GrassTypes.hpp"
 #include "Assets/Asset.hpp"
+#include "Core/UUID.hpp"
 
 #include <cstdint>
 
@@ -65,6 +66,20 @@ struct GrassInteractorComponent
     float Strength = 1.0f;
     bool AffectWhenStill = true;
     bool Enabled = true;
+
+    /// Manual velocity used when neither auto calculation nor a rigidbody is selected.
+    /// Scripts may also write this at runtime.
+    glm::vec3 Velocity{0.0f};
+
+    /// Derive the velocity from this entity's world-space movement between frames.
+    bool AutoCalculateVelocity = true;
+
+    /// Read the velocity from a RigidBody3DComponent instead of deriving it. Only dynamic
+    /// bodies report solver velocity, static and kinematic bodies fall back to auto.
+    bool UseRigidbodyForVelocityCalculation = false;
+
+    /// Entity that owns the rigidbody when it is not this entity. Invalid means this entity.
+    UUID RigidbodyEntity = UUID::Invalid();
 };
 
 }

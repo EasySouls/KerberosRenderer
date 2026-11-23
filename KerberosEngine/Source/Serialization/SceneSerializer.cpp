@@ -507,6 +507,11 @@ static void SerializeEntity(YAML::Emitter& out, const Entity entity)
         out << YAML::Key << "Strength" << YAML::Value << interactor.Strength;
         out << YAML::Key << "AffectWhenStill" << YAML::Value << interactor.AffectWhenStill;
         out << YAML::Key << "Enabled" << YAML::Value << interactor.Enabled;
+        out << YAML::Key << "Velocity" << YAML::Value << interactor.Velocity;
+        out << YAML::Key << "AutoCalculateVelocity" << YAML::Value << interactor.AutoCalculateVelocity;
+        out << YAML::Key << "UseRigidbodyForVelocityCalculation"
+            << YAML::Value << interactor.UseRigidbodyForVelocityCalculation;
+        out << YAML::Key << "RigidbodyEntity" << YAML::Value << interactor.RigidbodyEntity;
         out << YAML::EndMap;
     }
 
@@ -1079,6 +1084,16 @@ Entity SceneSerializer::DeserializeEntity(const Ref<Scene>& scene, const YAML::N
         interactor.AffectWhenStill =
             grassInteractorComponent["AffectWhenStill"].as<bool>(interactor.AffectWhenStill);
         interactor.Enabled = grassInteractorComponent["Enabled"].as<bool>(interactor.Enabled);
+
+        if (const auto velocity = grassInteractorComponent["Velocity"])
+            interactor.Velocity = velocity.as<glm::vec3>(interactor.Velocity);
+        interactor.AutoCalculateVelocity =
+            grassInteractorComponent["AutoCalculateVelocity"].as<bool>(interactor.AutoCalculateVelocity);
+        interactor.UseRigidbodyForVelocityCalculation =
+            grassInteractorComponent["UseRigidbodyForVelocityCalculation"]
+                .as<bool>(interactor.UseRigidbodyForVelocityCalculation);
+        interactor.RigidbodyEntity =
+            UUID(grassInteractorComponent["RigidbodyEntity"].as<uint64_t>(0));
     }
 
     if (auto prefabInstanceComponent = node["PrefabInstanceComponent"]) {
