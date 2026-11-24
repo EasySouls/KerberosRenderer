@@ -117,6 +117,14 @@ namespace Kerberos
 		void CalculateEntityTransforms();
 		void CalculateEntityTransform(const Entity& entity);
 
+		/// Flags an entity whose local TRS changed. The transform pass then
+		/// recomputes it and its descendants once per frame.
+		void MarkTransformDirty(Entity entity);
+
+		/// Flags every transform as stale. Use for bulk edits, scene load, and
+		/// scene copy, where tracking individual entities is not practical.
+		void MarkAllTransformsDirty();
+
 		Entity FindEntityByName(std::string_view name);
 
 		/// Finds the animator that drives a skeleton entity. Checks the skeleton entity itself and
@@ -208,6 +216,13 @@ namespace Kerberos
 		std::unordered_map<UUID, Entity> m_UUIDToEntityMap;
 
 		std::vector<entt::entity> m_RootEntities;
+
+		bool m_AnyTransformDirty = true;
+		bool m_AllTransformsDirty = true;
+
+		/// Scratch ancestor chain for CalculateEntityTransform (leaf first, then
+		/// reversed to root first). Must not be used reentrantly.
+		std::vector<entt::entity> m_TransformChainScratch;
 
 		JoltPhysicsSystem* m_PhysicsSystem;
         AnimationRuntime m_AnimationRuntime;

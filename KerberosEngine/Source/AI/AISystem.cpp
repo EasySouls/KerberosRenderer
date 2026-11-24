@@ -614,6 +614,9 @@ void AISystem::UpdateMovement(const Entity entity,
         {
             // TransformComponent::Rotation is euler radians; +Z is forward.
             transform.Rotation.y = std::atan2(toTarget.x, toTarget.z);
+            // Movement may not run this frame, so flag the look-at turn for the
+            // next transform pass instead of relying on the velocity branch.
+            m_Scene->MarkTransformDirty(entity);
         }
 
         controller.HasLookAt = false;

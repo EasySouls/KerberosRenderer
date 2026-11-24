@@ -711,6 +711,11 @@ namespace Kerberos
 				const Entity entity(e, m_Scene);
 				Physics::Utils::ApplyJoltTransformToEntity(transform.WorldTransform, *body, entity.GetComponent<TransformComponent>());
 
+				// The readback writes local TRS, so its descendants must be
+				// refreshed by the next transform pass.
+				if (const Ref<Scene> scene = m_Scene.lock())
+					scene->MarkTransformDirty(entity);
+
 				// Sync velocity for access by other systems
 				JPH::Vec3 vel = body->GetLinearVelocity();
 				JPH::Vec3 angVel =	body->GetAngularVelocity();

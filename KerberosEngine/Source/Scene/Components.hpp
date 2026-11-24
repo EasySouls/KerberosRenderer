@@ -42,6 +42,11 @@ struct TransformComponent
 
     glm::mat4 WorldTransform = glm::mat4(1.0f);
 
+    /// Transient local-authoring dirty flag. Set it (or call
+    /// Scene::MarkTransformDirty) whenever Translation/Rotation/Scale change so
+    /// the next transform pass recomputes WorldTransform and its descendants.
+    bool Dirty = true;
+
     TransformComponent() = default;
     ~TransformComponent() = default;
     TransformComponent(const TransformComponent&) = default;

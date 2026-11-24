@@ -482,8 +482,23 @@ hierarchy walks (transform propagation, joint/socket attachment propagation, UI
 layout, and editor entity pickers) use `Scene::GetChildIDs`, a non-allocating
 span over `HierarchyComponent::Children`, and resolve each ID with
 `TryGetEntityByUUID`; `Scene::GetChildren` remains only for callers that need a
-snapshot because they mutate the hierarchy while iterating. The
-Play/Simulate update order is transforms → animation clocks/pose → events →
+snapshot because they mutate the hierarchy while iterating.
+
+`TransformComponent::WorldTransform` is derived state recomputed by
+`Scene::CalculateEntityTransforms`. The pass is dirty-gated: per-entity
+`TransformComponent::Dirty` (with `Scene::m_AnyTransformDirty` as the frame
+early-out) skips work when nothing moved, and `Scene::MarkAllTransformsDirty`
+covers scene load, scene copy, and bulk edits. Every direct write to
+`Translation`/`Rotation`/`Scale` must call `Scene::MarkTransformDirty` (or
+`Scene::CalculateEntityTransform` when the value is needed immediately);
+physics readback and AI look-at do this. Animation publishes joint, socket, and
+attachment world transforms directly and must not mark those entities dirty —
+they are derived from the pose, and the dirty pass skips them because their
+flags stay clear. `CalculateEntityTransform` refreshes the ancestor chain once
+from the highest dirty node and then rebuilds the entity's subtree, instead of
+rebuilding it once per ancestor.
+
+The Play/Simulate update order is transforms → animation clocks/pose → events →
 scripts → `AISystem::Update` (perception → state machine → movement) →
 `RagdollSystem::PreparePhysics` → `PhysicsSystem::Update` →
 `RagdollSystem::ReadPhysicsPose` → `AnimationRuntime::FinalizePose` → queue

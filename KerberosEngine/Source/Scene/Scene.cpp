@@ -313,6 +313,8 @@ namespace Kerberos
 		auto& tag = entity.AddComponent<TagComponent>();
 		tag.Tag = name.empty() ? "Entity" : name;
 
+		MarkTransformDirty(entity);
+
 #if USE_MAP_FOR_UUID
 		m_UUIDToEntityMap[idComp.ID] = entity;
 #endif
@@ -334,6 +336,8 @@ namespace Kerberos
 
 		auto& tag = entity.AddComponent<TagComponent>();
 		tag.Tag = name.empty() ? "Entity" : name;
+
+		MarkTransformDirty(entity);
 
 #if USE_MAP_FOR_UUID
 		m_UUIDToEntityMap[idComp.ID] = entity;
@@ -1115,6 +1119,10 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 			CopyEntityRecursive(other, sourceRootEntity, newScene, entt::null);
 		}
 
+		/// Copied TransformComponents keep the source's dirty flags, so mark the
+		/// whole scene stale for the first update.
+		newScene->MarkAllTransformsDirty();
+
 		return newScene;
 	}
 
@@ -1294,6 +1302,7 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 		auto& tsc = parent.GetComponent<TransformComponent>();
 		const glm::mat4 localTransform = tsc.GetTransform();
 		tsc.WorldTransform = parentTransform * localTransform;
+		tsc.Dirty = false;
 
 		//tsc.Translation = Physics::ExtractTranslationFromMatrix(tsc.WorldTransform);
 
@@ -1367,49 +1376,128 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 		return {};
 	}
 
+	void Scene::MarkTransformDirty(const Entity entity)
+	{
+		if (!entity || !entity.HasComponent<TransformComponent>())
+			return;
+
+		entity.GetComponent<TransformComponent>().Dirty = true;
+		m_AnyTransformDirty = true;
+	}
+
+	void Scene::MarkAllTransformsDirty()
+	{
+		m_AnyTransformDirty = true;
+		m_AllTransformsDirty = true;
+	}
+
 	void Scene::CalculateEntityTransforms()
 	{
 		KBR_TRACY_FUNCTION();
 
-		const auto view = m_Registry.view<TransformComponent>();
-		for (const auto id : view)
-		{
-			const Entity entity{ id, this };
-			const UUID parentUUID = entity.GetComponent<HierarchyComponent>().Parent;
+		if (!m_AllTransformsDirty && !m_AnyTransformDirty)
+			return;
 
-			/// Only calculate the transforms of root entities, since the UpdateChildTransforms
-			/// function will handle all the children
-			if (!parentUUID.IsValid())
+		const auto view = m_Registry.view<TransformComponent>();
+
+		if (m_AllTransformsDirty)
+		{
+			/// Bulk invalidation (load/copy): recompute every root once. Children
+			/// are handled by UpdateChildTransforms.
+			for (const auto id : view)
 			{
-				UpdateChildTransforms(entity, glm::mat4(1.0f));
+				const Entity entity{ id, this };
+				const UUID parentUUID = entity.GetComponent<HierarchyComponent>().Parent;
+
+				/// Only calculate the transforms of root entities, since the
+				/// UpdateChildTransforms function will handle all the children
+				if (!parentUUID.IsValid())
+					UpdateChildTransforms(entity, glm::mat4(1.0f));
 			}
 		}
+		else
+		{
+			for (const auto id : view)
+			{
+				if (!view.get<TransformComponent>(id).Dirty)
+					continue;
+
+				const Entity entity{ id, this };
+
+				/// A dirty ancestor recomputes this entity's subtree, so leave it
+				/// to that ancestor instead of recomputing the chain per entity.
+				bool hasDirtyAncestor = false;
+				for (UUID parentID = entity.GetComponent<HierarchyComponent>().Parent;
+				     parentID.IsValid();)
+				{
+					const Entity parent = TryGetEntityByUUID(parentID);
+					if (!parent)
+						break;
+					if (parent.GetComponent<TransformComponent>().Dirty)
+					{
+						hasDirtyAncestor = true;
+						break;
+					}
+					parentID = parent.GetComponent<HierarchyComponent>().Parent;
+				}
+
+				if (hasDirtyAncestor)
+					continue;
+
+				const Entity parent = TryGetEntityByUUID(entity.GetComponent<HierarchyComponent>().Parent);
+				const glm::mat4 parentTransform = parent
+					? parent.GetComponent<TransformComponent>().WorldTransform
+					: glm::mat4(1.0f);
+				UpdateChildTransforms(entity, parentTransform);
+			}
+		}
+
+		m_AnyTransformDirty = false;
+		m_AllTransformsDirty = false;
 	}
 
 	void Scene::CalculateEntityTransform(const Entity& entity)
 	{
-		const UUID parentUUID = entity.GetComponent<HierarchyComponent>().Parent;
+		if (!entity || !entity.HasComponent<TransformComponent>())
+			return;
 
-		/*const glm::mat4 parentTransform = parentUUID.IsValid()
-			? GetEntityByUUID(parentUUID).GetComponent<TransformComponent>().WorldTransform
-			: glm::mat4(1.0f);*/
-		
-		// If this entity has a parent, ensure the parent's transform is up-to-date first
-		if (parentUUID.IsValid())
+		MarkTransformDirty(entity);
+
+		/// Collect the ancestor chain (leaf first) and find the highest dirty
+		/// node. A node's local change invalidates its whole subtree, so the
+		/// subtree must be rebuilt from there. 
+		/// Clean ancestors above it are already current.
+		m_TransformChainScratch.clear();
+		for (Entity current = entity; current;)
 		{
-			const Entity parent = GetEntityByUUID(parentUUID);
-			// Recursively ensure all ancestors are updated first
-			CalculateEntityTransform(parent);
-			
-			// Now use the parent's freshly updated WorldTransform
-			const glm::mat4 parentTransform = parent.GetComponent<TransformComponent>().WorldTransform;
-			UpdateChildTransforms(entity, parentTransform);
+			m_TransformChainScratch.push_back(static_cast<entt::entity>(current));
+
+			const UUID parentID = current.GetComponent<HierarchyComponent>().Parent;
+			if (!parentID.IsValid())
+				break;
+
+			current = TryGetEntityByUUID(parentID);
 		}
-		else
+
+		/// Walking from the root side, the first dirty entry is the highest one.
+		/// The entity itself was just marked dirty, so this always terminates.
+		size_t highestDirtyIndex = 0;
+		for (size_t i = m_TransformChainScratch.size(); i > 0; --i)
 		{
-			// This is a root entity, use identity as parent transform
-			UpdateChildTransforms(entity, glm::mat4(1.0f));
+			const Entity node{ m_TransformChainScratch[i - 1], this };
+			if (node.GetComponent<TransformComponent>().Dirty)
+			{
+				highestDirtyIndex = i - 1;
+				break;
+			}
 		}
+
+		const Entity top{ m_TransformChainScratch[highestDirtyIndex], this };
+		const Entity topParent = TryGetEntityByUUID(top.GetComponent<HierarchyComponent>().Parent);
+		const glm::mat4 parentTransform = topParent
+			? topParent.GetComponent<TransformComponent>().WorldTransform
+			: glm::mat4(1.0f);
+		UpdateChildTransforms(top, parentTransform);
 	}
 
 	Entity Scene::FindEntityByName(const std::string_view name)

@@ -1269,6 +1269,8 @@ bool SceneSerializer::Deserialize(const std::filesystem::path& filepath) const
         }
     }
 
+    m_Scene->MarkAllTransformsDirty();
+
     return true;
 }
 

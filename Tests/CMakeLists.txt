@@ -16,6 +16,7 @@ add_executable(KerberosEngineTests
     PhysicsQueryTests.cpp
     ProjectLoadTests.cpp
     RagdollTests.cpp
+    SceneTransformTests.cpp
     TexturePipelineTests.cpp
 )
 
