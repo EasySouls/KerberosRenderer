@@ -12,6 +12,7 @@
 #include "UI/UISystem.hpp"
 
 #include <entt/single_include/entt/entt.hpp>
+#include <span>
 #include <string_view>
 #include <memory>
 #include <utility>
@@ -90,6 +91,13 @@ namespace Kerberos
 		Entity GetParent(Entity child) const;
 		void RemoveParent(Entity child);
 		std::vector<Entity> GetChildren(Entity parent) const;
+
+		/// Direct view of the child UUID list without allocating. The span is
+		/// invalidated by any hierarchy mutation (SetParent, RemoveParent,
+		/// destroy, create, deserialization). 
+		/// Resolve each ID with TryGetEntityByUUID.
+		// Stale IDs are skipped.
+		std::span<const UUID> GetChildIDs(Entity parent) const;
 
 		const std::vector<entt::entity>& GetRootEntities() const { return m_RootEntities; }
 

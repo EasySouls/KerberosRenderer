@@ -285,8 +285,11 @@ namespace
             candidates.emplace_back(root, scene.get());
         for (size_t index = 0; index < candidates.size(); ++index)
         {
-            for (const Entity child : scene->GetChildren(candidates[index]))
-                candidates.push_back(child);
+            for (const UUID childID : scene->GetChildIDs(candidates[index]))
+            {
+                if (const Entity child = scene->TryGetEntityByUUID(childID))
+                    candidates.push_back(child);
+            }
         }
 
         candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [](const Entity entity)

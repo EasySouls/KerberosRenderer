@@ -353,10 +353,13 @@ void UISystem::LayoutEntity(Scene& scene, const entt::entity entityID, UICanvasC
 		}
 	}
 
-	for (const Entity child : scene.GetChildren(entity))
+	for (const UUID childID : scene.GetChildIDs(entity))
 	{
-		LayoutEntity(scene, static_cast<entt::entity>(child), canvas, canvasSortOrder, scale,
-		             childParentRect, childParentClip, childClipEnabled, order, visited);
+		if (const Entity child = scene.TryGetEntityByUUID(childID))
+		{
+			LayoutEntity(scene, static_cast<entt::entity>(child), canvas, canvasSortOrder, scale,
+			             childParentRect, childParentClip, childClipEnabled, order, visited);
+		}
 	}
 }
 

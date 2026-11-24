@@ -500,11 +500,13 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 			m_RootEntities.erase(it);
 		}
 
-		/// Destroy all children entities
-		const auto children = GetChildren(entity);
-		for (const auto& child : children)
+		/// Destroy all children entities. Snapshot the IDs first because
+		/// DestroyEntity removes each child from this entity's list.
+		const std::vector<UUID> childIDs = entity.GetComponent<HierarchyComponent>().Children;
+		for (const UUID& childID : childIDs)
 		{
-			DestroyEntity(child);
+			if (const Entity child = TryGetEntityByUUID(childID))
+				DestroyEntity(child);
 		}
 
 		// If the entity has a parent, remove the entity from its parent's list of children
@@ -827,6 +829,11 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 			children.push_back(entity);
 		}
 		return children;
+	}
+
+	std::span<const UUID> Scene::GetChildIDs(const Entity parent) const
+	{
+		return parent.GetComponent<HierarchyComponent>().Children;
 	}
 
 	void Scene::OnViewportResize(const uint32_t width, const uint32_t height)
@@ -1290,9 +1297,10 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 
 		//tsc.Translation = Physics::ExtractTranslationFromMatrix(tsc.WorldTransform);
 
-		for (const auto& child : GetChildren(parent))
+		for (const UUID childID : GetChildIDs(parent))
 		{
-			UpdateChildTransforms(child, tsc.WorldTransform);
+			if (const Entity child = TryGetEntityByUUID(childID))
+				UpdateChildTransforms(child, tsc.WorldTransform);
 		}
 	}
 

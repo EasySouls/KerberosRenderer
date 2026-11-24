@@ -477,7 +477,12 @@ hidden-window Vulkan lifecycle tests. Those tests still use the real
 application, renderer, scripting, asset-manager, and scene-loading paths, but
 must close and release project resources before the application is destroyed.
 
-Scene updates drive editor/runtime simulation and then queue rendering. The
+Scene updates drive editor/runtime simulation and then queue rendering. Hot
+hierarchy walks (transform propagation, joint/socket attachment propagation, UI
+layout, and editor entity pickers) use `Scene::GetChildIDs`, a non-allocating
+span over `HierarchyComponent::Children`, and resolve each ID with
+`TryGetEntityByUUID`; `Scene::GetChildren` remains only for callers that need a
+snapshot because they mutate the hierarchy while iterating. The
 Play/Simulate update order is transforms → animation clocks/pose → events →
 scripts → `AISystem::Update` (perception → state machine → movement) →
 `RagdollSystem::PreparePhysics` → `PhysicsSystem::Update` →

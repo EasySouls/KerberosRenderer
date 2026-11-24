@@ -39,8 +39,11 @@ void UpdateAttachmentTransforms(Scene* scene, const Entity entity, const glm::ma
     auto& transform = entity.GetComponent<TransformComponent>();
     transform.WorldTransform = parentWorld * transform.GetTransform();
 
-    for (const Entity child : scene->GetChildren(entity))
-        UpdateAttachmentTransforms(scene, child, transform.WorldTransform);
+    for (const UUID childID : scene->GetChildIDs(entity))
+    {
+        if (const Entity child = scene->TryGetEntityByUUID(childID))
+            UpdateAttachmentTransforms(scene, child, transform.WorldTransform);
+    }
 }
 
 }
@@ -842,8 +845,11 @@ void AnimationRuntime::UpdateJointTransforms() const
             if (!jointEntity)
                 continue;
 
-            for (const Entity child : m_Scene->GetChildren(jointEntity))
-                UpdateAttachmentTransforms(m_Scene, child, jointWorlds[jointIndex]);
+            for (const UUID childID : m_Scene->GetChildIDs(jointEntity))
+            {
+                if (const Entity child = m_Scene->TryGetEntityByUUID(childID))
+                    UpdateAttachmentTransforms(m_Scene, child, jointWorlds[jointIndex]);
+            }
         }
     }
 }
@@ -908,8 +914,11 @@ void AnimationRuntime::UpdateSockets() const
         // own entity as well, so call it on children rather than on the socket entity.
         transform.WorldTransform = socketWorld;
         const Entity socketEntity{ entity, m_Scene };
-        for (const Entity child : m_Scene->GetChildren(socketEntity))
-            m_Scene->UpdateChildTransforms(child, socketWorld);
+        for (const UUID childID : m_Scene->GetChildIDs(socketEntity))
+        {
+            if (const Entity child = m_Scene->TryGetEntityByUUID(childID))
+                m_Scene->UpdateChildTransforms(child, socketWorld);
+        }
     }
 }
 
