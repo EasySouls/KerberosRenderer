@@ -49,6 +49,7 @@
 #include <limits>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 
@@ -71,19 +72,42 @@ struct CasterBuckets
     }
 };
 
+/// Sorts a caster bucket by a key that is evaluated once per object. Evaluating
+/// the key inside the comparison recomputed light-space transforms O(n log n)
+/// times; the decorated sort keeps the same ordering (key first, then object
+/// pointer as a deterministic tie-break) with O(n) key work.
 template <typename KeyFunc>
 void SortCasterBucket(std::pmr::vector<const RenderObject*>& bucket, KeyFunc keyFunc)
 {
-    std::sort(bucket.begin(),
-              bucket.end(),
-              [&keyFunc](const RenderObject* lhs, const RenderObject* rhs)
+    KBR_TRACY_FUNCTION();
+
+    if (bucket.size() < 2)
+        return;
+
+    using SortKey = std::invoke_result_t<KeyFunc, const RenderObject&>;
+
+    struct Entry
+    {
+        SortKey Key;
+        const RenderObject* Object;
+    };
+
+    std::pmr::vector<Entry> entries(bucket.get_allocator().resource());
+    entries.reserve(bucket.size());
+    for (const RenderObject* object : bucket)
+        entries.push_back(Entry{ keyFunc(*object), object });
+
+    std::sort(entries.begin(),
+              entries.end(),
+              [](const Entry& lhs, const Entry& rhs)
               {
-                  const auto lhsKey = keyFunc(*lhs);
-                  const auto rhsKey = keyFunc(*rhs);
-                  if (lhsKey != rhsKey)
-                      return lhsKey < rhsKey;
-                  return lhs < rhs;
+                  if (lhs.Key != rhs.Key)
+                      return lhs.Key < rhs.Key;
+                  return lhs.Object < rhs.Object;
               });
+
+    for (size_t i = 0; i < entries.size(); ++i)
+        bucket[i] = entries[i].Object;
 }
 
 uint32_t MaterialSortKey(const RenderObject& object)
@@ -93,6 +117,8 @@ uint32_t MaterialSortKey(const RenderObject& object)
 
 void SortMaskedCasters(std::pmr::vector<const RenderObject*>& bucket)
 {
+    KBR_TRACY_FUNCTION();
+    
     // Group masked casters by albedo texture so consecutive draws sample the
     // same texture, then by mesh to keep vertex data contiguous.
     SortCasterBucket(bucket,
@@ -109,6 +135,8 @@ CasterBuckets BuildCasterBuckets(const ObjectContainer& objects,
                                  std::pmr::memory_resource* arena,
                                  const bool requireCastShadows)
 {
+    KBR_TRACY_FUNCTION();
+    
     CasterBuckets buckets(arena);
     buckets.Opaque.reserve(objects.size());
 
@@ -1160,13 +1188,8 @@ void Renderer::RenderPrePass(const vk::raii::CommandBuffer& cmd,
 
     CasterBuckets buckets = BuildCasterBuckets(renderObjects, arena, false);
 
-    const glm::vec3 cameraPos = s_Data->SceneUniformData.camPos;
-    SortCasterBucket(buckets.Opaque,
-                     [&cameraPos](const RenderObject& object)
-                     {
-                         const glm::vec3 offset = object.WorldAABB.GetCenter() - cameraPos;
-                         return std::tuple{ glm::dot(offset, offset), object.Mesh.get() };
-                     });
+    // The depth pre-pass writes depth only, so front-to-back sorting was not worth it.
+    // Keep the masked grouping so alpha-tested draws stay texture-coherent.
     SortMaskedCasters(buckets.Masked);
 
     const auto drawBucket = [&](const std::pmr::vector<const RenderObject*>& bucket)
@@ -6047,7 +6070,47 @@ void Renderer::RenderShadowPass(const vk::raii::CommandBuffer& cmd,
     static constexpr std::array<std::string_view, ShadowMap::CascadeCount> ShadowCascadePassLabels = {
         "Shadow Pass (Cascade 0)", "Shadow Pass (Cascade 1)", "Shadow Pass (Cascade 2)", "Shadow Pass (Cascade 3)"
     };
-    for (uint32_t cascadeIndex = 0; cascadeIndex < ShadowMap::CascadeCount; ++cascadeIndex) {
+
+    // One light-space depth sort covers every cascade: all cascades share the
+    // sun direction and only differ in their orthographic extents, so the
+    // front-to-back order along the light axis is identical. Masked casters are
+    // grouped by albedo texture/mesh once here as well. Filtering these lists
+    // per cascade preserves the order, so no cascade needs its own sort.
+    const glm::mat4& sortLightSpaceMatrix = s_Data->SceneUniformData.lightSpaceMatrices[0];
+    std::pmr::vector<const RenderObject*> sortedOpaqueCasters(arena);
+    std::pmr::vector<const RenderObject*> sortedMaskedCasters(arena);
+    sortedOpaqueCasters.reserve(renderObjects.size());
+    sortedMaskedCasters.reserve(renderObjects.size());
+
+    for (const RenderObject& renderObject : renderObjects)
+    {
+        if (!renderObject.CastShadows)
+            continue;
+        if (renderObject.Material != nullptr && renderObject.Material->IsTransparent())
+            continue;
+
+        if (renderObject.Material != nullptr && renderObject.Material->IsMasked())
+            sortedMaskedCasters.push_back(&renderObject);
+        else
+            sortedOpaqueCasters.push_back(&renderObject);
+    }
+
+    SortCasterBucket(sortedOpaqueCasters,
+                     [&sortLightSpaceMatrix](const RenderObject& object)
+                     {
+                         const glm::vec4 clip =
+                             sortLightSpaceMatrix * glm::vec4(object.WorldAABB.GetCenter(), 1.0f);
+                         const float depth = clip.w != 0.0f ? clip.z / clip.w : clip.z;
+                         return std::tuple{ depth, object.Mesh.get() };
+                     });
+    SortMaskedCasters(sortedMaskedCasters);
+
+    for (uint32_t cascadeIndex = 0; cascadeIndex < ShadowMap::CascadeCount; ++cascadeIndex) 
+    {
+        KBR_TRACY_SCOPE("CSM Shadow Cascade Pass");
+        const std::string_view label = ShadowCascadePassLabels[cascadeIndex];
+        KBR_TRACY_ZONE_NAME(label.data(), label.size());
+        
         vk::RenderingAttachmentInfo shadowMapDepthAttachmentInfo{
             .imageView = s_Data->ShadowMap.WriteImageViews[cascadeIndex],
             .imageLayout = vk::ImageLayout::eDepthAttachmentOptimal,
@@ -6062,8 +6125,8 @@ void Renderer::RenderShadowPass(const vk::raii::CommandBuffer& cmd,
                                                         .pColorAttachments = nullptr,
                                                         .pDepthAttachment = &shadowMapDepthAttachmentInfo };
 
-        BeginRenderPassDebugLabel(cmd, ShadowCascadePassLabels[cascadeIndex]);
-        KBR_TRACY_GPU_ZONE_TRANSIENT(Kerberos::GetTracyContext(), *cmd, ShadowCascadePassLabels[cascadeIndex].data());
+        BeginRenderPassDebugLabel(cmd, label);
+        KBR_TRACY_GPU_ZONE_TRANSIENT(Kerberos::GetTracyContext(), *cmd, label.data());
         cmd.beginRendering(shadowMapRenderingInfo);
         cmd.setViewport(0,
                         vk::Viewport{ .x = 0.0f,
@@ -6077,20 +6140,26 @@ void Renderer::RenderShadowPass(const vk::raii::CommandBuffer& cmd,
         cmd.pushConstants<uint32_t>(
             *s_Data->ShadowMap.PipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, { cascadeIndex });
 
-        // Cull objects
-        Frustum frustum = Frustum::CreateFromViewProjection(s_Data->SceneUniformData.lightSpaceMatrices[cascadeIndex]);
-        const RenderObjectContainer culledObjects = FrustumCullRenderObjects(renderObjects, frustum, arena);
+        // Cull the pre-sorted casters into draw buckets. Filtering preserves
+        // their order, so the cascade stays front-to-back without re-sorting.
+        const Frustum frustum =
+            Frustum::CreateFromViewProjection(s_Data->SceneUniformData.lightSpaceMatrices[cascadeIndex]);
 
-        CasterBuckets buckets = BuildCasterBuckets(culledObjects, arena, true);
+        CasterBuckets buckets(arena);
+        buckets.Opaque.reserve(sortedOpaqueCasters.size());
+        buckets.Masked.reserve(sortedMaskedCasters.size());
 
-        const glm::mat4& lightSpaceMatrix = s_Data->SceneUniformData.lightSpaceMatrices[cascadeIndex];
-        SortCasterBucket(buckets.Opaque, [&lightSpaceMatrix](const RenderObject& object){
-            const glm::vec4 clip =
-                lightSpaceMatrix * glm::vec4(object.WorldAABB.GetCenter(), 1.0f);
-            const float depth = clip.w != 0.0f ? clip.z / clip.w : clip.z;
-            return std::tuple{ depth, object.Mesh.get() };
-        });
-        SortMaskedCasters(buckets.Masked);
+        for (const RenderObject* renderObject : sortedOpaqueCasters)
+        {
+            if (renderObject->WorldAABB.IsInsideFrustum(frustum))
+                buckets.Opaque.push_back(renderObject);
+        }
+
+        for (const RenderObject* renderObject : sortedMaskedCasters)
+        {
+            if (renderObject->WorldAABB.IsInsideFrustum(frustum))
+                buckets.Masked.push_back(renderObject);
+        }
 
         const auto drawBucket = [&](const std::pmr::vector<const RenderObject*>& bucket)
         {

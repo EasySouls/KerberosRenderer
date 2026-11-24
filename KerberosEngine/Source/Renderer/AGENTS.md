@@ -470,8 +470,14 @@ the albedo sample and `discard` so opaque casters keep early depth testing, and
 the masked variant samples `textureAlpha * baseColorFactor.a` against
 `alphaCutoff`. Each pass groups its casters into opaque/masked buckets with
 `BuildCasterBuckets`, then binds each pipeline once per bucket instead of per
-object. Opaque casters are sorted front-to-back (camera or light view) and
-masked casters by albedo texture then mesh for cache locality. Pipelines that
+object. `SortCasterBucket` decorates the bucket with one key per object (instead
+of evaluating the key inside every comparison), then sorts by key and object
+pointer. The CSM pass sorts all casters once per frame in light space — every
+cascade shares the light basis, so filtering the sorted list per cascade
+preserves front-to-back order without re-sorting. The omni pass sorts per
+caster, and the depth pre-pass does not sort opaque casters (it is depth-only;
+sorting was not worth its CPU cost) but still groups masked casters by albedo
+texture then mesh for cache locality. Pipelines that
 share a shader module must be recreated with `GraphicsPipeline::Recompile(true)`
 after the first variant recompiles it, otherwise the later variant early-outs
 and keeps stale SPIR-V; `RecompileShaders` does this for the masked shadow,
