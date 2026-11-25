@@ -1205,9 +1205,10 @@ The grass set bindings are: 0 chunk storage buffer, 1 height/normal image,
 2 density image, 3 clamp sampler, 4 `GrassConstants`, 5 scene UBO, 6 global
 lighting UBO, 7 CSM shadow map, 8 irradiance cubemap, 9 prefiltered
 environment, 10 BRDF LUT, 11 GTAO, 12 light storage buffer, 13 point-shadow
-cube array, and 14 interactor storage buffer. Bindings 5-13 are fragment-stage
-except binding 11 (GTAO), which is mesh + fragment so the mesh stage can sample
-root AO once per blade; binding 14 is mesh-stage.
+cube array, and 14 interactor storage buffer. Binding 5 (scene UBO) is mesh +
+fragment so the mesh stage can evaluate motion vectors; binding 11 (GTAO) is
+also mesh + fragment so the mesh stage can sample root AO once per blade; the
+other 6-13 bindings are fragment-stage, and binding 14 is mesh-stage.
 `grass.slang` imports `common` and `lights` and declares those resources at
 the same bindings, using the shared `SceneData`, `GlobalLighting`, and
 `GPULight` layouts. The per-frame slot is refreshed from `GrassFrameResources`
@@ -1239,10 +1240,15 @@ into a per-frame host-visible buffer capped at `MaxInteractors` (16). The count
 travels in `GrassConstants.tipColor.w` as a float; `grass.slang` converts it
 with `uint()` and clamps it to `MAX_INTERACTORS`. Never use `asuint` for this
 value: it would bit-cast `1.0f` to `0x3F800000` and run a billion-iteration
-trample loop, hanging the GPU. Each GPU interactor is now 48 bytes
-(`position/radius`, `velocity/strength`, `height`, `affectWhenStill`, padding;
-keep the `GrassInteractorGPU` static asserts and the Slang `GrassInteractor`
-layout synchronized). Velocity is resolved per frame in
+trample loop, hanging the GPU. Each GPU interactor is 64 bytes
+(`position/radius`, `velocity/strength`, `height`, `affectWhenStill`, padding,
+`previousPosition`; keep the `GrassInteractorGPU` static asserts and the Slang
+`GrassInteractor` layout synchronized). `previousPosition` is captured from the
+per-UUID position history before that history is updated, so the shader can
+evaluate last frame's trample shape. The previous state currently reuses the
+current velocity/radius/strength/height because only position history is stored,
+and removed/disabled interactors disappear from the current list. Velocity is
+resolved per frame in
 `GatherInteractors`/`ResolveInteractorVelocity`:
 
 - `UseRigidbodyForVelocityCalculation` reads `RigidBody3DComponent::Velocity`
@@ -1276,6 +1282,23 @@ color.
 Grass receives shadows but does not cast them, and local point lights are not
 sampled because the grass set does not expose the Forward+ cluster grid/indices;
 the shared light buffer and point-shadow cube array are bound for future use.
+
+The grass pass writes `MotionImage` as a second color attachment (`SV_Target1`)
+with `loadOp = LOAD`, preserving opaque prepass motion outside the grass. The
+graph `"Grass"` pass declares the `hMotion` write, and
+`GrassSystem::SetDefaultGraphicsState` sets color-blend/write state for
+attachment index 1 in addition to index 0. Motion is pixel-space displacement
+using `Scene.motionProjection * Scene.view` for the current unjittered transform
+and `Scene.previousProjection * Scene.previousView` for the previous one,
+matching `depthprepass.slang` and FSR3's `motionVectorScale = 1`. The mesh stage
+evaluates `EvaluateBladeState` twice: current time/current interactor positions
+for rendering, and `currentTime - Scene.deltaTime`/`previousPosition` for the
+motion vector. This captures camera movement, wind, and trample deformation.
+Current limitations: LOD/clump-root changes can make a one-frame motion
+discontinuity, previous trample reuses the current velocity/radius/strength, and
+removed/disabled interactors disappear from the previous state because it uses
+the same single interactor buffer.
+
 Uploads currently use a device-wide `WaitIdle` when the bake revision changes;
 keep that bounded and move it to deferred/worker baking when the pipeline grows.
 
@@ -1304,4 +1327,9 @@ field handling, and `GrassFieldComponent` subtree serialization. Run
 `KerberosEngineTests --gtest_filter=Grass*`. Compile `grass.slang` with both
 the runtime path and `compile_shaders.bat` after shader edits; the task/mesh
 stages are cached separately (`grass_task`, `grass_mesh`, `grass_fragment`).
+For grass motion vectors, validate FSR3 with camera movement, wind, and a
+character walking/sprinting/stopping through a field. Watch for one-frame
+motion discontinuities at LOD/clump changes and when interactors are removed or
+disabled, and confirm the second color attachment does not disturb opaque
+motion outside the grass.
 

@@ -829,6 +829,7 @@ struct RendererData
 
     // Settings
     bool DisplayDebugNormals = false;
+    bool DisplayGrassLODColoring = false;
     bool DisplayPhysicsColliders = false;
     bool DisplayAIPerception = false;
     bool DisplayMeshAABBs = false;
@@ -4285,6 +4286,13 @@ bool& Renderer::GetDisplayDebugNormals()
     return s_Data->DisplayDebugNormals;
 }
 
+bool& Renderer::GetDisplayGrassLODColoring()
+{
+    KBRAssert(s_Data != nullptr, "Renderer not initialized!");
+
+    return s_Data->DisplayGrassLODColoring;
+}
+
 bool& Renderer::GetDisplayPhysicsColliders()
 {
     KBRAssert(s_Data != nullptr, "Renderer not initialized!");
@@ -5737,8 +5745,12 @@ vk::PipelineStageFlagBits2::eFragmentShader,
         });
 
         s_Data->RenderGraph.AddPass("Grass", [&](Graph::PassBuilder& builder) -> PassExecuteFunction {
-            // We write to color, and we restore Depth to optimal write for depth testing
+            // We write to color and motion, and we restore Depth to optimal write for depth testing
             builder.Write(hColor,
+                          vk::ImageLayout::eColorAttachmentOptimal,
+                          vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                          vk::AccessFlagBits2::eColorAttachmentWrite);
+            builder.Write(hMotion,
                           vk::ImageLayout::eColorAttachmentOptimal,
                           vk::PipelineStageFlagBits2::eColorAttachmentOutput,
                           vk::AccessFlagBits2::eColorAttachmentWrite);
@@ -6482,8 +6494,17 @@ void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd, const uint32_t fr
 
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::GrassBegin));
 
+    s_Data->GrassSystem.SetDebugLODColoring(s_Data->DisplayGrassLODColoring);
+
     vk::RenderingAttachmentInfo colorAttachmentInfo{
         .imageView = s_Data->ColorImage.ImageView,
+        .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+        .loadOp = vk::AttachmentLoadOp::eLoad,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+    };
+    
+    vk::RenderingAttachmentInfo motionAttachmentInfo{
+        .imageView = s_Data->MotionImage.ImageView,
         .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
         .loadOp = vk::AttachmentLoadOp::eLoad,
         .storeOp = vk::AttachmentStoreOp::eStore,
@@ -6495,6 +6516,8 @@ void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd, const uint32_t fr
         .loadOp = vk::AttachmentLoadOp::eLoad,
         .storeOp = vk::AttachmentStoreOp::eDontCare,
     };
+
+    const std::array colorAttachments = { colorAttachmentInfo, motionAttachmentInfo };
 
     const vk::Rect2D renderArea{ .offset = vk::Offset2D{ .x = 0, .y = 0 },
                                  .extent = vk::Extent2D{ .width = static_cast<uint32_t>(s_Data->RenderSize.x),
@@ -6509,8 +6532,8 @@ void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd, const uint32_t fr
 
     const vk::RenderingInfo renderingInfo{ .renderArea = renderArea,
                                            .layerCount = 1,
-                                           .colorAttachmentCount = 1,
-                                           .pColorAttachments = &colorAttachmentInfo,
+                                           .colorAttachmentCount = static_cast<uint32_t>(colorAttachments.size()),
+                                           .pColorAttachments = colorAttachments.data(),
                                            .pDepthAttachment = &depthAttachmentInfo };
 
     //BeginRenderPassDebugLabel(cmd, "GPU Grass Pass");

@@ -1640,6 +1640,7 @@ namespace PROJECT_NAME
 		ImGui::Text("Settings");
 		ImGui::Checkbox("Display Skybox", &Renderer::GetDisplaySkybox());
 		ImGui::Checkbox("Display normals", &Renderer::GetDisplayDebugNormals());
+		ImGui::Checkbox("Display grass LOD colors", &Renderer::GetDisplayGrassLODColoring());
 		ImGui::Checkbox("Display physics colliders", &Renderer::GetDisplayPhysicsColliders());
 		ImGui::Checkbox("Display mesh AABBs", &Renderer::GetDisplayMeshAABBs());
 		ImGui::Checkbox("Display AI perception", &Renderer::GetDisplayAIPerception());

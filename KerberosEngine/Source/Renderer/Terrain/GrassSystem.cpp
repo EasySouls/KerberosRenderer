@@ -122,9 +122,22 @@ void GrassSystem::RecordDraw(const vk::raii::CommandBuffer& cmd,
 	constexpr std::array<vk::ShaderEXT, 2> unusedShaders = { nullptr, nullptr };
 
 	cmd.bindShadersEXT(unusedStages, unusedShaders);
-	cmd.bindShadersEXT(
-		{ vk::ShaderStageFlagBits::eTaskEXT, vk::ShaderStageFlagBits::eMeshEXT, vk::ShaderStageFlagBits::eFragment },
-		{ m_TaskShader, m_MeshShader, m_FragShader });
+
+	const vk::ShaderEXT fragmentShader = m_DebugLODColoring
+		? *m_DebugFragShader
+		: *m_FragShader;
+
+	const std::array stages = {
+		vk::ShaderStageFlagBits::eTaskEXT,
+		vk::ShaderStageFlagBits::eMeshEXT,
+		vk::ShaderStageFlagBits::eFragment
+	};
+	const std::array shaders = {
+		*m_TaskShader,
+		*m_MeshShader,
+		fragmentShader
+	};
+	cmd.bindShadersEXT(stages, shaders);
 
 	for (FieldGPU& field : m_Fields)
 	{
@@ -238,7 +251,7 @@ void GrassSystem::InitDescriptorLayouts()
 			.binding = 5,
 			.descriptorType = vk::DescriptorType::eUniformBuffer,
 			.descriptorCount = 1,
-			.stageFlags = vk::ShaderStageFlagBits::eFragment },
+			.stageFlags = vk::ShaderStageFlagBits::eMeshEXT | vk::ShaderStageFlagBits::eFragment },
 		vk::DescriptorSetLayoutBinding{ // Global lighting (sun)
 			.binding = 6,
 			.descriptorType = vk::DescriptorType::eUniformBuffer,
@@ -370,6 +383,40 @@ void GrassSystem::InitShaderObjects()
 
 	m_FragShader = std::move(shaders[2]);
 	context.SetObjectDebugName(m_FragShader, "Grass Fragment Shader");
+
+	// Shader objects take specialization constants at creation time, unlike
+	// pipeline layouts. Keep a second fragment object with LOD debug coloring
+	// enabled and select it at draw time.
+	const uint32_t enableDebugLODColoring = 1;
+	constexpr vk::SpecializationMapEntry debugMapEntry{
+		.constantID = 0,
+		.offset = 0,
+		.size = sizeof(uint32_t)
+	};
+	const vk::SpecializationInfo debugSpecializationInfo{
+		.mapEntryCount = 1,
+		.pMapEntries = &debugMapEntry,
+		.dataSize = sizeof(uint32_t),
+		.pData = &enableDebugLODColoring
+	};
+
+	const std::vector<vk::ShaderCreateInfoEXT> debugShaderInfos = {
+		vk::ShaderCreateInfoEXT{
+			.flags = vk::ShaderCreateFlagBitsEXT::eLinkStage,
+			.stage = vk::ShaderStageFlagBits::eFragment,
+			.nextStage = {},
+			.codeType = vk::ShaderCodeTypeEXT::eSpirv,
+			.codeSize = fragSpv.size() * sizeof(uint32_t),
+			.pCode = fragSpv.data(),
+			.pName = "fragmentMain",
+			.setLayoutCount = 1,
+			.pSetLayouts = setLayouts,
+			.pSpecializationInfo = &debugSpecializationInfo }
+	};
+
+	std::vector<vk::raii::ShaderEXT> debugShaders = device.createShadersEXT(debugShaderInfos);
+	m_DebugFragShader = std::move(debugShaders[0]);
+	context.SetObjectDebugName(m_DebugFragShader, "Grass Fragment Shader (LOD Debug)");
 }
 
 void GrassSystem::InitSampler()
@@ -630,6 +677,11 @@ void GrassSystem::GatherInteractors(const Ref<Scene>& scene, const float deltaTi
         gpuInteractor.height = interactor.Height;
         gpuInteractor.affectWhenStill = interactor.AffectWhenStill ? 1.0f : 0.0f;
 
+        const auto previousPosition = m_PreviousInteractorPositions.find(entity.GetUUID());
+        gpuInteractor.previousPosition = previousPosition != m_PreviousInteractorPositions.end()
+            ? glm::vec4(previousPosition->second, 0.0f)
+            : glm::vec4(position, 0.0f);
+
         m_Interactors.push_back(gpuInteractor);
     }
 
@@ -666,6 +718,13 @@ void GrassSystem::SetDefaultGraphicsState(const vk::raii::CommandBuffer& cmd)
 		vk::ColorComponentFlagBits::eG |
 		vk::ColorComponentFlagBits::eB |
 		vk::ColorComponentFlagBits::eA });
+
+	// Motion vector attachment (R16G16Sfloat).
+	cmd.setColorBlendEnableEXT(1, { false });
+	cmd.setColorWriteMaskEXT(1, {
+		vk::ColorComponentFlagBits::eR |
+		vk::ColorComponentFlagBits::eG });
+
 	cmd.setLogicOpEnableEXT(false);
 }
 

@@ -179,6 +179,7 @@ public:
     static DepthBias& GetShadowMapDepthBiasSettings();
     static bool& GetIsPCFEnabledForShadowMap();
     static bool& GetDisplayDebugNormals();
+    static bool& GetDisplayGrassLODColoring();
     static bool& GetDisplayPhysicsColliders();
     static bool& GetDisplayAIPerception();
     static bool& GetDisplayMeshAABBs();

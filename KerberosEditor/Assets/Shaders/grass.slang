@@ -34,6 +34,7 @@ public struct GrassInteractor
     float  height;           // Capsule height in meters
     float  affectWhenStill;  // 1 = stationary interactors still bend grass
     float2 padding;
+    float4 previousPosition; // xyz = previous world position, w unused
 };
 
 
@@ -92,6 +93,8 @@ public struct VertexOut
     public float variation;
     public float ao;
     public float crush;
+    public float2 motion;
+    public float lod;
 };
 
 public struct GrassPayload
@@ -124,6 +127,8 @@ static const float TRAMPLE_STILL_SPEED     = 0.35;
 static const float TRAMPLE_MAX_BEND        = 1.45;
 // Wind bend plus trample bend is clamped here so blades never fold through the ground.
 static const float TRAMPLE_MAX_TOTAL_BEND  = 1.60;
+
+[SpecializationConstant] const int enableDebugLODColoring = 0;
 
 uint Hash(uint x)
 {
@@ -248,6 +253,7 @@ void EvaluateTrample(
     float2 fallbackDir,
     float radiusScale,
     uint interactorCount,
+    bool previous,
     out float3 outPushDir,
     out float outFlatten)
 {
@@ -262,7 +268,8 @@ void EvaluateTrample(
         if (actor.radius <= 0.001)
             continue;
 
-        const float3 toBlade = root - actor.position;
+        const float3 actorPosition = previous ? actor.previousPosition.xyz : actor.position;
+        const float3 toBlade = root - actorPosition;
 
         // Vertical capsule test using the authored height: walking under a bridge or
         // jumping well above the field should not flatten grass.
@@ -310,6 +317,128 @@ void EvaluateTrample(
     outPushDir = length(directionSum.xz) > 1e-4
         ? normalize(directionSum)
         : float3(fallbackDir.x, 0.0, fallbackDir.y);
+} 
+
+uint CalculateSegments(uint segments, uint lod)
+{
+    // Segment count is uniform per group, so this branch is coherent.
+    uint segments = min(max(segments, 1u), MAX_SEGMENTS);
+    if (lod == 1)
+        segments = min(segments, 2u);
+    else if (lod == 2)
+        segments = 1u;
+    return segments;
+}
+
+struct BladeParams
+{
+    float3 root;
+    float3 up;
+    float3 side;
+    float3 lean;
+    float2 faceDirXZ;
+    float  bladeHeight;
+    float  bladePhase;
+    float  clumpPhase;
+    float  bladeStiffness;
+    float  trampleRadiusScale;
+};
+
+struct BladeState
+{
+    float3 p0;
+    float3 p1;
+    float3 p2;
+    float3 sideAtT;
+    float crush;
+    float effectiveHeight;
+};
+
+BladeState EvaluateBladeState(
+    in BladeParams blade,
+    float time,
+    uint interactorCount,
+    bool previous)
+{
+    BladeState state;
+
+    const float2 windDir2 = normalize(Constants.wind.xy + float2(1e-5, 0.0));
+    const float3 windDir = float3(windDir2.x, 0.0, windDir2.y);
+
+    const float gust = 0.5 + 0.5 * sin(
+        dot(blade.root.xz, windDir2) * Constants.wind2.z
+        - time * Constants.wind.w
+        + blade.clumpPhase);
+
+    const float gustBend = Constants.wind.z *
+        (0.30 + Constants.wind2.x * gust * gust);
+
+    const float flutter = Constants.wind2.y *
+        sin(time * 3.0 + blade.bladePhase);
+
+    const float3 windBendDir = normalize(windDir + blade.side * (flutter * 0.15));
+
+    float3 trampleDir = windBendDir;
+    float trampleFlatten = 0.0;
+    EvaluateTrample(blade.root,
+                    blade.faceDirXZ,
+                    blade.trampleRadiusScale,
+                    interactorCount,
+                    previous,
+                    trampleDir,
+                    trampleFlatten);
+
+    const float crush = trampleFlatten;
+
+    // Wind is damped underfoot, then wind and crush become one tip angle.
+    const float windDamp = lerp(1.0, 0.15, crush);
+    const float windBendAmount = (gustBend + flutter) * windDamp;
+    const float windHorizontal = blade.bladeHeight * (Constants.blade.z + windBendAmount);
+    const float windAngle = asin(saturate(windHorizontal / max(blade.bladeHeight, 1e-3)));
+    const float crushAngle = crush * TRAMPLE_MAX_BEND * blade.bladeStiffness;
+    const float bendAngle = min(
+        windAngle * lerp(1.0, 0.20, crush) + crushAngle,
+        TRAMPLE_MAX_TOTAL_BEND);
+
+    const float3 bendDir = normalize(
+        lerp(windBendDir, trampleDir, saturate(crush * 1.35)) + float3(0.0, 1e-5, 0.0));
+
+    float3 bendAxis = cross(blade.up, bendDir);
+    const float bendAxisLength = length(bendAxis);
+    bendAxis = bendAxisLength > 1e-5
+        ? bendAxis / bendAxisLength
+        : normalize(cross(blade.up, blade.side) + float3(1e-5, 0.0, 0.0));
+
+    const float3 dirMid = RotateAroundAxis(blade.up, bendAxis, bendAngle * 0.55);
+    const float3 dirTip = RotateAroundAxis(blade.up, bendAxis, bendAngle);
+    // Crushed blades compress slightly in addition to folding.
+    const float foldedHeight = blade.bladeHeight * lerp(1.0, 0.90, crush);
+
+    state.p0 = blade.root;
+    state.p1 = blade.root
+        + dirMid * (foldedHeight * 0.55)
+        + blade.lean * 0.25;
+    state.p2 = blade.root
+        + dirTip * foldedHeight
+        + blade.lean;
+    state.sideAtT = normalize(cross(blade.up, bendDir));
+    state.crush = crush;
+    state.effectiveHeight = foldedHeight;
+    return state;
+}
+
+float2 ComputeMotion(float3 currentPos, float3 previousPos)
+{
+    const float4 currentClip = mul(
+        Scene.motionProjection,
+        mul(Scene.view, float4(currentPos, 1.0)));
+    const float4 previousClip = mul(
+        Scene.previousProjection,
+        mul(Scene.previousView, float4(previousPos, 1.0)));
+
+    const float2 currentNdc = currentClip.xy / max(currentClip.w, 1e-5);
+    const float2 previousNdc = previousClip.xy / max(previousClip.w, 1e-5);
+    return (previousNdc - currentNdc) * 0.5 * Scene.viewportSize;
 }
 
 [shader("mesh")]
@@ -330,13 +459,8 @@ void meshMain(
     const uint active = bladeBudget > groupFirst
         ? min(BLADES_PER_GROUP, bladeBudget - groupFirst)
         : 0;
-
-    // Segment count is uniform per group, so this branch is coherent.
-    uint segments = min(max(uint(Constants.blade.w), 1u), MAX_SEGMENTS);
-    if (payload.lod == 1)
-        segments = min(segments, 2u);
-    else if (payload.lod == 2)
-        segments = 1u;
+    
+    const uint segments = CalculateSegments(uint(Constants.blade.w), payload.lod);
 
     const uint vertsPerBlade = 2u * (segments + 1u);
     const uint trisPerBlade = 2u * segments;
@@ -431,74 +555,35 @@ void meshMain(
     // Clamp the width in screen space so thin blades do not shimmer.
     bladeWidth = max(bladeWidth, distanceToCamera * 0.0015);
 
-    const float2 windDir2 = normalize(Constants.wind.xy + float2(1e-5, 0.0));
-    const float3 windDir = float3(windDir2.x, 0.0, windDir2.y);
-
     const float bladePhase = 6.28318530718 * Rand(chunkSeed + bladeIndex * 1013904223u);
     const float clumpPhase = 6.28318530718 * Rand(chunkSeed + clumpIndex * 1664525u);
 
-    const float gust = 0.5 + 0.5 * sin(
-        dot(worldXZ, windDir2) * Constants.wind2.z
-        - Constants.wind2.w * Constants.wind.w
-        + clumpPhase);
-
-    const float gustBend = Constants.wind.z *
-        (0.30 + Constants.wind2.x * gust * gust);
-
-    const float flutter = Constants.wind2.y *
-        sin(Constants.wind2.w * 3.0 + bladePhase);
-
-    const float3 windBendDir = normalize(windDir + side * (flutter * 0.15));
-    const float3 lean = side * (leanScale * bladeHeight * Constants.blade.z * 0.25);
-    
-    // Evaluate active interactors at the blade's root.
-    const uint interactorCount = min(uint(Constants.tipColor.w), MAX_INTERACTORS);
-    float3 trampleDir = windBendDir;
-    float  trampleFlatten = 0.0;
-    const float trampleRadiusScale = lerp(0.86, 1.14, Rand(chunkSeed + bladeIndex * 3266489917u));
-    EvaluateTrample(root, float2(faceDir.x, faceDir.z), trampleRadiusScale,
-                    interactorCount, trampleDir, trampleFlatten);
-
     // Per-blade stiffness keeps a trampled patch from folding as one rigid sheet.
+    const float trampleRadiusScale = lerp(0.86, 1.14, Rand(chunkSeed + bladeIndex * 3266489917u));
     const float bladeStiffness = lerp(0.72, 1.15, Rand(chunkSeed + bladeIndex * 2246822519u));
-    const float crush = trampleFlatten;
+    const float3 lean = side * (leanScale * bladeHeight * Constants.blade.z * 0.25);
 
-    // Wind is damped underfoot, then wind and crush become one tip angle. Rotating the
-    // blade (instead of offsetting the control points and squashing height) keeps the
-    // blade's arc length, so trampled grass folds over instead of stretching.
-    const float windDamp        = lerp(1.0, 0.15, crush);
-    const float windBendAmount  = (gustBend + flutter) * windDamp;
-    const float windHorizontal  = bladeHeight * (Constants.blade.z + windBendAmount);
-    const float windAngle       = asin(saturate(windHorizontal / max(bladeHeight, 1e-3)));
-    const float crushAngle      = crush * TRAMPLE_MAX_BEND * bladeStiffness;
-    const float bendAngle       = min(
-        windAngle * lerp(1.0, 0.20, crush) + crushAngle,
-        TRAMPLE_MAX_TOTAL_BEND);
+    BladeParams bladeParams;
+    bladeParams.root = root;
+    bladeParams.up = up;
+    bladeParams.side = side;
+    bladeParams.lean = lean;
+    bladeParams.faceDirXZ = float2(faceDir.x, faceDir.z);
+    bladeParams.bladeHeight = bladeHeight;
+    bladeParams.bladePhase = bladePhase;
+    bladeParams.clumpPhase = clumpPhase;
+    bladeParams.bladeStiffness = bladeStiffness;
+    bladeParams.trampleRadiusScale = trampleRadiusScale;
 
-    const float3 bendDir = normalize(
-        lerp(windBendDir, trampleDir, saturate(crush * 1.35)) + float3(0.0, 1e-5, 0.0));
+    const uint interactorCount = min(uint(Constants.tipColor.w), MAX_INTERACTORS);
+    const float currentTime = Constants.wind2.w;
+    const float previousTime = max(currentTime - Scene.deltaTime, 0.0);
 
-    float3 bendAxis = cross(up, bendDir);
-    const float bendAxisLength = length(bendAxis);
-    bendAxis = bendAxisLength > 1e-5
-        ? bendAxis / bendAxisLength
-        : normalize(cross(up, side) + float3(1e-5, 0.0, 0.0));
+    const BladeState currentState = EvaluateBladeState(bladeParams, currentTime, interactorCount, false);
+    const BladeState previousState = EvaluateBladeState(bladeParams, previousTime, interactorCount, true);
 
-    const float3 dirMid = RotateAroundAxis(up, bendAxis, bendAngle * 0.55);
-    const float3 dirTip = RotateAroundAxis(up, bendAxis, bendAngle);
-    // Crushed blades compress slightly in addition to folding.
-    const float foldedHeight = bladeHeight * lerp(1.0, 0.90, crush);
-
-    const float3 p0 = root;
-    const float3 p1 = root
-        + dirMid * (foldedHeight * 0.55)
-        + lean * 0.25;
-    const float3 p2 = root
-        + dirTip * foldedHeight
-        + lean;
-
-    // Update ribbon orientation so the blade face twists cleanly with the push direction
-    const float3 sideAtT = normalize(cross(up, bendDir));
+    const float crush = currentState.crush;
+    const float3 sideAtT = currentState.sideAtT;
 
     const uint vertexOffset = outSlot * vertsPerBlade;
     const uint indexOffset = outSlot * trisPerBlade;
@@ -511,14 +596,23 @@ void meshMain(
             bladeWidth * pow(1.0 - t, 0.7) * 0.5,
             bladeWidth * 0.05); // keep a visible tip for AA
 
-        const float3 center = EvalBezier(p0, p1, p2, t);
+        const float3 center = EvalBezier(
+            currentState.p0, currentState.p1, currentState.p2, t);
 
         // Per-segment normal from the real curve tangent so bends catch light.
-        const float3 tangent = normalize(EvalBezierTangent(p0, p1, p2, t) + float3(0.0, 1e-5, 0.0));
+        const float3 tangent = normalize(
+            EvalBezierTangent(currentState.p0, currentState.p1, currentState.p2, t)
+            + float3(0.0, 1e-5, 0.0));
         const float3 n = normalize(cross(sideAtT, tangent));
 
         const float3 left = center - sideAtT * width;
         const float3 right = center + sideAtT * width;
+
+        const float3 previousCenter = EvalBezier(
+            previousState.p0, previousState.p1, previousState.p2, t);
+        const float3 previousLeft = previousCenter - previousState.sideAtT * width;
+        const float3 previousRight = previousCenter + previousState.sideAtT * width;
+
         // Crushed blades sit in their own contact shadow instead of catching open sky.
         const float ao = lerp(0.35, 1.0, t) * lerp(1.0, rootScreenAO, 0.7) *
             lerp(1.0, 0.55, crush);
@@ -543,6 +637,10 @@ void meshMain(
         r.ao = ao;
         l.crush = crush;
         r.crush = crush;
+        l.lod = payload.lod;
+        r.lod = payload.lod;
+        l.motion = ComputeMotion(left, previousLeft);
+        r.motion = ComputeMotion(right, previousRight);
 
         const uint v = vertexOffset + s * 2;
         verts[v + 0] = l;
@@ -562,6 +660,7 @@ void meshMain(
 struct FragmentOut
 {
     float4 color : SV_Target0;
+    float2 motion : SV_Target1;
 };
 
 float SampleCsmShadow(float3 worldPos, float3 normal, float viewSpaceZ)
@@ -599,6 +698,18 @@ float SampleCsmShadow(float3 worldPos, float3 normal, float viewSpaceZ)
 FragmentOut fragmentMain(VertexOut input, bool isFrontFace : SV_IsFrontFace)
 {
     FragmentOut output;
+    output.motion = input.motion;
+
+    if (enableDebugLODColoring != 0)
+    {
+        if (input.lod == 0)
+            output.color = float4(1.0, 0.0, 0.0, 1.0);
+        else if (input.lod == 1)
+            output.color = float4(0.0, 1.0, 0.0, 1.0);
+        else
+            output.color = float4(0.0, 0.0, 1.0, 1.0);
+        return output;
+    }
 
     float3 V = normalize(Constants.cameraPos.xyz - input.worldPos);
 
@@ -687,6 +798,8 @@ FragmentOut fragmentMain(VertexOut input, bool isFrontFace : SV_IsFrontFace)
         max(Constants.lod.z - Constants.lod.y, 0.001));
     const float3 farTint = lerp(Constants.color.rgb, Constants.tipColor.rgb, 0.35) * 0.75;
     const float3 displayColor = lerp(color, farTint, farFade * 0.45);
+    
+    output.motion = input.motion;
 
     output.color = float4(displayColor, 1.0);
     return output;

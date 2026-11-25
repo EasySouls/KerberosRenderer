@@ -89,15 +89,17 @@ struct GrassInteractorGPU
     float     affectWhenStill; // 1 when a stationary interactor should still bend grass
     float     padding0 = 0.0f;
     float     padding1 = 0.0f;
+    glm::vec4 previousPosition{ 0.0f }; // xyz = previous world position, w unused
 };
 
-static_assert(sizeof(GrassInteractorGPU) == 48, "GrassInteractorGPU must match GrassInteractor in grass.slang");
+static_assert(sizeof(GrassInteractorGPU) == 64, "GrassInteractorGPU must match GrassInteractor in grass.slang");
 static_assert(offsetof(GrassInteractorGPU, position) == 0);
 static_assert(offsetof(GrassInteractorGPU, radius) == 12);
 static_assert(offsetof(GrassInteractorGPU, velocity) == 16);
 static_assert(offsetof(GrassInteractorGPU, strength) == 28);
 static_assert(offsetof(GrassInteractorGPU, height) == 32);
 static_assert(offsetof(GrassInteractorGPU, affectWhenStill) == 36);
+static_assert(offsetof(GrassInteractorGPU, previousPosition) == 48);
 
 class GrassSystem
 {
@@ -127,6 +129,9 @@ public:
 	                const GrassSystemFrameData& frameData,
 	                float time,
 	                const GrassFrameResources& frameResources);
+
+	/// Selects the fragment shader object with enableDebugLODColoring specialized to 1.
+	void SetDebugLODColoring(bool enabled) { m_DebugLODColoring = enabled; }
 
 private:
     void CreateInteractorsBuffers();
@@ -177,6 +182,8 @@ private:
 	vk::raii::ShaderEXT m_TaskShader = nullptr;
 	vk::raii::ShaderEXT m_MeshShader = nullptr;
 	vk::raii::ShaderEXT m_FragShader = nullptr;
+	vk::raii::ShaderEXT m_DebugFragShader = nullptr;
+	bool m_DebugLODColoring = false;
     
     static constexpr uint32_t MaxInteractors = 16;
 
