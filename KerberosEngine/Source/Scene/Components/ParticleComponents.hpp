@@ -21,6 +21,7 @@ struct ParticleEmitterComponent
 	glm::vec3 MaxAcceleration = glm::vec3(0.0f, -9.81f, 0.0f); // Maximum acceleration of particles
 	glm::vec4 StartColor = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f); // Initial color of particles
 	glm::vec4 EndColor = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f); // Final color of particles
+    float EmissiveIntensity = 1.0f; // Emissive intensity of particles
 	float StartSize = 0.1f; // Initial size of particles
 	float EndSize = 0.5f; // Final size of particles
 	glm::vec2 SubUVGrid = glm::vec2(1, 1); // SubUV grid dimensions (columns, rows) for texture animation

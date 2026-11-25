@@ -1,4 +1,5 @@
 import particles;
+import common;
 
 [vk::binding(0, 0)]
 StructuredBuffer<Particle> particlePool;
@@ -99,6 +100,7 @@ PSOutput fragmentMain(VertexOutput input)
     float4 blendedTexColor = lerp(texColor1, texColor2, input.blendFactor);
 
     float4 finalColor = blendedTexColor * input.color;
+    finalColor.rgb *= ExposureCompensation(scene.exposureScale);
 
     float2 screenUV = input.position.xy / scene.viewportSize;
     float rawDepth = sceneDepthTexture.SampleLevel(pointSampler, screenUV, 0).r;

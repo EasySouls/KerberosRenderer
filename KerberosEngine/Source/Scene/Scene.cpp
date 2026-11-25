@@ -683,6 +683,10 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
         {
             newEntity.AddComponent<AITargetableComponent>(entity.GetComponent<AITargetableComponent>());
         }
+	    if (entity.HasComponent<ParticleEmitterComponent>())
+	    {
+	        newEntity.AddComponent<ParticleEmitterComponent>(entity.GetComponent<ParticleEmitterComponent>());
+	    }
 
 		if (duplicateChildren)
 		{

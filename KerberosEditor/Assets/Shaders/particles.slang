@@ -62,6 +62,7 @@ public struct ParticleFrameData
     public float time;
     public float3 camPos;
     public float nearPlane;
-    public float farPlane;
     public float2 viewportSize;
+    public float farPlane;
+    public float exposureScale;
 };

@@ -71,13 +71,18 @@ public struct GlobalLighting
     public float4 lightingParams;
 };
 
+public float ExposureCompensation(float exposureScale)
+{
+    return 1.0 / max(exposureScale, 1e-8);
+}
+
 // Unlit colors (debug overlays, LOD tints) are authored in display-referred
 // 0..1 units, but the scene target is linear HDR and tonemapping_resolve
 // multiplies it by lightingParams.x (the exposure scale). Multiplying a flat
 // debug color by this keeps it visible instead of crushing it to black.
 public float DebugColorIntensity(in GlobalLighting lighting)
 {
-    return 1.0 / max(lighting.lightingParams.x, 1e-8);
+    return ExposureCompensation(lighting.lightingParams.x);
 }
 
 public struct DrawIndirectCommand 

@@ -1058,6 +1058,7 @@ void Renderer::UpdateParticles(const vk::raii::CommandBuffer& cmd,
         .NearPlane = s_Data->PendingRender.NearPlane,
         .ViewportSize = s_Data->RenderSize,
         .FarPlane = s_Data->PendingRender.FarPlane,
+        .ExposureScale = s_Data->GlobalLightingData.lightingParams.x
     };
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::ParticlesSimulateBegin));
     s_Data->ParticleSystem.Update(s_Data->PendingRender.Scene,
@@ -5727,23 +5728,6 @@ vk::PipelineStageFlagBits2::eFragmentShader,
             };
         });
 
-        s_Data->RenderGraph.AddPass("Particles", [&](Graph::PassBuilder& builder) -> PassExecuteFunction {
-            builder.Write(hColor,
-                          vk::ImageLayout::eColorAttachmentOptimal,
-                          vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-                          vk::AccessFlagBits2::eColorAttachmentWrite);
-            builder.Write(hReactive,
-                          vk::ImageLayout::eColorAttachmentOptimal,
-                          vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-                          vk::AccessFlagBits2::eColorAttachmentWrite);
-            builder.Read(hDepth,
-                         vk::ImageLayout::eDepthReadOnlyOptimal,
-                         vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eFragmentShader,
-                         vk::AccessFlagBits2::eDepthStencilAttachmentRead | vk::AccessFlagBits2::eShaderRead);
-
-            return [=](const vk::raii::CommandBuffer& execCmd) { Renderer::RenderParticles(execCmd, frameIndex); };
-        });
-
         s_Data->RenderGraph.AddPass("Grass", [&](Graph::PassBuilder& builder) -> PassExecuteFunction {
             // We write to color and motion, and we restore Depth to optimal write for depth testing
             builder.Write(hColor,
@@ -5779,6 +5763,23 @@ vk::PipelineStageFlagBits2::eFragmentShader,
 
                 execCmd.beginQuery(s_Data->PipelineStatisticsQueryPools[frameIndex], 1, {});
             };
+        });
+        
+        s_Data->RenderGraph.AddPass("Particles", [&](Graph::PassBuilder& builder) -> PassExecuteFunction {
+            builder.Write(hColor,
+                          vk::ImageLayout::eColorAttachmentOptimal,
+                          vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                          vk::AccessFlagBits2::eColorAttachmentWrite);
+            builder.Write(hReactive,
+                          vk::ImageLayout::eColorAttachmentOptimal,
+                          vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                          vk::AccessFlagBits2::eColorAttachmentWrite);
+            builder.Read(hDepth,
+                         vk::ImageLayout::eDepthReadOnlyOptimal,
+                         vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eFragmentShader,
+                         vk::AccessFlagBits2::eDepthStencilAttachmentRead | vk::AccessFlagBits2::eShaderRead);
+
+            return [=](const vk::raii::CommandBuffer& execCmd) { Renderer::RenderParticles(execCmd, frameIndex); };
         });
 
         s_Data->RenderGraph.AddPass("Transparent", [&](Graph::PassBuilder& builder) -> PassExecuteFunction {
@@ -6514,7 +6515,7 @@ void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd, const uint32_t fr
         .imageView = s_Data->DepthImage.ImageView,
         .imageLayout = vk::ImageLayout::eDepthAttachmentOptimal,
         .loadOp = vk::AttachmentLoadOp::eLoad,
-        .storeOp = vk::AttachmentStoreOp::eDontCare,
+        .storeOp = vk::AttachmentStoreOp::eStore,
     };
 
     const std::array colorAttachments = { colorAttachmentInfo, motionAttachmentInfo };

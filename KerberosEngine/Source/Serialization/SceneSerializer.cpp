@@ -450,6 +450,7 @@ static void SerializeEntity(YAML::Emitter& out, const Entity entity)
         out << YAML::Key << "MaxAcceleration" << YAML::Value << particleEmitter.MaxAcceleration;
         out << YAML::Key << "StartColor" << YAML::Value << particleEmitter.StartColor;
         out << YAML::Key << "EndColor" << YAML::Value << particleEmitter.EndColor;
+        out << YAML::Key << "EmissiveIntensity" << YAML::Value << particleEmitter.EmissiveIntensity;
         out << YAML::Key << "StartSize" << YAML::Value << particleEmitter.StartSize;
         out << YAML::Key << "EndSize" << YAML::Value << particleEmitter.EndSize;
         out << YAML::Key << "SubUVGrid" << YAML::Value << particleEmitter.SubUVGrid;
@@ -1024,6 +1025,7 @@ Entity SceneSerializer::DeserializeEntity(const Ref<Scene>& scene, const YAML::N
         particleEmitter.MaxAcceleration = particleEmitterComponent["MaxAcceleration"].as<glm::vec3>();
         particleEmitter.StartColor = particleEmitterComponent["StartColor"].as<glm::vec4>();
         particleEmitter.EndColor = particleEmitterComponent["EndColor"].as<glm::vec4>();
+        particleEmitter.EmissiveIntensity = particleEmitterComponent["EmissiveIntensity"].as<float>(1.0f);
         particleEmitter.StartSize = particleEmitterComponent["StartSize"].as<float>();
         particleEmitter.EndSize = particleEmitterComponent["EndSize"].as<float>();
         particleEmitter.SubUVGrid = particleEmitterComponent["SubUVGrid"].as<glm::vec2>();

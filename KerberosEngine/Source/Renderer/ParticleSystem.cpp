@@ -92,8 +92,10 @@ struct alignas(16) SpawnRequest
         request.minAcceleration = emitter.MinAcceleration;
         request.maxAcceleration = emitter.MaxAcceleration;
         // Particle colors are authored in sRGB
-        request.startColor = Kerberos::SrgbToLinear(emitter.StartColor);
-        request.endColor = Kerberos::SrgbToLinear(emitter.EndColor);
+        const glm::vec4 start = Kerberos::SrgbToLinear(emitter.StartColor);
+        request.startColor = glm::vec4(glm::vec3(start) * emitter.EmissiveIntensity, start.a);
+        const glm::vec4 end = Kerberos::SrgbToLinear(emitter.EndColor);
+        request.endColor = glm::vec4(glm::vec3(end) * emitter.EmissiveIntensity, end.a);
         request.startSize = emitter.StartSize;
         request.endSize = emitter.EndSize;
         request.subUVGrid = emitter.SubUVGrid;

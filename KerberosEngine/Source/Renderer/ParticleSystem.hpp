@@ -28,8 +28,20 @@ struct alignas(16) ParticleFrameData
     float NearPlane{ 0.1f };
     glm::vec2 ViewportSize{ 800.0f, 600.0f };
     float FarPlane{ 1000.0f };
-    uint8_t _pad[4];
+    float ExposureScale{ 1.0f };
 };
+
+static_assert(sizeof(ParticleFrameData) == 128);
+static_assert(offsetof(ParticleFrameData, ViewProj) == 0);
+static_assert(offsetof(ParticleFrameData, CameraUp) == 64);
+static_assert(offsetof(ParticleFrameData, DeltaTime) == 76);
+static_assert(offsetof(ParticleFrameData, CameraRight) == 80);
+static_assert(offsetof(ParticleFrameData, Time) == 92);
+static_assert(offsetof(ParticleFrameData, CameraPosition) == 96);
+static_assert(offsetof(ParticleFrameData, NearPlane) == 108);
+static_assert(offsetof(ParticleFrameData, ViewportSize) == 112);
+static_assert(offsetof(ParticleFrameData, FarPlane) == 120);
+static_assert(offsetof(ParticleFrameData, ExposureScale) == 124);
 
 class ParticleSystem
 {

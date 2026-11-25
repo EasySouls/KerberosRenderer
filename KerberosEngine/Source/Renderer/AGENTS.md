@@ -113,8 +113,8 @@ The active pass order is approximately:
 5. GTAO
 6. light culling (Forward+ cluster assignment; skipped when the grid is inactive)
 7. opaque
-8. particles
-9. grass
+8. grass (opaque, writes and stores depth)
+9. particles (additive, depth-tested, no depth writes)
 10. transparent
 11. transparency resolve
 12. bloom
@@ -145,6 +145,13 @@ stage includes `VERTEX_INPUT` (not only `VERTEX_SHADER`) so the
 The grass pass is always registered so the pipeline-statistics query split
 (`query 0` ends, `query 1` begins) stays balanced, but its mesh-statistics query
 and the grass draw only run when grass is supported on the device.
+
+The grass pass is registered before the particle pass and stores the depth it
+writes (`.storeOp = eStore`). Grass is opaque and the particle pass is additive
+without depth writes, so the order plus the stored depth is what lets particles
+be occluded by blades: drawing particles first made grass paint over them
+regardless of distance, and discarding the grass depth left the buffer
+undefined for the later depth read.
 
 ## Debug line overlay
 
@@ -1071,6 +1078,15 @@ compatible with `Assets/Shaders/particles.slang` and the stage shaders.
 Synchronize field order, scalar widths, alignment, and padding whenever either
 side changes.
 
+`ParticleFrameData` (in `ParticleSystem.hpp` and `particles.slang`) is a
+128-byte std140 block whose Slang member order must match the C++ declaration:
+`float2 viewportSize` sits at offset 112 before `farPlane` at 120, because
+std140 rounds the vector to 8-byte alignment, and the trailing word at 124 is
+`exposureScale`. `ParticleSystem.hpp` static_asserts the size and every offset,
+so reordering either side is a compile error instead of a silent misread.
+`exposureScale` is filled from `GlobalLighting.lightingParams.x`; pass `.x`,
+never `.w` (w is the RTAO flag).
+
 The particle capacity is duplicated in C++ and `particle_emit.slang`; keep
 both values synchronized or replace the duplication with a shared/generated
 constant. Counters have distinct meanings: dead count, current active count,
@@ -1079,7 +1095,9 @@ after compaction.
 
 Particle rendering is a procedural billboard draw with no vertex buffer.
 Depth testing is enabled, depth writes are disabled, and blending is additive.
-The particle pass reads depth and writes color after opaque rendering.
+The particle pass reads depth and writes color after the opaque and grass
+passes, so blades occlude particles that are behind them. `ParticleFrameData`
+feeds the draw shader's exposure compensation.
 
 ## Textures and shader behavior
 
@@ -1097,20 +1115,34 @@ softening are currently computed/populated but visually inactive because
 their shader applications are commented out. Preserve the intentional
 alpha-zero bloom-mask behavior unless changing the rendering design.
 
+Authored particle colors are display-referred (sRGB converted to linear on the
+CPU), but the particle pass draws into the linear HDR `ColorImage` before
+`tonemapping_resolve` applies `lightingParams.x`. `particle_draw.slang`
+therefore multiplies rgb by `ExposureCompensation` from `common.slang` using
+`ParticleFrameData::exposureScale`; without it authored 0..1 colors tone map to
+black. Apply this to rgb only, at draw time, so live exposure changes affect
+particles already in flight. `EmissiveIntensity` is baked into the spawn colors
+on the CPU (rgb only, alpha preserved) so the shader needs no per-emitter state;
+values above 1 push into HDR and legitimately trend toward white under the ACES
+channel mixing.
+
 ## ECS/editor/serialization
 
 The component is added and edited through
 `KerberosEditor/Source/Windows/HierarchyPanel.cpp`. Its active state, spawn
-rate, lifetime, velocity/acceleration ranges, colors, sizes, SubUV grid, and
-texture handle are exposed there. Texture drag/drop must validate a
-`Texture2D` handle and resolve it through the active asset manager. Asset
-validity includes a registered, existing imported artifact; a valid handle
-must not resolve to a null texture.
+rate, lifetime, velocity/acceleration ranges, colors, `EmissiveIntensity`,
+sizes, SubUV grid, and texture handle are exposed there. Texture drag/drop must
+validate a `Texture2D` handle and resolve it through the active asset manager.
+Asset validity includes a registered, existing imported artifact; a valid
+handle must not resolve to a null texture.
 
-`SceneSerializer.cpp` serializes/deserializes authored emitter fields.
-`spawnAccumulator` is transient and should reset on construction/deserialization.
-The scene component-added callback is intentionally empty; particle setup is
-driven by the renderer scan.
+`SceneSerializer.cpp` serializes/deserializes authored emitter fields, reading
+`EmissiveIntensity` with a `1.0f` default so scenes written before the field
+existed keep their previous brightness. `spawnAccumulator` is transient and
+should reset on construction/deserialization. The scene component-added
+callback is intentionally empty; particle setup is driven by the renderer scan.
+`Scene::InstantiatePrefab` copies `ParticleEmitterComponent`, so emitters
+survive prefab instantiation.
 
 The accumulator is mutated during renderer command recording and must not be
 edited concurrently by the editor or another scene-update thread.
@@ -1124,7 +1156,9 @@ edited concurrently by the editor or another scene-update thread.
 - Avoid scene changes leaving particles from a previous scene unless an
   explicit reset policy is introduced.
 - Preserve dead/active/next-active atomic list invariants.
-- Keep particle pass depth layout and graph declarations compatible.
+- Keep particle pass depth layout and graph declarations compatible; grass must
+  stay registered before particles and store depth, or particles stop being
+  occluded by blades.
 
 ## Validation
 
@@ -1142,7 +1176,13 @@ Particle shader artifacts are `particle_emit.spv`,
 `particle_finalize_simulation.spv`, and `particle_draw.spv`. Validate
 component serialization, paused/runtime timing, multiple emitters, texture
 selection, scene switching, resize, Vulkan synchronization, and GPU validation
-messages. Update this file whenever particle data layout, simulation order,
+messages. For the exposure path, compare an authored start/end color against
+what is displayed at the default EV100 15, sweep exposure compensation, and
+re-check that `EmissiveIntensity` 0/1/10 behaves monotonically (high values
+trend white through ACES, which is expected). For occlusion, view an emitter
+behind a blade field and in front of it, plus a transparent prop behind grass,
+and confirm grass depth transitions under synchronization validation.
+Update this file whenever particle data layout, simulation order,
 resource ownership, editor controls, or shader behavior changes.
 
 # Terrain and grass ground-bake context
@@ -1308,8 +1348,11 @@ sampled because the grass set does not expose the Forward+ cluster grid/indices;
 the shared light buffer and point-shadow cube array are bound for future use.
 
 The grass pass writes `MotionImage` as a second color attachment (`SV_Target1`)
-with `loadOp = LOAD`, preserving opaque prepass motion outside the grass. The
-graph `"Grass"` pass declares the `hMotion` write, and
+with `loadOp = LOAD`, preserving opaque prepass motion outside the grass. It is
+registered before the particle pass, writes depth with
+`setDepthWriteEnable(true)`/`LessOrEqual`, and stores it; the particle pass
+reads that depth, so blades occlude particles behind them. The graph `"Grass"`
+pass declares the `hMotion` and `hDepth` writes, and
 `GrassSystem::SetDefaultGraphicsState` sets color-blend/write state for
 attachment index 1 in addition to index 0. Motion is pixel-space displacement
 using `Scene.motionProjection * Scene.view` for the current unjittered transform

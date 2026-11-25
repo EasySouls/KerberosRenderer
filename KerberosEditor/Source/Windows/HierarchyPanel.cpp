@@ -2324,6 +2324,8 @@ void HierarchyPanel::DrawComponents(const Entity entity)
 
             Editor::ColorWidgets::SrgbColorEdit4("Start Color", particleEmitter.StartColor);
             Editor::ColorWidgets::SrgbColorEdit4("End Color", particleEmitter.EndColor);
+            
+            ImGui::DragFloat("Emissive Intensity", &particleEmitter.EmissiveIntensity, 0.05f, 0.0f, 100.0f);
 
             float* sizeRange = &particleEmitter.StartSize;
             ImGui::DragFloat2("Size Range", sizeRange, 0.1f, 0.0f);
