@@ -1304,6 +1304,18 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 		tsc.WorldTransform = parentTransform * localTransform;
 		tsc.Dirty = false;
 
+		if (parent.HasComponent<RigidBody3DComponent>())
+		{
+			auto& rigidBody = parent.GetComponent<RigidBody3DComponent>();
+			
+			/// The transform pass clears TransformComponent::Dirty before physics runs,
+		    /// so physics needs its own transient marker. Static and kinematic bodies
+		    /// follow the scene transform. Dynamic bodies are owned by the solver and
+		    /// are read back by JoltPhysicsSystem::SyncTransforms.
+			if (rigidBody.Type != RigidBody3DComponent::BodyType::Dynamic)
+				rigidBody.NeedsTransformSync = true;
+		}
+
 		//tsc.Translation = Physics::ExtractTranslationFromMatrix(tsc.WorldTransform);
 
 		for (const UUID childID : GetChildIDs(parent))

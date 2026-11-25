@@ -458,10 +458,13 @@ namespace Kerberos
 
 			const Entity entity = ownedScene->GetEntityByUUID(UUID(entityID));
 			glm::vec3& currentTranslation = entity.GetComponent<TransformComponent>().Translation;
+			if (currentTranslation == *translation)
+				return;
+
 			currentTranslation = *translation;
 			if (entity.HasComponent<RigidBody3DComponent>())
 			{
-				entity.GetComponent<RigidBody3DComponent>().IsDirty = true;
+                entity.GetComponent<RigidBody3DComponent>().NeedsTransformSync = true;
 			}
 			ownedScene->CalculateEntityTransform(entity);
 		}
@@ -495,11 +498,12 @@ namespace Kerberos
 
 			const Entity entity = ownedScene->GetEntityByUUID(UUID(entityID));
 			glm::vec3& currentRotation = entity.GetComponent<TransformComponent>().Rotation;
+			if (currentRotation == *rotation)
+				return;
+
 			currentRotation = *rotation;
 			if (entity.HasComponent<RigidBody3DComponent>())
-			{
-				entity.GetComponent<RigidBody3DComponent>().IsDirty = true;
-			}
+				entity.GetComponent<RigidBody3DComponent>().NeedsTransformSync = true;
 			ownedScene->CalculateEntityTransform(entity);
 		}
 	}
@@ -532,11 +536,13 @@ namespace Kerberos
 
 			const Entity entity = ownedScene->GetEntityByUUID(UUID(entityID));
 			glm::vec3& currentScale = entity.GetComponent<TransformComponent>().Scale;
+			if (currentScale == *scale)
+				return;
+
 			currentScale = *scale;
-			if (entity.HasComponent<RigidBody3DComponent>())
-			{
-				entity.GetComponent<RigidBody3DComponent>().IsDirty = true;
-			}
+
+			/// Collider shapes are authored in local shape space and do not consume
+			/// TransformComponent.Scale yet, so scaling does not need a body rebuild.
 			ownedScene->CalculateEntityTransform(entity);
 		}
 	}

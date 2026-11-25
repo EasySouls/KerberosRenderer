@@ -56,7 +56,8 @@ The runtime order in Play/Simulate is transforms -> animation -> events ->
 scripts (Play only) -> `AISystem::Update` -> ragdoll prepare -> physics ->
 ragdoll readback -> finalize. AI must run before physics so kinematic bodies
 receive the updated `TransformComponent` through
-`JoltPhysicsSystem::SyncKinematicBodies`. Edit mode never ticks AI.
+`JoltPhysicsSystem::SyncBodyTransforms` (via the transform pass setting
+`RigidBody3DComponent::NeedsTransformSync`). Edit mode never ticks AI.
 
 ## Components
 

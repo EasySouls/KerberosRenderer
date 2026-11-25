@@ -33,6 +33,8 @@
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 
+#include <algorithm>
+#include <cmath>
 #include <unordered_set>
 
 
@@ -236,7 +238,7 @@ namespace Kerberos
 
 		UpdateAndCreatePhysicsBodies();
 
-		SyncKinematicBodies(deltaTime);
+		SyncBodyTransforms(deltaTime);
 
 		constexpr int collisionSteps = 2;
 		m_JoltSystem->Update(deltaTime, collisionSteps, m_PhysicsTempAllocator, m_PhysicsJobSystem);
@@ -590,37 +592,95 @@ namespace Kerberos
 
 		return CollectShapeOverlaps(*m_JoltSystem, shape, transform, m_BodyIDToEntityID);
 	}
+	
+	/// A kinematic body moved farther than this in one frame is treated as a
+	/// teleport (respawn/scene reset) instead of assigning it a huge one-frame
+	/// velocity through BodyInterface::MoveKinematic.
+	constexpr float cKinematicTeleportDistance = 2.0f;
+	constexpr float cKinematicTeleportDistanceSq = cKinematicTeleportDistance * cKinematicTeleportDistance;
+	constexpr float cKinematicTeleportAngle = 0.7853982f; // 45 degrees
 
-    void JoltPhysicsSystem::SyncKinematicBodies(const float dt) const
+    void JoltPhysicsSystem::SyncBodyTransforms(const float dt) const
     {
-        const auto view = m_Scene.lock()->m_Registry.view<RigidBody3DComponent, TransformComponent>();
+        const Ref<Scene> scene = m_Scene.lock();
+        if (!scene)
+            return;
+
+        const auto view = scene->m_Registry.view<RigidBody3DComponent, TransformComponent>();
 		for (const auto e : view)
 		{
 			const auto& transform = view.get<TransformComponent>(e);
-			const auto& rigidBody = view.get<RigidBody3DComponent>(e);
+			auto& rigidBody = view.get<RigidBody3DComponent>(e);
 
-			if (rigidBody.Type != RigidBody3DComponent::BodyType::Kinematic || !rigidBody.RuntimeBody)
+			if (!rigidBody.RuntimeBody || !rigidBody.NeedsTransformSync)
 				continue;
 
+			rigidBody.NeedsTransformSync = false;
+
+			/// A queued rebuild will recreate the body from the current transform.
+			if (rigidBody.IsDirty)
+				continue;
+
+			const JPH::BodyID bodyId = static_cast<JPH::Body*>(rigidBody.RuntimeBody)->GetID();
 			const glm::mat4& world = transform.WorldTransform;
             const glm::vec3 position = world[3];
             const glm::quat rotation = glm::normalize(glm::quat_cast(glm::mat3(world)));
 
-			const JPH::BodyID bodyId = static_cast<JPH::Body*>(rigidBody.RuntimeBody)->GetID();
-            const JPH::Vec3 joltPosition = JPH::Vec3(position.x, position.y, position.z);
-            const JPH::Quat joltRotation = JPH::Quat(rotation.x, rotation.y, rotation.z, rotation.w);
+			const JPH::RVec3 joltPosition = ToJoltRVec3(position);
+			const JPH::Quat joltRotation = ToJoltQuat(rotation);
 
             JPH::BodyInterface& bodyInterface = GetBodyInterface();
-            if (dt > 0.0f)
-            {
-                bodyInterface.MoveKinematic(bodyId, joltPosition, joltRotation, dt);
-                bodyInterface.ActivateBody(bodyId);
-            }
-            else
-            {
-                // Initial sync / teleport: no velocity integration is possible with dt == 0.
-                bodyInterface.SetPositionAndRotation(bodyId, joltPosition, joltRotation, JPH::EActivation::Activate);
-            }
+			switch (rigidBody.Type)
+			{
+			case RigidBody3DComponent::BodyType::Kinematic:
+			{
+				if (dt <= 0.0f)
+				{
+					// Initial sync / explicit teleport: no velocity integration is possible.
+					bodyInterface.SetPositionAndRotation(
+						bodyId, joltPosition, joltRotation, JPH::EActivation::Activate);
+					break;
+				}
+
+				/// Large jumps should teleport rather than give the body an enormous
+				/// single-frame velocity. Normal movement goes through MoveKinematic so
+				/// contacts and dynamic bodies see the swept motion.
+				const JPH::RVec3 currentPosition = bodyInterface.GetPosition(bodyId);
+				const double dx = joltPosition.GetX() - currentPosition.GetX();
+				const double dy = joltPosition.GetY() - currentPosition.GetY();
+				const double dz = joltPosition.GetZ() - currentPosition.GetZ();
+				const float distanceSq = static_cast<float>(dx * dx + dy * dy + dz * dz);
+
+				const JPH::Quat currentRotation = bodyInterface.GetRotation(bodyId);
+				const float rotationDot = std::abs(currentRotation.Dot(joltRotation));
+				const float angle = 2.0f * std::acos(std::min(1.0f, rotationDot));
+
+				if (distanceSq > cKinematicTeleportDistanceSq || angle > cKinematicTeleportAngle)
+				{
+					bodyInterface.SetPositionAndRotation(
+						bodyId, joltPosition, joltRotation, JPH::EActivation::Activate);
+				}
+				else
+				{
+					bodyInterface.MoveKinematic(bodyId, joltPosition, joltRotation, dt);
+					bodyInterface.ActivateBody(bodyId);
+				}
+				break;
+			}
+			case RigidBody3DComponent::BodyType::Static:
+				bodyInterface.SetPositionAndRotationWhenChanged(
+					bodyId, joltPosition, joltRotation, JPH::EActivation::DontActivate);
+				break;
+			case RigidBody3DComponent::BodyType::Dynamic:
+				/// Explicit transform writes are teleports. Physics readback never
+				/// sets NeedsTransformSync, so this cannot fight the simulation.
+				bodyInterface.SetPositionRotationAndVelocity(
+					bodyId, joltPosition, joltRotation, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+				bodyInterface.ActivateBody(bodyId);
+				rigidBody.Velocity = glm::vec3(0.0f);
+				rigidBody.AngularVelocity = glm::vec3(0.0f);
+				break;
+			}
 		}
     }
 
@@ -815,6 +875,7 @@ namespace Kerberos
 		bodyInterface.AddBody(bodyId, JPH::EActivation::Activate);
 
 		rigidBody.IsDirty = false;
+		rigidBody.NeedsTransformSync = false;
 	}
 
 	JPH::RefConst<JPH::Shape> JoltPhysicsSystem::CreateShapeForEntity(const Entity& entity)

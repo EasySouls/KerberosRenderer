@@ -1,4 +1,5 @@
 #include "Scene/Components.hpp"
+#include "Scene/Components/PhysicsComponents.hpp"
 #include "Scene/Entity.hpp"
 #include "Scene/Scene.hpp"
 
@@ -167,6 +168,60 @@ TEST(SceneTransformTest, DestroyingDirtyEntityIsSafe)
 	scene->MarkTransformDirty(child);
 	scene->DestroyEntity(child);
 	EXPECT_NO_THROW(scene->CalculateEntityTransforms());
+}
+
+TEST(SceneTransformTest, TransformPassMarksNonDynamicBodiesForPhysicsSync)
+{
+	const Ref<Scene> scene = CreateRef<Scene>();
+	Entity staticEntity = MakeEntity(scene, "Static", glm::vec3(0.0f));
+	Entity kinematicEntity = MakeEntity(scene, "Kinematic", glm::vec3(0.0f));
+	Entity dynamicEntity = MakeEntity(scene, "Dynamic", glm::vec3(0.0f));
+
+	auto& staticBody = staticEntity.AddComponent<Kerberos::RigidBody3DComponent>();
+	staticBody.Type = Kerberos::RigidBody3DComponent::BodyType::Static;
+	staticBody.NeedsTransformSync = false;
+
+	auto& kinematicBody = kinematicEntity.AddComponent<Kerberos::RigidBody3DComponent>();
+	kinematicBody.Type = Kerberos::RigidBody3DComponent::BodyType::Kinematic;
+	kinematicBody.NeedsTransformSync = false;
+
+	auto& dynamicBody = dynamicEntity.AddComponent<Kerberos::RigidBody3DComponent>();
+	dynamicBody.Type = Kerberos::RigidBody3DComponent::BodyType::Dynamic;
+	dynamicBody.NeedsTransformSync = false;
+
+	scene->MarkAllTransformsDirty();
+	scene->CalculateEntityTransforms();
+
+	EXPECT_TRUE(staticBody.NeedsTransformSync);
+	EXPECT_TRUE(kinematicBody.NeedsTransformSync);
+	EXPECT_FALSE(dynamicBody.NeedsTransformSync);
+}
+
+TEST(SceneTransformTest, ParentMovementMarksChildBodiesForPhysicsSync)
+{
+	const Ref<Scene> scene = CreateRef<Scene>();
+	Entity parent = MakeEntity(scene, "Parent", glm::vec3(0.0f));
+	Entity child = MakeEntity(scene, "Child", glm::vec3(1.0f, 0.0f, 0.0f));
+
+	auto& parentBody = parent.AddComponent<Kerberos::RigidBody3DComponent>();
+	parentBody.Type = Kerberos::RigidBody3DComponent::BodyType::Kinematic;
+	parentBody.NeedsTransformSync = false;
+
+	auto& childBody = child.AddComponent<Kerberos::RigidBody3DComponent>();
+	childBody.Type = Kerberos::RigidBody3DComponent::BodyType::Kinematic;
+	childBody.NeedsTransformSync = false;
+
+	scene->SetParent(child, parent, false);
+	scene->CalculateEntityTransforms();
+
+	parentBody.NeedsTransformSync = false;
+	childBody.NeedsTransformSync = false;
+
+	parent.GetComponent<TransformComponent>().Translation = glm::vec3(5.0f, 0.0f, 0.0f);
+	scene->CalculateEntityTransform(parent);
+
+	EXPECT_TRUE(parentBody.NeedsTransformSync);
+	EXPECT_TRUE(childBody.NeedsTransformSync);
 }
 
 TEST(SceneTransformTest, SceneCopyRecomputesWorldTransforms)

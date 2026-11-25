@@ -76,7 +76,7 @@ namespace Kerberos
 		                                   const glm::vec3& halfExtents) const override;
 		std::vector<OverlapHit> OverlapSphere(const glm::vec3& center, float radius) const override;
 
-		void SyncKinematicBodies(float dt) const;
+		void SyncBodyTransforms(float dt) const;
 
 		std::vector<CollisionEvent> GetCollisionEvents() const override;
 

@@ -37,7 +37,14 @@ namespace Kerberos
 
 		/// TODO: add a physics body id, so when not interacting directly with the runtime body we can just use the id to send data to the physics engine
 
+		/// The body needs to be rebuilt because a collider, mass, or
+		/// other body-defining property changed. 
+		/// Transform-only edits must not set this, use NeedsTransformSync instead.
 		bool IsDirty = true;
+
+		/// The entity's TransformComponent may have moved the body since
+		/// the last physics step.
+		bool NeedsTransformSync = true;
 
 		RigidBody3DComponent() = default;
 		explicit RigidBody3DComponent(const BodyType type)

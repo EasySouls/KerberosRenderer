@@ -373,12 +373,18 @@ namespace
 		runtime.AdvanceClocks(0.0f, false);
 		runtime.EvaluatePose();
 
+		// EvaluatePose publishes the socket world transform, which must hand the
+		// kinematic sword body to the physics sync even though the authored local
+		// transform did not change.
+		EXPECT_TRUE(rigidBody.NeedsTransformSync);
+
 		scene->OnSimulationStart();
 		scene->GetPhysicsSystem().Update(1.0f / 60.0f);
 
 		// The socket world transform was computed before the physics update, so the kinematic
 		// body should have been created and moved from that transform.
 		EXPECT_NE(rigidBody.RuntimeBody, nullptr);
+		EXPECT_FALSE(rigidBody.NeedsTransformSync);
 
 		scene->OnSimulationStop();
 	}

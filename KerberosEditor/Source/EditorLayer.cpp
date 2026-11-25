@@ -10,6 +10,7 @@
 #include "Input/InputSystem.hpp"
 #include "Utils/SystemOperations.hpp"
 #include "Scene/Camera/FirstPersonCamera.hpp"
+#include "Scene/Components/PhysicsComponents.hpp"
 #include "Serialization/SceneSerializer.hpp"
 #include "Input/KeyCodes.hpp"
 #include "Renderer/Upscaling/UpscalerTypes.hpp"
@@ -1797,6 +1798,8 @@ namespace PROJECT_NAME
 	{
 		KBR_TRACY_FUNCTION();
 
+		if (entity.HasComponent<RigidBody3DComponent>())
+			entity.GetComponent<RigidBody3DComponent>().NeedsTransformSync = true;
 		m_ActiveScene->CalculateEntityTransform(entity);
 	}
 

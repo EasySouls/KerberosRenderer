@@ -1137,7 +1137,7 @@ void HierarchyPanel::DrawComponents(const Entity entity)
             auto& transform = entity.GetComponent<TransformComponent>();
             const auto onValueChanged = [&entity, this]() {
                 if (entity.HasComponent<RigidBody3DComponent>()) {
-                    entity.GetComponent<RigidBody3DComponent>().IsDirty = true;
+                    entity.GetComponent<RigidBody3DComponent>().NeedsTransformSync = true;
                 }
                 m_Context->CalculateEntityTransform(entity);
             };
@@ -1154,8 +1154,12 @@ void HierarchyPanel::DrawComponents(const Entity entity)
                     m_UndoRedo->Record(std::make_unique<SetComponentValueCommand<TransformComponent>>(
                         m_Context, entity.GetUUID(), beforeComponent, after, commandName,
                         [scene = m_Context](const Entity target) {
-                            if (scene)
-                                scene->CalculateEntityTransform(target);
+                            if (!scene)
+                                return;
+
+                            if (target.HasComponent<RigidBody3DComponent>())
+                                target.GetComponent<RigidBody3DComponent>().NeedsTransformSync = true;
+                            scene->CalculateEntityTransform(target);
                         }));
                 };
             };

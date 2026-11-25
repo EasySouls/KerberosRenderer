@@ -498,6 +498,21 @@ flags stay clear. `CalculateEntityTransform` refreshes the ancestor chain once
 from the highest dirty node and then rebuilds the entity's subtree, instead of
 rebuilding it once per ancestor.
 
+`RigidBody3DComponent::IsDirty` means the physics body itself must be rebuilt
+(collider/shape/settings changes); transform-only edits must not set it.
+`TransformComponent::Dirty` is consumed by the transform pass before physics
+runs, so `RigidBody3DComponent::NeedsTransformSync` is the transient handoff to
+Jolt. `Scene::UpdateChildTransforms` marks static and kinematic bodies whenever
+their world transform is recomputed; `JoltPhysicsSystem::SyncBodyTransforms`
+consumes the flag before the step, using `MoveKinematic` for normal kinematic
+motion, `SetPositionAndRotationWhenChanged` for static bodies, and a teleport
+path for large kinematic jumps or explicit dynamic transform writes. Dynamic
+body transforms are otherwise owned by Jolt and read back after the step, which
+must not set `NeedsTransformSync`. Direct static/kinematic transform writes use
+`CalculateEntityTransform` (or `Scene::MarkTransformDirty` plus the frame pass);
+editor gizmo/inspector edits and C# transform setters set the flag explicitly
+when they intentionally teleport a dynamic body.
+
 The Play/Simulate update order is transforms → animation clocks/pose → events →
 scripts → `AISystem::Update` (perception → state machine → movement) →
 `RagdollSystem::PreparePhysics` → `PhysicsSystem::Update` →

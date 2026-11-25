@@ -4,6 +4,7 @@
 #include "Assets/AssetManager.hpp"
 #include "Profiling/Profilers.hpp"
 #include "Scene/Components/AnimationComponents.hpp"
+#include "Scene/Components/PhysicsComponents.hpp"
 #include "Scene/Entity.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -24,6 +25,19 @@ glm::mat4 JointRestLocal(const SkeletonJoint& joint)
         glm::scale(glm::mat4(1.0f), joint.RestScale);
 }
 
+// Animation writes derived world transforms directly, so body sync cannot rely on the
+// TransformComponent dirty pass. Static/kinematic bodies driven by a pose need the physics
+// handoff flag set explicitly.
+void MarkAnimatedBodyTransformDirty(const Entity entity)
+{
+    if (!entity || !entity.HasComponent<RigidBody3DComponent>())
+        return;
+
+    auto& rigidBody = entity.GetComponent<RigidBody3DComponent>();
+    if (rigidBody.Type != RigidBody3DComponent::BodyType::Dynamic)
+        rigidBody.NeedsTransformSync = true;
+}
+
 // Propagates a joint's animated world transform through non-skeletal descendants. Joints,
 // skinned meshes, and sockets are already driven by their own animation paths.
 void UpdateAttachmentTransforms(Scene* scene, const Entity entity, const glm::mat4& parentWorld)
@@ -38,6 +52,7 @@ void UpdateAttachmentTransforms(Scene* scene, const Entity entity, const glm::ma
 
     auto& transform = entity.GetComponent<TransformComponent>();
     transform.WorldTransform = parentWorld * transform.GetTransform();
+    MarkAnimatedBodyTransformDirty(entity);
 
     for (const UUID childID : scene->GetChildIDs(entity))
     {
@@ -836,6 +851,7 @@ void AnimationRuntime::UpdateJointTransforms() const
                 continue;
 
             jointEntity.GetComponent<TransformComponent>().WorldTransform = jointWorlds[jointIndex];
+            MarkAnimatedBodyTransformDirty(jointEntity);
         }
 
         // Drive rigid attachments (weapons, props, garment pieces) parented under joint entities.
@@ -914,6 +930,7 @@ void AnimationRuntime::UpdateSockets() const
         // own entity as well, so call it on children rather than on the socket entity.
         transform.WorldTransform = socketWorld;
         const Entity socketEntity{ entity, m_Scene };
+        MarkAnimatedBodyTransformDirty(socketEntity);
         for (const UUID childID : m_Scene->GetChildIDs(socketEntity))
         {
             if (const Entity child = m_Scene->TryGetEntityByUUID(childID))
