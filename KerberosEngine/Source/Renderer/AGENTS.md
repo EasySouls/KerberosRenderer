@@ -679,6 +679,18 @@ active and the graphics queue reports `timestampValidBits > 0`, and it is
 destroyed in `VulkanContext::Cleanup`. VRAM plots (`VRAM Used (MB)`,
 `VRAM Budget (MB)`) come from the VMA heap budgets summed over device-local
 heaps in `MemoryBudget::UpdateMemoryBudgetInfo`. See `docs/TracyProfiling.md`.
+
+GPU-assisted validation's shared-memory data-race check reports false positives
+for FidelityFX's FSR3 SPD (single pass downsampler) pass: it flags
+`spdIntermediateA` in the `Upscaling::FSR3-*` debug regions on every upscale
+dispatch even though the accesses are ordered by workgroup barriers.
+`VulkanContext.cpp`'s debug callback drops such messages before logging, but
+only when the message ID name starts with `SharedMemoryDataRace-` and the
+command buffer labels (or message text) name an `Upscaling::FSR3` region, so
+GPU-assisted validation stays active for our own shaders. The rules live in
+`gpuAvSuppressionRules` and `suppressFfxGpuAvFalsePositives` turns the filter
+off when the raw reports are needed.
+
 For renderer changes, validate
 swapchain/viewport resize, frame synchronization, graph barriers/layouts,
 descriptor lifetime, and shader compilation. For point/omni shadows, validate

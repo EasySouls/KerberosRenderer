@@ -19,8 +19,11 @@
 #include "ImGuizmo.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <stacktrace>
 #include <sstream>
+#include <string_view>
 #include <limits>
 #include <iostream>
 
@@ -66,6 +69,72 @@ constexpr bool enableValidationLayers = true;
 constexpr bool enableValidationLayers = false;
 #endif
 
+// GPU-assisted validation reports shared-memory data races that the instrumentation
+// cannot prove are ordered. FidelityFX's SPD (single pass downsampler) inside the FSR3
+// upscaler hits its shared-memory scratch buffers ("spdIntermediateA") on every upscale
+// dispatch, although the accesses are ordered by workgroup barriers in the shader. Those
+// reports are false positives, so they are dropped here instead of being logged.
+//
+// A rule only suppresses a message when both the message ID and the FidelityFX debug
+// region match, so GPU-assisted validation, the upscaler, and every other validation
+// message stay active. Set the switch to false to see the raw reports again.
+constexpr bool suppressFfxGpuAvFalsePositives = true;
+
+struct GpuAvSuppressionRule
+{
+	std::string_view MessageIdPrefix;   // Prefix of VkDebugUtilsMessengerCallbackDataEXT::pMessageIdName
+	std::string_view DebugRegionPrefix; // Prefix of the command buffer label FidelityFX uses for its passes
+};
+
+constexpr std::array gpuAvSuppressionRules = {
+	GpuAvSuppressionRule{
+		.MessageIdPrefix = "SharedMemoryDataRace-",
+		.DebugRegionPrefix = "Upscaling::FSR3"
+	},
+};
+
+static bool StartsWith(const char* text, const std::string_view prefix)
+{
+	return text != nullptr && std::string_view{ text }.starts_with(prefix);
+}
+
+// The message text repeats the debug region as "[ Debug region: <name> ]" and the callback
+// data carries the recorded command buffer labels, so either source identifies the
+// FidelityFX dispatch that produced the report.
+static bool MentionsDebugRegion(const vk::DebugUtilsMessengerCallbackDataEXT& callbackData,
+                                const std::string_view prefix)
+{
+	for (uint32_t i = 0; i < callbackData.cmdBufLabelCount; ++i)
+	{
+		if (StartsWith(callbackData.pCmdBufLabels[i].pLabelName, prefix))
+		{
+			return true;
+		}
+	}
+
+	return callbackData.pMessage != nullptr &&
+	       std::string_view{ callbackData.pMessage }.find(prefix) != std::string_view::npos;
+}
+
+static bool IsSuppressedGpuAvMessage(const vk::DebugUtilsMessengerCallbackDataEXT& callbackData)
+{
+	if (!suppressFfxGpuAvFalsePositives)
+	{
+		return false;
+	}
+
+	for (const GpuAvSuppressionRule& rule : gpuAvSuppressionRules)
+	{
+		if (StartsWith(callbackData.pMessageIdName, rule.MessageIdPrefix) &&
+		    MentionsDebugRegion(callbackData, rule.DebugRegionPrefix))
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
 static VKAPI_ATTR vk::Bool32 VKAPI_CALL DebugCallback(
 	const vk::DebugUtilsMessageSeverityFlagBitsEXT severity,
 	const vk::DebugUtilsMessageTypeFlagsEXT type,
@@ -75,6 +144,20 @@ static VKAPI_ATTR vk::Bool32 VKAPI_CALL DebugCallback(
 {
     const char* messageIdName = pCallbackData->pMessageIdName ? pCallbackData->pMessageIdName : "No message ID name";
 	const char* baseMessage = pCallbackData->pMessage ? pCallbackData->pMessage : "No message";
+
+	if (IsSuppressedGpuAvMessage(*pCallbackData))
+	{
+		static std::atomic<uint32_t> suppressedMessageCount = 0;
+		if (suppressedMessageCount.fetch_add(1, std::memory_order_relaxed) == 0)
+		{
+			Kerberos::Log::CoreTrace(
+				"Suppressing FidelityFX FSR3 false-positive validation reports ({}); "
+				"see gpuAvSuppressionRules in VulkanContext.cpp",
+				messageIdName);
+		}
+
+		return vk::False;
+	}
 
 	std::stringstream extras;
 
