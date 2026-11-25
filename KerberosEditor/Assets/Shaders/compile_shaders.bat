@@ -20,7 +20,7 @@ if not exist "%SLANGC%" (
 "%SLANGC%" irradiancecube.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry vertexMain -entry fragmentMain -o ../Cache/Shaders/irradiancecube.spv
 "%SLANGC%" prefilterenvmap.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry vertexMain -entry fragmentMain -o ../Cache/Shaders/prefilterenvmap.spv
 "%SLANGC%" normaldebug.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry vertexMain -entry geometryMain -entry fragmentMain -o ../Cache/Shaders/normaldebug.spv
-"%SLANGC%" pbr_ray_query_shadows.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry vertexMain -entry fragmentMain -o ../Cache/Shaders/pbr_ray_query_shadows.spv
+"%SLANGC%" pbr_ray_query_shadows.slang -target spirv -profile spirv_1_6 -capability spvRayQueryKHR -emit-spirv-directly -fvk-use-entrypoint-name -entry vertexMain -entry fragmentMain -o ../Cache/Shaders/pbr_ray_query_shadows.spv
 "%SLANGC%" collider_lines.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry vertexMain -entry fragmentMain -o ../Cache/Shaders/collider_lines.spv
 "%SLANGC%" transparent.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry vertexMain -entry fragmentMain -o ../Cache/Shaders/transparent.spv
 "%SLANGC%" transparency_resolve.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry vertexMain -entry resolveMain -o ../Cache/Shaders/transparency_resolve.spv
@@ -41,7 +41,7 @@ if not exist "%SLANGC%" (
 "%SLANGC%" particle_finalize_simulation.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry computeFinalizeSimulate -o ../Cache/Shaders/particle_finalize_simulation.spv
 "%SLANGC%" particle_draw.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry vertexMain -entry fragmentMain -o ../Cache/Shaders/particle_draw.spv
 "%SLANGC%" skinning.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry computeMain -o ../Cache/Shaders/skinning.spv
-"%SLANGC%" grass.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry taskMain -entry meshMain -entry fragmentMain -o ../Cache/Shaders/grass.spv
+"%SLANGC%" grass.slang -target spirv -profile spirv_1_6 -capability spvGroupNonUniform -capability spvGroupNonUniformBallot -emit-spirv-directly -fvk-use-entrypoint-name -entry taskMain -entry meshMain -entry fragmentMain -o ../Cache/Shaders/grass.spv
 "%SLANGC%" ui.slang -target spirv -profile spirv_1_6 -emit-spirv-directly -fvk-use-entrypoint-name -entry vertexMain -entry fragmentMain -o ../Cache/Shaders/ui.spv
 
 PAUSE

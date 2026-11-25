@@ -171,6 +171,14 @@ line to `LastKnownPosition`. It is observation-only and never mutates AI state.
 Line colours come from the per-vertex `LineVertex::Color` attribute; the shared
 line shader already consumes it.
 
+The line overlay, `normaldebug`, and the grass LOD debug tint all write flat
+display-referred colours into `ColorImage`, which is linear HDR and gets
+multiplied by `lightingParams.x` in `tonemapping_resolve`. They therefore scale
+their colour by `common.slang::DebugColorIntensity(GlobalLighting)`; without it
+authored 0..1 colours land around 1e-5 and tone map to black. Any new unlit
+debug/overlay draw that targets `ColorImage` must do the same (or render after
+tonemapping into `FinalImage` like the game UI).
+
 When FSR3 is active, the spatial anti-aliasing pass is skipped and FSR3
 consumes the pre-AA HDR resolve so its internal temporal history receives the
 original jittered samples. Native presentation continues to use the
@@ -1290,7 +1298,11 @@ serialized but unused by the shader.
 normals, `SV_IsFrontFace` plus a view-facing correction, two-sided wrapped sun
 lighting, backlight transmission, CSM shadows, irradiance IBL, a subtle sun
 sheen and specular IBL, then fades distant blades toward the field's base
-color.
+color. The `enableDebugLODColoring` specialization (a second fragment shader
+object selected by `GrassSystem::SetDebugLODColoring`) replaces shading with a
+flat LOD tint. That tint is written into the linear HDR scene target, so it is
+scaled by `common.slang::DebugColorIntensity`; without that compensation the
+exposure applied in `tonemapping_resolve` crushes authored 1.0 colors to black.
 Grass receives shadows but does not cast them, and local point lights are not
 sampled because the grass set does not expose the Forward+ cluster grid/indices;
 the shared light buffer and point-shadow cube array are bound for future use.

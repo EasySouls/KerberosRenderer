@@ -702,12 +702,17 @@ FragmentOut fragmentMain(VertexOut input, bool isFrontFace : SV_IsFrontFace)
 
     if (enableDebugLODColoring != 0)
     {
-        if (input.lod == 0)
-            output.color = float4(1.0, 0.0, 0.0, 1.0);
-        else if (input.lod == 1)
-            output.color = float4(0.0, 1.0, 0.0, 1.0);
+        const float debugIntensity = DebugColorIntensity(GlobalLightingData);
+
+        float3 lodColor;
+        if (input.lod < 0.5)
+            lodColor = float3(1.0, 0.0, 0.0);
+        else if (input.lod < 1.5)
+            lodColor = float3(0.0, 1.0, 0.0);
         else
-            output.color = float4(0.0, 0.0, 1.0, 1.0);
+            lodColor = float3(0.0, 0.0, 1.0);
+
+        output.color = float4(lodColor * debugIntensity, 1.0);
         return output;
     }
 

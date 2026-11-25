@@ -131,7 +131,7 @@ public:
 	                const GrassFrameResources& frameResources);
 
 	/// Selects the fragment shader object with enableDebugLODColoring specialized to 1.
-	void SetDebugLODColoring(bool enabled) { m_DebugLODColoring = enabled; }
+	void SetDebugLODColoring(const bool enabled) { m_DebugLODColoring = enabled; }
 
 private:
     void CreateInteractorsBuffers();
@@ -152,7 +152,6 @@ private:
 
 	void Cleanup();
 
-private:
 	struct FieldGPU
 	{
 		GrassFieldFootprint Footprint;
@@ -170,7 +169,8 @@ private:
 	void WriteFieldDescriptors(FieldGPU& field,
 	                           uint32_t frameSlot,
 	                           const GrassFrameResources& frameResources) const;
-
+    
+private:
 	DescriptorAllocator* m_DescriptorAllocator = nullptr;
 
 	bool m_Supported = false;

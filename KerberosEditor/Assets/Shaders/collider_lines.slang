@@ -21,6 +21,9 @@ struct PSOutput
 [[vk::binding(0, 0)]]
 ConstantBuffer<SceneData> scene;
 
+[[vk::binding(1, 0)]]
+ConstantBuffer<GlobalLighting> globalLighting;
+
 [shader("vertex")]
 VSOutput vertexMain(VSInput input)
 {
@@ -33,8 +36,10 @@ VSOutput vertexMain(VSInput input)
 [shader("fragment")]
 PSOutput fragmentMain(VSOutput input)
 {
+    const float colorIntensity = DebugColorIntensity(globalLighting);
+
     PSOutput output;
-    output.Color = float4(input.Color, 1.0);
+    output.Color = float4(input.Color * colorIntensity, 1.0);
     output.Reactive = 1.0;
     return output;
 }

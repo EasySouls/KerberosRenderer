@@ -21,6 +21,9 @@ struct GSOutput
 [[vk::binding(0)]]
 ConstantBuffer<SceneData> scene;
 
+[[vk::binding(1)]]
+ConstantBuffer<GlobalLighting> globalLighting;
+
 [[vk::binding(2)]]
 ConstantBuffer<PerObject> perObject;
 
@@ -61,5 +64,6 @@ void geometryMain(triangle VSOutput input[3], inout LineStream<GSOutput> outStre
 [shader("fragment")]
 float4 fragmentMain(GSOutput input)
 {
-    return float4(input.Color, 1.0);
+    const float colorIntensity = DebugColorIntensity(globalLighting);
+    return float4(input.Color * colorIntensity, 1.0);
 }

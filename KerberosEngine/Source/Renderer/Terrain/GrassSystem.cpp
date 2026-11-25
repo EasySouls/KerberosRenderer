@@ -127,7 +127,7 @@ void GrassSystem::RecordDraw(const vk::raii::CommandBuffer& cmd,
 		? *m_DebugFragShader
 		: *m_FragShader;
 
-	const std::array stages = {
+    constexpr std::array stages = {
 		vk::ShaderStageFlagBits::eTaskEXT,
 		vk::ShaderStageFlagBits::eMeshEXT,
 		vk::ShaderStageFlagBits::eFragment
@@ -384,10 +384,7 @@ void GrassSystem::InitShaderObjects()
 	m_FragShader = std::move(shaders[2]);
 	context.SetObjectDebugName(m_FragShader, "Grass Fragment Shader");
 
-	// Shader objects take specialization constants at creation time, unlike
-	// pipeline layouts. Keep a second fragment object with LOD debug coloring
-	// enabled and select it at draw time.
-	const uint32_t enableDebugLODColoring = 1;
+    constexpr uint32_t enableDebugLODColoring = 1;
 	constexpr vk::SpecializationMapEntry debugMapEntry{
 		.constantID = 0,
 		.offset = 0,
