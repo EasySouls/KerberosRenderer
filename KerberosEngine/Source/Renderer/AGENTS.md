@@ -351,11 +351,23 @@ buffers so the compute -> fragment barrier is generated automatically; the
 buffers are non-owning imports and `ClusterCounters` is not in the graph (it is
 reset and consumed inside the culling pass only).
 
-Current state: the culling pass builds the grid, but `pbrtextured`,
-`pbr_ray_query_shadows`, and `transparent` still loop `scene.lightCount`. The
-cluster lookups described above are the intended replacement; until those
-shaders are converted the clustered path has no visual effect and must not be
-described as active lighting.
+Current state: the culling pass builds the grid, and `pbrtextured`,
+`pbr_ray_query_shadows`, and `transparent` consume it. Each of those shaders
+builds `ClusterParams` with `MakeClusterParams(scene)`, branches on
+`ClusterEnabled(...)`, and iterates only the cluster's compacted light range:
+`ClusterIndex` -> `ClusterLightRange` -> `clusterLightIndices[range.x + i]` ->
+`sceneLights[...]`. The `else` branch keeps the full `min(scene.lightCount,
+MaxLights)` loop, so a device or a frame without a cluster grid still lights
+correctly.
+
+`Renderer` writes `SceneUniformData.clusterGridSize` as
+`{tilesX, tilesY, slices, lightCount}` and sets `slices = 0` whenever
+`UseClusteredLighting` is off or the grid is invalid
+(`clusterGridValid`/`ClusteredLightingActiveThisFrame`). That zero is the
+shader-side enable flag (`ClusterEnabled` requires `slices > 0` and non-zero
+tile counts), so the CPU pass gating and the fragment branch always agree.
+Keep the `ClusterEnabled` guard before reading `clusterGrid`/`clusterLightIndices`;
+a non-clustered frame leaves those buffers unused and must not be indexed.
 
 ## Point and omni shadows
 
