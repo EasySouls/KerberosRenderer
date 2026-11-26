@@ -51,6 +51,9 @@ namespace Kerberos
 		virtual float GetMoveSpeed() const = 0;
 		virtual void SetMoveSpeed(float speed) = 0;
 
+		virtual float GetFov() const = 0;
+		virtual void SetFov(float fov) = 0;
+
 		void SetIsInputBlocked(const bool isInputBlocked) { m_IsInputBlocked = isInputBlocked; }
 
 		virtual const glm::mat4 &GetViewMatrix(Handedness handedness = Handedness::Right) const = 0;

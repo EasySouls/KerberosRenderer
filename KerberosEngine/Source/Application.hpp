@@ -15,12 +15,19 @@
 #include <filesystem>
 #include <future>
 #include <thread>
+#include <cstdint>
+#include <optional>
 
 
 struct GLFWwindow;
 
 namespace Kerberos
 {
+	namespace Automation
+	{
+		class RemoteControlServer;
+	}
+
 	struct ApplicationCommandLineArgs
 	{
 		int Count = 0;
@@ -34,8 +41,18 @@ namespace Kerberos
 		std::string Name = "Kerberos Application";
 		std::filesystem::path WorkingDirectory;
 		std::filesystem::path EngineRoot;
+		std::filesystem::path StartupProjectPath;
 		ApplicationCommandLineArgs CommandLineArgs;
 		bool Headless = false;
+
+		/// Enables the runtime automation control server when non-zero. The
+		/// server always binds to IPv4 loopback.
+		std::uint16_t AutomationPort = 0;
+		std::filesystem::path AutomationPortFile;
+
+		/// Optional swapchain override for measurements. When unset, the
+		/// context prefers mailbox and falls back to FIFO.
+		std::optional<vk::PresentModeKHR> PresentModeOverride;
 	};
 
 	class Application
@@ -75,6 +92,11 @@ namespace Kerberos
 		AudioManager* GetAudioManager() const { return m_AudioManager.get(); }
 		const ApplicationSpecification& GetSpecification() const { return m_Specification; }
 
+		Automation::RemoteControlServer* GetAutomationServer() const { return m_AutomationServer.get(); }
+
+		void SetFixedDeltaTime(std::optional<float> fixedDeltaTime) { m_FixedDeltaTime = fixedDeltaTime; }
+		std::optional<float> GetFixedDeltaTime() const { return m_FixedDeltaTime; }
+
 	private:
 		void ExecuteMainThreadQueue();
 		void ExecuteGPUUploadQueue();
@@ -87,6 +109,8 @@ namespace Kerberos
 		GLFWwindow* m_Window;
 		Owner<VulkanContext> m_VulkanContext;
 		Owner<AudioManager> m_AudioManager;
+		Owner<Automation::RemoteControlServer> m_AutomationServer;
+		std::optional<float> m_FixedDeltaTime;
 
 		std::vector<Owner<Layer>> m_Layers;
 		float m_LastFrameTime = 0.0f;

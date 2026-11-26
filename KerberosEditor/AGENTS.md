@@ -17,6 +17,52 @@ uploads, records/submits/presents Vulkan work, and advances frames.
 `EditorLayer::OnAttach`, `OnUpdate`, `OnImGuiRender`, and event handlers are
 the primary editor lifecycle points.
 
+## Runtime automation
+
+`Application` owns the optional `Automation::RemoteControlServer` when
+`ApplicationSpecification::AutomationPort` is non-zero. The server binds to
+`127.0.0.1`, transports newline-delimited JSON, and executes every handler on
+the main thread through `Application::SubmitToMainThreadQueue`. It writes a
+port file (`pid`, actual port, build, working directory) when listening and
+removes it on stop. `KerberosEditorApplication.cpp` parses `--project`,
+`--automation`, `--automation-port`, `--automation-port-file` and `--headless`;
+automation launches require an explicit existing project and never fall back to
+a file dialog or project creation.
+
+Engine-level commands (`app.info`, `app.quit`, `app.fixed_timestep`,
+`settings.*`, `profiler.snapshot`) live in
+`KerberosEngine/Source/Automation/AutomationCommands.*`. Editor commands
+(`scene.*`, `camera.*`, `viewport.*`, `benchmark.*`) live in
+`KerberosEditor/Source/Automation/EditorAutomation.*`; it is a friend of
+`EditorLayer` so it can reuse the real scene/camera/mode lifecycle rather than
+duplicating it. Keep new command handlers on the main thread; a handler must not
+assume it runs during idle time.
+
+`Automation::BenchmarkController` owns one benchmark run: it applies scene,
+camera, settings, optional fixed delta time and optional render-size override,
+waits `settleFrames`, discards `warmupFrames`, samples `sampleFrames` completed
+frames through `Profiling::FrameMetrics`, writes per-frame CSV, aggregates
+statistics, then restores the previous settings/fixed timestep/viewport
+override. Settings are snapshotted before the run. During Sampling the editor
+camera input and mouse picking are locked. Benchmark `mode` is edit, simulate
+or play; Play requires a primary camera and camera overrides are ignored.
+
+`EditorLayer::m_RenderSizeOverride` pins the logical render size independently
+of the ImGui viewport area (used by `viewport.set`); the viewport image and
+input mapping keep using the real viewport size. `EditorLayer::ComputeSceneBounds`
+provides the mesh AABB used by `scene.bounds`, `camera.frame` and auto-framed
+benchmark cameras.
+
+Renderer settings exposed to automation are registered by
+`RegisterRendererSettings` at the end of `Renderer::Init`. Add new settings
+there (or in the owning subsystem) rather than inventing a second config path;
+`settings.list` is the discovery surface for agents and the debug UI continues
+to read the same globals.
+
+Use `docs/Benchmarking.md` and the `kerberos-benchmark` skill for the driver,
+config schema, metrics and validation. Never treat a Debug build as a
+representative measurement.
+
 The working directory is changed to the project directory before renderer and
 shader initialization. Do not add path assumptions that bypass this project
 root convention.

@@ -1,0 +1,76 @@
+﻿{
+    "name":  "thesis-baseline",
+    "startedAt":  "2026-11-26T18:59:57.8448411+01:00",
+    "finishedAt":  "2026-11-26T19:02:53.5411923+01:00",
+    "configPath":  "C:\\Development\\KerberosRenderer\\Benchmarks\\configs\\thesis-baseline.json",
+    "repoRoot":  "C:\\Development\\KerberosRenderer",
+    "project":  "C:\\Development\\KerberosRenderer\\KerberosEditor\\TestProject.kbrproj",
+    "executable":  "C:\\Development\\KerberosRenderer\\out\\build\\vs2026\\KerberosEditor\\Release\\KerberosEditor.exe",
+    "preset":  "vs2026-release",
+    "configuration":  "Release",
+    "gitCommit":  "111b2077597dd9995fd18bbe131b037b74ca4998",
+    "gitDirty":  true,
+    "host":  {
+                 "cpu":  "AMD Ryzen 5 5600H with Radeon Graphics         ",
+                 "gpu":  [
+                             "AMD Radeon(TM) Graphics",
+                             "NVIDIA GeForce RTX 3050 Laptop GPU"
+                         ],
+                 "os":  "Microsoft Windows 11 Pro",
+                 "powershell":  "5.1.26100.9818"
+             },
+    "app":  {
+                "api_version":  "1.4.357",
+                "application":  "Kerberos Editor",
+                "automation_port":  64600,
+                "build":  "Release",
+                "descriptor_buffers":  true,
+                "device":  "NVIDIA GeForce RTX 3050 Laptop GPU",
+                "device_type":  "DiscreteGpu",
+                "driver_version":  2605318144,
+                "engine_root":  "C:/Development/KerberosRenderer/KerberosEditor",
+                "fixed_delta_time":  null,
+                "frame_count":  1,
+                "gpu_timings_supported":  true,
+                "mesh_shaders_supported":  true,
+                "output_size":  [
+                                    1280.0,
+                                    720.0
+                                ],
+                "point_shadows_supported":  true,
+                "present_mode":  "Immediate",
+                "project":  "C:/Development/KerberosRenderer/KerberosEditor/TestProject.kbrproj",
+                "ray_tracing_supported":  true,
+                "render_size":  [
+                                    752.0,
+                                    423.0
+                                ],
+                "swapchain_extent":  [
+                                         1920,
+                                         991
+                                     ],
+                "timestamp_period_ns":  1.0,
+                "vram_budget_mb":  16864.279296875,
+                "vram_used_mb":  1318.87109375,
+                "window_size":  [
+                                    1920,
+                                    991
+                                ],
+                "working_directory":  "C:/Development/KerberosRenderer/KerberosEditor"
+            },
+    "resolution":  [
+                       1920,
+                       1080
+                   ],
+    "requestedPresentMode":  "immediate",
+    "mode":  "edit",
+    "warmupFrames":  120,
+    "sampleFrames":  600,
+    "settleFrames":  8,
+    "repeats":  3,
+    "sceneCount":  2,
+    "variantCount":  5,
+    "warnings":  [
+
+                 ]
+}

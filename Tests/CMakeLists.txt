@@ -2,6 +2,7 @@ include(GoogleTest)
 
 add_executable(KerberosEngineTests
     AIDebugTests.cpp
+    AutomationTests.cpp
     AIPerceptionDebugTests.cpp
     AITests.cpp
     AIStateTreeDocumentTests.cpp

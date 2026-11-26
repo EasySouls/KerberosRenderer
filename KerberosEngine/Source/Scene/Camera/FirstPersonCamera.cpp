@@ -23,34 +23,34 @@ namespace Kerberos
 	{
 		KBR_TRACY_FUNCTION();
 
-		if (IsInputBlocked())
-			return;
-
-		const bool forward = Input::IsKeyPressed(Key::W);
-		const bool backward = Input::IsKeyPressed(Key::S);
-		const bool left = Input::IsKeyPressed(Key::A);
-		const bool right = Input::IsKeyPressed(Key::D);
-
-		if (forward || backward || left || right)
+		if (!IsInputBlocked())
 		{
-			const glm::vec3 forwardDir = GetForward();
-			const glm::vec3 rightDir = GetRight();
+			const bool forward = Input::IsKeyPressed(Key::W);
+			const bool backward = Input::IsKeyPressed(Key::S);
+			const bool left = Input::IsKeyPressed(Key::A);
+			const bool right = Input::IsKeyPressed(Key::D);
 
-			glm::vec3 movement(0.0f);
-			if (forward)
-				movement += forwardDir;
-			if (backward)
-				movement -= forwardDir;
-			if (left)
-				movement -= rightDir;
-			if (right)
-				movement += rightDir;
-
-			if (glm::length(movement) > 0.0f)
+			if (forward || backward || left || right)
 			{
-				movement = glm::normalize(movement);
-				m_Position += movement * m_MoveSpeed * deltaTime;
-				m_ViewDirty = true;
+				const glm::vec3 forwardDir = GetForward();
+				const glm::vec3 rightDir = GetRight();
+
+				glm::vec3 movement(0.0f);
+				if (forward)
+					movement += forwardDir;
+				if (backward)
+					movement -= forwardDir;
+				if (left)
+					movement -= rightDir;
+				if (right)
+					movement += rightDir;
+
+				if (glm::length(movement) > 0.0f)
+				{
+					movement = glm::normalize(movement);
+					m_Position += movement * m_MoveSpeed * deltaTime;
+					m_ViewDirty = true;
+				}
 			}
 		}
 
@@ -159,6 +159,18 @@ namespace Kerberos
 	void FirstPersonCamera::SetMoveSpeed(const float speed) 
 	{
 		m_MoveSpeed = speed;
+	}
+
+	float FirstPersonCamera::GetFov() const
+	{
+		return m_Fov;
+	}
+
+	void FirstPersonCamera::SetFov(const float fov)
+	{
+		m_Fov = fov;
+		m_ProjectionDirty = true;
+		UpdateProjection();
 	}
 
 	const glm::mat4& FirstPersonCamera::GetViewMatrix(const Handedness handedness) const

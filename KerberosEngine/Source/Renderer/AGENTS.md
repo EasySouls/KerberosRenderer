@@ -681,6 +681,32 @@ while Debug builds read `Assets/Cache/Shaders/Debug`; because batch-produced
 artifacts have no `.deps` manifest, the first runtime load recompiles them once
 and writes the manifest.
 
+## Runtime automation and frame metrics
+
+The benchmark automation surface is registered by `RegisterRendererSettings`
+(`Renderer/RendererSettings.*`) at the end of `Renderer::Init`. It wraps the
+existing `Renderer::Get*()` globals in `Automation::SettingsRegistry`; do not
+add a parallel settings store or cache values, because the editor Debug window
+and automation must observe the same state. The registry supplies typed ranges,
+enum labels, defaults and device-availability reasons (`IsRayTracingSupported`,
+`IsPointShadowSupported`). New renderer toggles should be registered there when
+they are useful for experiments.
+
+`Profiling::FrameMetrics` is an opt-in, allocation-free-per-scope CPU timer used
+by benchmark runs. `Application` brackets the frame phases, `VulkanContext`
+brackets fence wait/acquire/record/submit, `Renderer::RenderScene` measures the
+CPU scene-render queue, and `FrameMetrics::EndFrame` copies the latest resolved
+`GPUTimings`, render/pipeline statistics and VRAM budget. `GPUTimings` still
+comes from the existing timestamp query pool; `GetLatestGPUTimingsFrame`
+reports the frame the values belong to because they lag by
+`VulkanContext::MaxFramesInFlight`. `SupportsGPUTimings` is the preflight gate.
+Keep the per-frame GPU query invariant: skipped passes still need
+`WriteMissingGPUTimestamps` so the pool resolves.
+
+The metrics types (`GPUTimings`, `RenderStatistics`, `PipelineStatistics`) live
+in `Renderer/RendererMetricsTypes.hpp` so profiling code can include them
+without pulling in the whole renderer/Scene header graph.
+
 ## Validation and diagnostics
 
 Use:

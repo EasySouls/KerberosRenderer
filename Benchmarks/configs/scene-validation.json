@@ -1,0 +1,66 @@
+﻿{
+    "schema":  1,
+    "name":  "scene-validation",
+    "project":  "KerberosEditor/TestProject.kbrproj",
+    "executable":  "out/build/vs2026/KerberosEditor/Release/KerberosEditor.exe",
+    "mode":  "edit",
+    "resolution":  [
+                       1280,
+                       720
+                   ],
+    "warmupFrames":  20,
+    "sampleFrames":  45,
+    "settleFrames":  4,
+    "repeats":  1,
+    "reloadScene":  true,
+    "variants":  [
+                     {
+                         "name":  "baseline",
+                         "settings":  {
+
+                                      }
+                     }
+                 ],
+    "scenes":  [
+                   {
+                       "name":  "grass-demo",
+                       "path":  "Scenes/GrassDemo.kerberos",
+                       "camera":  {
+                                      "mode":  "auto",
+                                      "direction":  [
+                                                        1.0,
+                                                        0.55,
+                                                        1.0
+                                                    ],
+                                      "padding":  1.25
+                                  }
+                   },
+                   {
+                       "name":  "example",
+                       "path":  "Scenes/Example.kerberos",
+                       "camera":  {
+                                      "mode":  "auto",
+                                      "direction":  [
+                                                        1.0,
+                                                        0.55,
+                                                        1.0
+                                                    ],
+                                      "padding":  1.25
+                                  }
+                   },
+                   {
+                       "name":  "prefab-test",
+                       "path":  "Scenes/PrefabTest.kerberos",
+                       "camera":  {
+                                      "mode":  "auto",
+                                      "direction":  [
+                                                        1.0,
+                                                        0.55,
+                                                        1.0
+                                                    ],
+                                      "padding":  1.25
+                                  }
+                   }
+               ],
+    "presentMode":  "immediate"
+}

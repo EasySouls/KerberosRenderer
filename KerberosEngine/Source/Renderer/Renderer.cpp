@@ -15,6 +15,7 @@
 #include "DescriptorAllocator.hpp"
 #include "GraphicsPipeline.hpp"
 #include "Renderer/Terrain/GrassSystem.hpp"
+#include "RendererSettings.hpp"
 #include "MaterialRegistry.hpp"
 #include "ModelLoader.hpp"
 #include "ParticleSystem.hpp"
@@ -30,6 +31,7 @@
 #include "Material.hpp"
 #include "VulkanContext.hpp"
 #include "Profiling/Profilers.hpp"
+#include "Profiling/FrameMetrics.hpp"
 #include "Profiling/TracyGpuInstrumentation.hpp"
 #include "Upscaling/FSR/FSR3Upscaler.hpp"
 #include "Upscaling/Native/NativeUpscaler.hpp"
@@ -793,6 +795,7 @@ struct RendererData
     float GPUTimestampPeriodNanoseconds = 0.0f;
     bool SupportsGPUTimestamps = false;
     GPUTimings LatestGPUTimings{};
+    uint64_t LatestGPUTimingsFrame = 0;
     RenderStatistics LatestRenderStatistics{};
 
     bool SupportsPipelineStatistics = false;
@@ -927,6 +930,8 @@ void Renderer::Init()
 
     UIFontLibrary::Get().Initialize(&s_Data->TextureManager);
     s_Data->UIRender.Init(s_Data->TextureManager, s_Data->FinalImage.Format);
+
+    RegisterRendererSettings();
 }
 
 void Renderer::Shutdown()
@@ -1016,6 +1021,7 @@ void Renderer::RenderScene(
     const float farPlane)
 {
     KBR_TRACY_FUNCTION();
+    KBR_FRAME_SCOPE(Profiling::FrameScope::SceneRenderQueue);
 
     KBRAssert(!s_Data->PendingRender.IsValid, "Scene has already been queued for rendering!");
 
@@ -4631,6 +4637,16 @@ GPUTimings Renderer::GetLatestGPUTimings()
     return s_Data->LatestGPUTimings;
 }
 
+uint64_t Renderer::GetLatestGPUTimingsFrame()
+{
+    return s_Data->LatestGPUTimingsFrame;
+}
+
+bool Renderer::SupportsGPUTimings()
+{
+    return s_Data != nullptr && s_Data->SupportsGPUTimestamps;
+}
+
 RenderStatistics Renderer::GetLatestRenderStatistics()
 {
     return s_Data->LatestRenderStatistics;
@@ -4752,7 +4768,12 @@ void Renderer::ResolveGPUTimings(const uint32_t frameIndex)
     s_Data->LatestGPUTimings.GameUIPassMilliseconds =
         toMilliseconds(GPUTimestampQuery::GameUIPassBegin, GPUTimestampQuery::GameUIPassEnd);
     s_Data->LatestGPUTimings.IsValid = true;
-    
+
+    const uint32_t currentFrameCount = VulkanContext::Get().GetFrameCount();
+    s_Data->LatestGPUTimingsFrame = currentFrameCount >= VulkanContext::MaxFramesInFlight
+        ? currentFrameCount - VulkanContext::MaxFramesInFlight
+        : 0;
+
     GatherProfilingDataFromGPUTimestamps(s_Data->LatestGPUTimings);
 }
 

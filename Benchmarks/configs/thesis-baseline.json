@@ -1,0 +1,79 @@
+﻿{
+    "schema":  1,
+    "name":  "thesis-baseline",
+    "project":  "KerberosEditor/TestProject.kbrproj",
+    "executable":  "out/build/vs2026/KerberosEditor/Release/KerberosEditor.exe",
+    "mode":  "edit",
+    "resolution":  [
+                       1920,
+                       1080
+                   ],
+    "warmupFrames":  120,
+    "sampleFrames":  600,
+    "settleFrames":  8,
+    "repeats":  3,
+    "reloadScene":  true,
+    "variants":  [
+                     {
+                         "name":  "baseline",
+                         "settings":  {
+
+                                      }
+                     },
+                     {
+                         "name":  "no-gtao",
+                         "settings":  {
+                                          "renderer.gtao.enabled":  false
+                                      }
+                     },
+                     {
+                         "name":  "no-point-shadows",
+                         "settings":  {
+                                          "renderer.point_shadows.enabled":  false
+                                      }
+                     },
+                     {
+                         "name":  "fsr3-quality",
+                         "settings":  {
+                                          "renderer.upscaling.mode":  "fsr3",
+                                          "renderer.upscaling.quality":  "quality"
+                                      }
+                     },
+                     {
+                         "name":  "native-smaa",
+                         "settings":  {
+                                          "renderer.upscaling.mode":  "native",
+                                          "renderer.aa_mode":  "smaa"
+                                      }
+                     }
+                 ],
+    "scenes":  [
+                   {
+                       "name":  "grass-demo",
+                       "path":  "Scenes/GrassDemo.kerberos",
+                       "camera":  {
+                                      "mode":  "auto",
+                                      "direction":  [
+                                                        1.0,
+                                                        0.55,
+                                                        1.0
+                                                    ],
+                                      "padding":  1.25
+                                  }
+                   },
+                   {
+                       "name":  "prefab-test",
+                       "path":  "Scenes/PrefabTest.kerberos",
+                       "camera":  {
+                                      "mode":  "auto",
+                                      "direction":  [
+                                                        1.0,
+                                                        0.55,
+                                                        1.0
+                                                    ],
+                                      "padding":  1.25
+                                  }
+                   }
+               ],
+    "presentMode":  "immediate"
+}

@@ -48,3 +48,16 @@ The project fixture is `KerberosEditor\TestProject.kbrproj`; keep it and its
 
 Set `-DKBR_BUILD_TESTS=OFF` when configuring a build that should not fetch or
 build the GoogleTest target.
+
+## Automated benchmarks
+
+Runtime benchmark automation and the PowerShell driver are documented in
+`docs/Benchmarking.md`. A quick validation run is:
+
+```powershell
+cmake --build --preset vs2026-release --target KerberosEditor
+.\Scripts\Benchmark\Run-Benchmark.ps1 -Config Benchmarks\configs\smoke.json
+```
+
+Use `KerberosEngineTests --gtest_filter=SettingsRegistry*:MetricStats*` for the
+automation unit tests.

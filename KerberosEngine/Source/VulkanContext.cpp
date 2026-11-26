@@ -1,5 +1,7 @@
 #include "VulkanContext.hpp"
 
+#include "Profiling/FrameMetrics.hpp"
+
 #include "Renderer/Textures/Texture.hpp"
 #include "Renderer/Renderer.hpp"
 #include "Profiling/Profilers.hpp"
@@ -280,8 +282,10 @@ namespace Kerberos
 
 	VulkanContext* VulkanContext::s_Instance = nullptr;
 
-	VulkanContext::VulkanContext(GLFWwindow* window)
+	VulkanContext::VulkanContext(GLFWwindow* window,
+								 const std::optional<vk::PresentModeKHR> presentModeOverride)
 		: m_Window(window)
+		, m_PresentModeOverride(presentModeOverride)
 	{
 		KBR_TRACY_FUNCTION();
 
@@ -339,27 +343,39 @@ namespace Kerberos
 	void VulkanContext::Draw()
 	{
 		KBR_TRACY_FUNCTION();
-		const vk::Result fenceResult = m_Device.waitForFences(*m_InFlightFences[m_FrameIndex], vk::True, std::numeric_limits<uint64_t>::max());
-		if (fenceResult != vk::Result::eSuccess)
+
 		{
-			throw std::runtime_error("failed to wait for fence!");
+			KBR_FRAME_SCOPE(Profiling::FrameScope::VkWaitFences);
+			const vk::Result fenceResult = m_Device.waitForFences(*m_InFlightFences[m_FrameIndex], vk::True, std::numeric_limits<uint64_t>::max());
+			if (fenceResult != vk::Result::eSuccess)
+			{
+				throw std::runtime_error("failed to wait for fence!");
+			}
 		}
 
-		auto [result, imageIndex] = m_SwapChain.acquireNextImage(std::numeric_limits<uint64_t>::max(), *m_PresentCompleteSemaphores[m_FrameIndex], nullptr);
-		if (result == vk::Result::eErrorOutOfDateKHR) {
-			RecreateSwapchain();
-			return;
-		}
-		if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR) {
-			throw std::runtime_error("failed to acquire swap chain image!");
+		uint32_t imageIndex = 0;
+		{
+			KBR_FRAME_SCOPE(Profiling::FrameScope::VkAcquire);
+			auto [result, acquiredImageIndex] = m_SwapChain.acquireNextImage(std::numeric_limits<uint64_t>::max(), *m_PresentCompleteSemaphores[m_FrameIndex], nullptr);
+			if (result == vk::Result::eErrorOutOfDateKHR) {
+				RecreateSwapchain();
+				return;
+			}
+			if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR) {
+				throw std::runtime_error("failed to acquire swap chain image!");
+			}
+			imageIndex = acquiredImageIndex;
 		}
 		m_CurrentImageIndex = imageIndex;
 
 		m_Device.resetFences(*m_InFlightFences[m_FrameIndex]);
 
-		m_CommandBuffers[m_FrameIndex].reset();
-		SetObjectDebugName(m_CommandBuffers[m_FrameIndex], "Render CommandBuffer " + std::to_string(m_FrameIndex));
-		RecordCommandBuffer(m_CurrentImageIndex);
+		{
+			KBR_FRAME_SCOPE(Profiling::FrameScope::VkRecord);
+			m_CommandBuffers[m_FrameIndex].reset();
+			SetObjectDebugName(m_CommandBuffers[m_FrameIndex], "Render CommandBuffer " + std::to_string(m_FrameIndex));
+			RecordCommandBuffer(m_CurrentImageIndex);
+		}
 
 		vk::PipelineStageFlags waitDestinationStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput);
 
@@ -395,7 +411,10 @@ namespace Kerberos
 			.pSignalSemaphores = signalSemaphores.data()
 		};
 
-		m_GraphicsQueue.submit(submitInfo, *m_InFlightFences[m_FrameIndex]);
+		{
+			KBR_FRAME_SCOPE(Profiling::FrameScope::VkSubmit);
+			m_GraphicsQueue.submit(submitInfo, *m_InFlightFences[m_FrameIndex]);
+		}
 
 		// Refrech the memory budget info
 		// In the future it might be enough to call this from the client, since we do not need to update the memory budget info every frame,
@@ -1581,8 +1600,19 @@ namespace Kerberos
 		return availableFormats[0];
 	}
 
-	static vk::PresentModeKHR ChooseSwapPresentMode(const std::vector<vk::PresentModeKHR>& availablePresentModes)
+	static vk::PresentModeKHR ChooseSwapPresentMode(
+		const std::vector<vk::PresentModeKHR>& availablePresentModes,
+		const std::optional<vk::PresentModeKHR> preferredPresentMode)
 	{
+		if (preferredPresentMode)
+		{
+			if (std::ranges::find(availablePresentModes, *preferredPresentMode) != availablePresentModes.end())
+				return *preferredPresentMode;
+
+			Log::CoreWarn("Requested present mode {} is not available; falling back.",
+						  vk::to_string(*preferredPresentMode));
+		}
+
 		for (const auto& availablePresentMode : availablePresentModes) {
 			if (availablePresentMode == vk::PresentModeKHR::eMailbox) {
 				return availablePresentMode;
@@ -1625,7 +1655,8 @@ namespace Kerberos
 		}
 		m_ImageCount = imageCount;
 
-		const vk::PresentModeKHR presentMode = ChooseSwapPresentMode(m_PhysicalDevice.getSurfacePresentModesKHR(m_Surface));
+		const vk::PresentModeKHR presentMode = ChooseSwapPresentMode(m_PhysicalDevice.getSurfacePresentModesKHR(m_Surface), m_PresentModeOverride);
+		m_PresentMode = presentMode;
 
 		const vk::SwapchainCreateInfoKHR swapChainCreateInfo{
 			.flags = vk::SwapchainCreateFlagsKHR(),

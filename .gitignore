@@ -386,3 +386,7 @@ KerberosRenderer_ShutdownProfile.json
 
 # imgui-node-editor file
 KerberosEditor/NodeEditor.json
+
+# Automation benchmark artifacts
+Benchmarks/results/
+Benchmarks/runtime/

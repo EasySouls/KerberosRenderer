@@ -14,6 +14,9 @@
 #include "Renderer/Renderer.hpp"
 #include "Scripting/ScriptEngine.hpp"
 #include "Profiling/Profilers.hpp"
+#include "Profiling/FrameMetrics.hpp"
+#include "Automation/AutomationCommands.hpp"
+#include "Automation/RemoteControlServer.hpp"
 
 #include <GLFW/glfw3.h>
 
@@ -38,9 +41,15 @@ extern "C"
 namespace Kerberos
 {
 	Application* Application::s_Instance = nullptr;
+	static bool s_ShuttingDown = false;
 
 	static void GLFWErrorCallback(const int error, const char* description)
 	{
+		// GLFW 65537 ("not initialized") is emitted by the ImGui platform-window
+		// teardown after glfwTerminate, it is expected during shutdown.
+		if (s_ShuttingDown && error == 65537)
+			return;
+
 		Log::CoreError("GLFW Error ({0}): {1}", error, description);
 	}
 
@@ -232,15 +241,33 @@ namespace Kerberos
 			app.OnEvent(event);
 		});
 
-		m_VulkanContext = CreateOwner<VulkanContext>(m_Window);
+		m_VulkanContext = CreateOwner<VulkanContext>(m_Window, m_Specification.PresentModeOverride);
 
 		Renderer::Init();
 		ScriptEngine::Init();
+
+		if (m_Specification.AutomationPort != 0)
+		{
+			m_AutomationServer = CreateOwner<Automation::RemoteControlServer>(
+				m_Specification.AutomationPort,
+				m_Specification.AutomationPortFile,
+				[this](std::function<void()> function)
+				{
+					SubmitToMainThreadQueue(function);
+				});
+			Automation::RegisterAutomationCommands(*m_AutomationServer);
+		}
 	}
 
 	Application::~Application()
 	{
 		KBR_TRACY_FUNCTION();
+
+		if (m_AutomationServer)
+		{
+			m_AutomationServer->Stop();
+			m_AutomationServer.reset();
+		}
 
 		for (const auto& layer : m_Layers)
 		{
@@ -255,6 +282,9 @@ namespace Kerberos
 
 		Project::ReleaseActiveProjectResources();
 
+		ImGui::DestroyPlatformWindows();
+
+		s_ShuttingDown = true;
 		glfwDestroyWindow(m_Window);
 		glfwTerminate();
 
@@ -271,39 +301,70 @@ namespace Kerberos
 	{
 		KBR_TRACY_FUNCTION();
 
+		if (m_IsRunning && m_AutomationServer && !m_AutomationServer->Start())
+		{
+			Log::CoreError("Automation control server could not start, closing the application.");
+			m_IsRunning = false;
+		}
+
 		while (!glfwWindowShouldClose(m_Window) && m_IsRunning)
 		{
 			KBR_TRACY_SCOPE("Application::Run frame");
-			glfwPollEvents();
+			Profiling::FrameMetrics::BeginFrame();
 
-			const float time = static_cast<float>(glfwGetTime());
-			const float deltaTime = time - m_LastFrameTime;
-			m_LastFrameTime = time;
-
-			ExecuteMainThreadQueue();
-
-			for (const auto& layer : m_Layers)
 			{
-				layer->OnUpdate(deltaTime);
+				KBR_FRAME_SCOPE(Profiling::FrameScope::Update);
+				glfwPollEvents();
+
+				const float time = static_cast<float>(glfwGetTime());
+				const float realDeltaTime = time - m_LastFrameTime;
+				m_LastFrameTime = time;
+				const float deltaTime = m_FixedDeltaTime.value_or(realDeltaTime);
+
+				ExecuteMainThreadQueue();
+
+				for (const auto& layer : m_Layers)
+				{
+					layer->OnUpdate(deltaTime);
+				}
 			}
 
-			m_VulkanContext->PrepareImGuiFrame();
-
-			for (const auto& layer : m_Layers)
 			{
-				layer->OnImGuiRender();
+				KBR_FRAME_SCOPE(Profiling::FrameScope::UiBuild);
+				m_VulkanContext->PrepareImGuiFrame();
+
+				for (const auto& layer : m_Layers)
+				{
+					layer->OnImGuiRender();
+				}
 			}
 
-			m_VulkanContext->RenderImGui();
+			{
+				KBR_FRAME_SCOPE(Profiling::FrameScope::UiRender);
+				m_VulkanContext->RenderImGui();
+			}
 
-			// Upload jobs are the only worker-produced queue drained at the
-			// Vulkan boundary. Their callbacks run here, never on the producer
-			// thread, and own their captured staging data until completion.
-			ExecuteGPUUploadQueue();
-			m_VulkanContext->Draw();
-			m_VulkanContext->Present();
+			{
+				KBR_FRAME_SCOPE(Profiling::FrameScope::Draw);
+
+				// Upload jobs are the only worker-produced queue drained at the
+				// Vulkan boundary. Their callbacks run here, never on the producer
+				// thread, and own their captured staging data until completion.
+				ExecuteGPUUploadQueue();
+				m_VulkanContext->Draw();
+			}
+
+			{
+				KBR_FRAME_SCOPE(Profiling::FrameScope::Present);
+				m_VulkanContext->Present();
+			}
+
+			Profiling::FrameMetrics::EndFrame();
 			KBR_TRACY_FRAME_MARK();
 		}
+
+		if (m_AutomationServer)
+			m_AutomationServer->Stop();
 	}
 
 	void Application::Close()

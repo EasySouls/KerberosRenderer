@@ -27,10 +27,19 @@
 #include <array>
 #include <memory>
 #include <filesystem>
+#include <optional>
 
 
 namespace Kerberos
 {
+	struct AABB;
+
+	namespace Automation
+	{
+		class BenchmarkController;
+		class EditorAutomation;
+	}
+
 	class EditorLayer : public Layer
 	{
 	public:
@@ -113,7 +122,14 @@ namespace Kerberos
 
 		void WireAssetsPanel();
 
+		/// Computes a world-space AABB covering the active scene's static and
+		/// skinned meshes. Used by the automation camera framing commands.
+		[[nodiscard]] bool ComputeSceneBounds(AABB& outBounds) const;
+
 	private:
+		friend class Automation::BenchmarkController;
+		friend class Automation::EditorAutomation;
+
 		float m_Time = 0.0f;
 		float m_Fps = 0.0f;
 
@@ -198,6 +214,14 @@ namespace Kerberos
 		Owner<Camera> m_EditorCamera = nullptr;
 		// Size of the ImGui viewport.
 		glm::vec2 m_ViewportSize{ 0.0f };
+
+		/// When set, the scene/camera render at this size regardless of the ImGui
+		/// viewport area. Used by automated benchmarks for a stable resolution.
+		std::optional<glm::ivec2> m_RenderSizeOverride;
+		bool m_AutomationInputLocked = false;
+
+		Owner<Automation::BenchmarkController> m_BenchmarkController;
+		Owner<Automation::EditorAutomation> m_EditorAutomation;
 	};
 
 }

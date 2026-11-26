@@ -7,10 +7,12 @@
 #include "AssetConstants.hpp"
 #include "Assets/AssetManager.hpp"
 #include "Profiling/Profilers.hpp"
+#include "Profiling/FrameMetrics.hpp"
 #include "Input/InputSystem.hpp"
 #include "Utils/SystemOperations.hpp"
 #include "Scene/Camera/FirstPersonCamera.hpp"
 #include "Scene/Components/PhysicsComponents.hpp"
+#include "Scene/Components/AnimationComponents.hpp"
 #include "Serialization/SceneSerializer.hpp"
 #include "Input/KeyCodes.hpp"
 #include "Renderer/Upscaling/UpscalerTypes.hpp"
@@ -18,6 +20,9 @@
 #include "Undo/InstantiatePrefabCommand.hpp"
 #include "Undo/SetComponentValueCommand.hpp"
 #include "Widgets/EditorIcons.hpp"
+#include "Automation/BenchmarkController.hpp"
+#include "Automation/EditorAutomation.hpp"
+#include "Automation/RemoteControlServer.hpp"
 
 #include <glm/gtc/epsilon.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
@@ -158,19 +163,37 @@ namespace PROJECT_NAME
 		}
 		else
 		{
-			/// If there is a command line argument, try to open the project specified in it
-			const auto &[Count, Args] = Application::Get().GetSpecification().CommandLineArgs;
-			if (Count > 1)
+			const ApplicationSpecification& specification = Application::Get().GetSpecification();
+			const bool automationRequested = specification.AutomationPort != 0;
+
+			std::filesystem::path startupProject = specification.StartupProjectPath;
+			if (startupProject.empty())
 			{
-				const std::filesystem::path projectPath = Args[1];
-				if (std::filesystem::exists(projectPath))
+				const auto& [count, args] = specification.CommandLineArgs;
+				if (count > 1 && args[1] != nullptr && args[1][0] != '-')
+					startupProject = args[1];
+			}
+
+			if (!startupProject.empty())
+			{
+				if (std::filesystem::exists(startupProject))
 				{
-					OpenProject(projectPath);
+					OpenProject(startupProject);
+				}
+				else if (automationRequested)
+				{
+					Log::EditorError("Automation startup project does not exist: {0}", startupProject.string());
+					Application::Get().Close();
 				}
 				else
 				{
 					NewProject();
 				}
+			}
+			else if (automationRequested)
+			{
+				Log::EditorError("Automation mode requires an explicit --project <file.kbrproj> argument.");
+				Application::Get().Close();
 			}
 			else
 			{
@@ -180,6 +203,12 @@ namespace PROJECT_NAME
 					Application::Get().Close();
 				}
 			}
+		}
+
+		if (Application::Get().GetSpecification().AutomationPort != 0 && m_ActiveScene == nullptr)
+		{
+			Log::EditorError("Automation mode could not open a scene; closing the editor.");
+			Application::Get().Close();
 		}
 
 		m_BasicFont = AssetManager::GetDefaultFont();
@@ -206,6 +235,11 @@ namespace PROJECT_NAME
 			if (m_AssetsPanel)
 				m_AssetsPanel->RequestRefresh();
 		});
+
+		m_BenchmarkController = CreateOwner<Automation::BenchmarkController>(*this);
+		m_EditorAutomation = CreateOwner<Automation::EditorAutomation>(*this, *m_BenchmarkController);
+		if (Automation::RemoteControlServer* server = Application::Get().GetAutomationServer())
+			m_EditorAutomation->RegisterCommands(*server);
 	}
 
 	void EditorLayer::WireAssetsPanel()
@@ -247,19 +281,29 @@ namespace PROJECT_NAME
 		m_Fps = 1.0f / deltaTime;
 		m_Time += deltaTime;
 
-		// Resize the output images and the camera if the viewport size has changed
+		if (m_BenchmarkController)
+			m_BenchmarkController->Tick();
+		m_AutomationInputLocked = m_BenchmarkController && m_BenchmarkController->IsRunning();
+
+		// Resize the output images and the camera to the logical render size.
+		// Automated benchmarks can pin this independently of the ImGui viewport
+		// area, so the window layout cannot change the measured resolution.
+		const glm::vec2 targetRenderSize = m_RenderSizeOverride
+			? glm::vec2(static_cast<float>(m_RenderSizeOverride->x), static_cast<float>(m_RenderSizeOverride->y))
+			: m_ViewportSize;
 		const glm::vec2 outputSize = Renderer::GetOutputImageSize();
-		if (m_ViewportSize.x > 0.0f && m_ViewportSize.y > 0.0f &&
-				(static_cast<int>(outputSize.x) != static_cast<int>(m_ViewportSize.x) || static_cast<int>(outputSize.y) != static_cast<int>(m_ViewportSize.y)))
+		if (targetRenderSize.x > 0.0f && targetRenderSize.y > 0.0f &&
+				(static_cast<int>(outputSize.x) != static_cast<int>(targetRenderSize.x) || static_cast<int>(outputSize.y) != static_cast<int>(targetRenderSize.y)))
 		{
-			m_EditorCamera->SetViewportSize(m_ViewportSize.x, m_ViewportSize.y);
-			m_ActiveScene->OnViewportResize(static_cast<uint32_t>(m_ViewportSize.x), static_cast<uint32_t>(m_ViewportSize.y));
+			m_EditorCamera->SetViewportSize(targetRenderSize.x, targetRenderSize.y);
+			m_ActiveScene->OnViewportResize(static_cast<uint32_t>(targetRenderSize.x), static_cast<uint32_t>(targetRenderSize.y));
 		}
 
 		{
+			KBR_FRAME_SCOPE(Profiling::FrameScope::EditorCamera);
 			KBR_TRACY_SCOPE("EditorCamera::OnUpdate");
 
-			m_EditorCamera->SetIsInputBlocked(m_DoesImGuiWantInput);
+			m_EditorCamera->SetIsInputBlocked(m_DoesImGuiWantInput || m_AutomationInputLocked);
 
 			/// The editor camera is only used while editing or simulating.
 			/// Play mode renders through the scene's primary CameraComponent.
@@ -270,6 +314,7 @@ namespace PROJECT_NAME
 		}
 
 		{
+			KBR_FRAME_SCOPE(Profiling::FrameScope::SceneUpdate);
 			KBR_TRACY_SCOPE("Scene::OnUpdate");
 
 			FeedUIInput();
@@ -288,6 +333,7 @@ namespace PROJECT_NAME
 			}
 		}
 
+		if (!m_AutomationInputLocked)
 		{
 			KBR_TRACY_SCOPE("HandleMousePicking");
 
@@ -882,8 +928,11 @@ namespace PROJECT_NAME
 
 		m_ActiveScenePath = filepath;
 
+		const glm::vec2 targetRenderSize = m_RenderSizeOverride
+			? glm::vec2(static_cast<float>(m_RenderSizeOverride->x), static_cast<float>(m_RenderSizeOverride->y))
+			: m_ViewportSize;
 		m_EditorScene = newScene;
-		m_EditorScene->OnViewportResize(static_cast<uint32_t>(m_ViewportSize.x), static_cast<uint32_t>(m_ViewportSize.y));
+		m_EditorScene->OnViewportResize(static_cast<uint32_t>(targetRenderSize.x), static_cast<uint32_t>(targetRenderSize.y));
 		m_HierarchyPanel.SetContext(m_EditorScene);
 
 		m_UndoRedo.Clear();
@@ -906,7 +955,10 @@ namespace PROJECT_NAME
 
 	    Application::Get().SubmitToMainThreadQueue([this]() {
 	        m_ActiveScene = CreateRef<Scene>();
-            m_ActiveScene->OnViewportResize(static_cast<uint32_t>(m_ViewportSize.x), static_cast<uint32_t>(m_ViewportSize.y));
+            const glm::vec2 targetRenderSize = m_RenderSizeOverride
+                ? glm::vec2(static_cast<float>(m_RenderSizeOverride->x), static_cast<float>(m_RenderSizeOverride->y))
+                : m_ViewportSize;
+            m_ActiveScene->OnViewportResize(static_cast<uint32_t>(targetRenderSize.x), static_cast<uint32_t>(targetRenderSize.y));
             m_EditorScene = m_ActiveScene;
             m_ActiveScenePath.clear();
             
@@ -1792,6 +1844,72 @@ namespace PROJECT_NAME
 		}
 
 		ImGui::End();
+	}
+
+	bool EditorLayer::ComputeSceneBounds(AABB& outBounds) const
+	{
+		if (!m_ActiveScene)
+			return false;
+
+		m_ActiveScene->CalculateEntityTransforms();
+
+		bool hasBounds = false;
+		glm::vec3 minimum(std::numeric_limits<float>::max());
+		glm::vec3 maximum(std::numeric_limits<float>::lowest());
+
+		const auto expand = [&](const AABB& localBounds, const glm::mat4& worldTransform)
+		{
+			const glm::vec3& localMin = localBounds.Min;
+			const glm::vec3& localMax = localBounds.Max;
+			for (int corner = 0; corner < 8; ++corner)
+			{
+				const glm::vec3 localPoint{
+					(corner & 1) ? localMax.x : localMin.x,
+					(corner & 2) ? localMax.y : localMin.y,
+					(corner & 4) ? localMax.z : localMin.z,
+				};
+				const glm::vec3 worldPoint = glm::vec3(worldTransform * glm::vec4(localPoint, 1.0f));
+				minimum = glm::min(minimum, worldPoint);
+				maximum = glm::max(maximum, worldPoint);
+				hasBounds = true;
+			}
+		};
+
+		const auto& registry = m_ActiveScene->GetRegistry();
+		registry.view<TransformComponent, StaticMeshComponent>().each(
+			[&](const TransformComponent& transform, const StaticMeshComponent& component)
+			{
+				if (component.StaticMesh)
+					expand(component.StaticMesh->GetBoundingBox(), transform.WorldTransform);
+				else
+					expand(AABB(glm::vec3(transform.WorldTransform[3]), 0.5f), glm::mat4(1.0f));
+			});
+		registry.view<TransformComponent, SkinnedMeshComponent>().each(
+			[&](const TransformComponent& transform, const SkinnedMeshComponent& component)
+			{
+				if (component.Mesh)
+					expand(component.Mesh->GetBoundingBox(), transform.WorldTransform);
+				else
+					expand(AABB(glm::vec3(transform.WorldTransform[3]), 0.5f), glm::mat4(1.0f));
+			});
+
+		if (!hasBounds)
+		{
+			// Prefab-only or procedural scenes may not expose a resolved mesh
+			// asset, fall back to the authored entity positions so camera
+			// framing still has a useful pivot.
+			registry.view<TransformComponent>().each(
+				[&](const TransformComponent& transform)
+				{
+					expand(AABB(glm::vec3(transform.WorldTransform[3]), 0.5f), glm::mat4(1.0f));
+				});
+		}
+
+		if (!hasBounds)
+			return false;
+
+		outBounds = AABB(minimum, maximum);
+		return true;
 	}
 
 	void EditorLayer::CalculateEntityTransform(const Entity &entity) const

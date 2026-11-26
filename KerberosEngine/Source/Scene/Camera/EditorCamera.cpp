@@ -97,6 +97,12 @@ namespace Kerberos
 	{
 	}
 
+	void EditorCamera::SetFov(const float fov)
+	{
+		m_Fov = fov;
+		UpdateProjection();
+	}
+
 	const glm::mat4& EditorCamera::GetViewMatrix(const Handedness handedness) const 
 	{
 		if (handedness == Handedness::Right)

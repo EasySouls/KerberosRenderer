@@ -1,0 +1,55 @@
+﻿{
+    "schema":  1,
+    "name":  "aa-validation",
+    "project":  "KerberosEditor/TestProject.kbrproj",
+    "executable":  "out/build/vs2026/KerberosEditor/Release/KerberosEditor.exe",
+    "mode":  "edit",
+    "resolution":  [
+                       1280,
+                       720
+                   ],
+    "warmupFrames":  30,
+    "sampleFrames":  120,
+    "settleFrames":  4,
+    "repeats":  1,
+    "reloadScene":  true,
+    "variants":  [
+                     {
+                         "name":  "native-no-aa",
+                         "settings":  {
+                                          "renderer.upscaling.mode":  "native",
+                                          "renderer.aa_mode":  "none"
+                                      }
+                     },
+                     {
+                         "name":  "native-fxaa",
+                         "settings":  {
+                                          "renderer.upscaling.mode":  "native",
+                                          "renderer.aa_mode":  "fxaa"
+                                      }
+                     },
+                     {
+                         "name":  "native-smaa",
+                         "settings":  {
+                                          "renderer.upscaling.mode":  "native",
+                                          "renderer.aa_mode":  "smaa"
+                                      }
+                     }
+                 ],
+    "scenes":  [
+                   {
+                       "name":  "prefab-test",
+                       "path":  "Scenes/PrefabTest.kerberos",
+                       "camera":  {
+                                      "mode":  "auto",
+                                      "direction":  [
+                                                        1.0,
+                                                        0.55,
+                                                        1.0
+                                                    ],
+                                      "padding":  1.25
+                                  }
+                   }
+               ],
+    "presentMode":  "immediate"
+}

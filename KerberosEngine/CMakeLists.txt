@@ -88,6 +88,7 @@ target_link_libraries(KerberosEngine PRIVATE Kerberos::FidelityFX)
 target_link_libraries(KerberosEngine
     PUBLIC
         glm
+        tinygltf
     PRIVATE
         glfw
         imgui
@@ -96,7 +97,6 @@ target_link_libraries(KerberosEngine
         ImGuizmo
         assimp::assimp
         Jolt::Jolt
-        tinygltf
         ktx
         dotnet
 )

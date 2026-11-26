@@ -39,6 +39,9 @@ namespace Kerberos
 		float GetMoveSpeed() const override;
 		void SetMoveSpeed(float speed) override;
 
+		float GetFov() const override;
+		void SetFov(float fov) override;
+
 		const glm::mat4& GetViewMatrix(Handedness handedness = Handedness::Right) const override;
 		const glm::mat4& GetProjectionMatrix(Handedness handedness = Handedness::Right) const override;
 		glm::mat4 GetViewProjectionMatrix(Handedness handedness = Handedness::Right) const override;

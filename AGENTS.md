@@ -42,6 +42,14 @@ The code uses C++23, Vulkan-Hpp, Vulkan dynamic rendering, Slang shaders,
 GLM, ImGui, YAML, and Tracy instrumentation. Preserve existing ownership,
 logging, profiling, and error-reporting patterns.
 
+## Automated benchmarks
+
+The editor exposes a runtime automation endpoint (TCP JSON-lines on loopback)
+and a PowerShell driver for reproducible CPU/GPU measurements. See
+`docs/Benchmarking.md`. Use the Release preset for measurements; Debug builds
+include validation and no optimization. The AI-facing workflow is the
+`kerberos-benchmark` skill.
+
 ## Source of truth and context maintenance
 
 Always treat the source code as the source of truth. Do not rely on assumptions

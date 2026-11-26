@@ -22,7 +22,8 @@ namespace Kerberos
 	public:
 		static constexpr uint32_t MaxFramesInFlight = 2;
 
-		explicit VulkanContext(GLFWwindow* window);
+		explicit VulkanContext(GLFWwindow* window,
+			std::optional<vk::PresentModeKHR> presentModeOverride = std::nullopt);
 		~VulkanContext();
 
 		VulkanContext(const VulkanContext& other) = delete;
@@ -80,6 +81,9 @@ namespace Kerberos
 		uint32_t GetMaxFramesInFlight() const;
 		uint32_t GetCurrentFrameIndex() const { return m_FrameIndex; }
 		uint32_t GetFrameCount() const { return m_FrameCount; }
+		vk::PresentModeKHR GetPresentMode() const { return m_PresentMode; }
+		vk::Extent2D GetSwapchainExtent() const { return m_SwapChainExtent; }
+		const std::string& GetPhysicalDeviceName() const { return m_PhysicalDeviceName; }
 
 		const VMA::Allocator& GetAllocator() const { return m_Allocator; }
 
@@ -248,6 +252,8 @@ namespace Kerberos
 		vk::raii::SwapchainKHR m_SwapChain = nullptr;
 		vk::Format m_SwapChainImageFormat = vk::Format::eUndefined;
 		vk::Extent2D m_SwapChainExtent;
+		vk::PresentModeKHR m_PresentMode = vk::PresentModeKHR::eFifo;
+		std::optional<vk::PresentModeKHR> m_PresentModeOverride;
 
 		std::vector<vk::Image> m_SwapChainImages;
 		std::vector<vk::raii::ImageView> m_SwapChainImageViews;
