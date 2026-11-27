@@ -369,6 +369,22 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 		return {};
 	}
 
+	return InstantiatePrefab(prefab, prefabHandle, rootName);
+}
+
+Entity Scene::InstantiatePrefab(const Ref<Prefab>& prefab, const std::string& rootName)
+{
+	if (!prefab)
+		return {};
+
+	return InstantiatePrefab(prefab, prefab->GetHandle(), rootName);
+}
+
+Entity Scene::InstantiatePrefab(const Ref<Prefab>& prefab, const AssetHandle prefabHandle,
+                                const std::string& rootName)
+{
+	KBR_TRACY_FUNCTION();
+
 	std::unordered_map<PrefabLocalIndex, Entity> entityMapping;
 	std::unordered_map<UUID, PrefabLocalIndex> legacyIndices;
 

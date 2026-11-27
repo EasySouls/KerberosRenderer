@@ -15,6 +15,7 @@ add_executable(KerberosEngineTests
     GrassBakerTests.cpp
     MaterialAlphaTests.cpp
     PhysicsQueryTests.cpp
+    PrefabHierarchyTests.cpp
     ProjectLoadTests.cpp
     RagdollTests.cpp
     SceneQueryTests.cpp

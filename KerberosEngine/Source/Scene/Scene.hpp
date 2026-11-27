@@ -21,6 +21,7 @@ namespace Kerberos
 {
 	class Entity;
 	class HierarchyPanel;
+	class Prefab;
 
 	class Scene final : public std::enable_shared_from_this<Scene>, public Asset
 	{
@@ -76,6 +77,17 @@ namespace Kerberos
 		void CreateChild(Entity entity);
 
 		Entity InstantiatePrefab(AssetHandle prefabHandle, const std::string& rootName = std::string());
+
+		/**
+		 * @brief Instantiates an already-loaded prefab synchronously.
+		 *
+		 * The returned entity is the synthetic instance root when
+		 * Prefab::RequiresInstanceRoot is true, otherwise it is the prefab's
+		 * root node. Its PrefabInstanceComponent records the prefab's handle
+		 * (which may be invalid for in-memory prefabs created outside the
+		 * asset manager).
+		 */
+		Entity InstantiatePrefab(const Ref<Prefab>& prefab, const std::string& rootName = std::string());
 
 		Entity GetEntityByUUID(UUID uuid) const;
 
@@ -187,6 +199,9 @@ namespace Kerberos
 	private:
 		template<typename T>
 		void OnComponentAdded(Entity entity, T& component);
+
+		Entity InstantiatePrefab(const Ref<Prefab>& prefab, AssetHandle prefabHandle,
+		                         const std::string& rootName);
 
 		void Render2DRuntime(const SceneCamera* mainCamera, const glm::mat4& mainCameraTransform, float dt);
 		void Render3DRuntime(const SceneCamera* mainCamera, const glm::mat4& mainCameraTransform, float dt);

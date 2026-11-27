@@ -277,6 +277,9 @@ namespace Kerberos
 		void* Scene_QueryEntities;
 		void* Scene_QueryEntitiesByTag;
 		void* Entity_IsValid;
+
+		void* Entity_InstantiatePrefabNamed;
+		void* PrefabInstanceComponent_GetPrefabAsset;
 	};
 
 	/// Component type name to HasComponent check mapping
@@ -441,6 +444,35 @@ namespace Kerberos
 				return UUID::Invalid();
 
 			return entity.GetUUID();
+		}
+		return UUID::Invalid();
+	}
+
+	static uint64_t Entity_InstantiatePrefabNamed(const uint64_t prefabHandle, const char* rootName)
+	{
+		KBR_TRACY_FUNCTION();
+
+		if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+		{
+			const Entity entity = scene->InstantiatePrefab(
+				AssetHandle(prefabHandle), rootName ? std::string(rootName) : std::string{});
+			if (!entity)
+				return UUID::Invalid();
+
+			return entity.GetUUID();
+		}
+		return UUID::Invalid();
+	}
+
+	static uint64_t PrefabInstanceComponent_GetPrefabAsset(const uint64_t entityID)
+	{
+		KBR_TRACY_FUNCTION();
+
+		if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+		{
+			const Entity entity = scene->TryGetEntityByUUID(UUID(entityID));
+			if (entity && entity.HasComponent<PrefabInstanceComponent>())
+				return entity.GetComponent<PrefabInstanceComponent>().PrefabAsset;
 		}
 		return UUID::Invalid();
 	}
@@ -2749,6 +2781,7 @@ namespace Kerberos
 		RegisterComponent<AIControllerComponent>("Kerberos.Scene.AIControllerComponent");
 		RegisterComponent<AIPerceptionComponent>("Kerberos.Scene.AIPerceptionComponent");
 		RegisterComponent<AITargetableComponent>("Kerberos.Scene.AITargetableComponent");
+		RegisterComponent<PrefabInstanceComponent>("Kerberos.Scene.PrefabInstanceComponent");
 
 		/// Build the native callback table and pass it to the managed side
 		static NativeCallbackTable callbackTable = {};
@@ -2993,6 +3026,10 @@ namespace Kerberos
 		callbackTable.Scene_QueryEntities = reinterpret_cast<void*>(&Scene_QueryEntities);
 		callbackTable.Scene_QueryEntitiesByTag = reinterpret_cast<void*>(&Scene_QueryEntitiesByTag);
 		callbackTable.Entity_IsValid = reinterpret_cast<void*>(&Entity_IsValid);
+
+		callbackTable.Entity_InstantiatePrefabNamed = reinterpret_cast<void*>(&Entity_InstantiatePrefabNamed);
+		callbackTable.PrefabInstanceComponent_GetPrefabAsset =
+			reinterpret_cast<void*>(&PrefabInstanceComponent_GetPrefabAsset);
 
 		/// Pass the callback table to the managed side
 		ScriptEngine::SetManagedNativeCallbacks(&callbackTable);

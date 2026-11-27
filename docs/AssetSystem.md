@@ -500,6 +500,12 @@ Ref<Prefab> prefab = AssetManager::GetAsset<Prefab>(handle);
 for (auto& e : prefab->Entities) e.ToEntity(newEntity);
 ```
 
+The handle overload validates and loads the asset, then delegates to an overload
+that accepts an already-loaded `Ref<Prefab>`. Both paths attach a
+`PrefabInstanceComponent` (source handle) to the returned instance root: the
+synthetic root when `RequiresInstanceRoot` is true, otherwise the prefab root.
+The C# bridge exposes the same spawn path plus named/position overloads.
+
 `PrefabEntityTemplate::ToEntity` (in `Assets/Formats/PrefabAsset.hpp`) adds a
 `StaticMeshComponent` with:
 

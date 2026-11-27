@@ -217,10 +217,43 @@ namespace Kerberos.Scene
             return new Entity(entityID);
         }
 
-        protected static Entity Instantiate(PrefabRef prefab)
+        /// <summary>
+        /// Spawns a prefab into the active scene and returns its instance root.
+        /// When the prefab requires an instance root, the returned entity is the
+        /// synthetic root and the prefab's top-level nodes are its children;
+        /// otherwise the returned entity is the prefab's root node. The returned
+        /// entity is invalid when the prefab cannot be loaded.
+        /// </summary>
+        public static Entity Instantiate(PrefabRef prefab)
         {
             ulong entityID = InternalCalls.Entity_InstantiatePrefab(prefab.Handle);
             return new Entity(entityID);
+        }
+
+        /// <summary>
+        /// Spawns a prefab with an explicit instance-root name. An empty name
+        /// keeps the prefab's asset name. See <see cref="Instantiate(PrefabRef)"/>
+        /// for the returned-root behavior.
+        /// </summary>
+        public static Entity Instantiate(PrefabRef prefab, string name)
+        {
+            ulong entityID = InternalCalls.Entity_InstantiatePrefabNamed(prefab.Handle, name);
+            return new Entity(entityID);
+        }
+
+        /// <summary>
+        /// Spawns a prefab and applies a world-space translation and Euler rotation
+        /// to its instance root.
+        /// </summary>
+        public static Entity Instantiate(PrefabRef prefab, Vector3 position, Vector3 rotation)
+        {
+            Entity entity = Instantiate(prefab);
+            if (!entity.IsValid)
+                return entity;
+
+            entity.Translation = position;
+            entity.GetComponent<TransformComponent>().Rotation = rotation;
+            return entity;
         }
     }
 }

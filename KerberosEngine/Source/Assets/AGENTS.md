@@ -153,7 +153,11 @@ and an `AutoPlay` flag). `AnimatorComponentTemplate::AutoPlay` maps to
 template is instantiated. `Scene::InstantiatePrefab` remaps the skeleton-entity
 UUIDs and joint UUIDs after creating the entities. When a scene is
 running, `Scene::InstantiatePrefab` creates script instances and runs
-`OnCreate` for scripted prefab entities immediately.
+`OnCreate` for scripted prefab entities immediately. Both the asset-handle
+and the loaded-`Ref<Prefab>` overload mark the returned instance root with a
+`PrefabInstanceComponent` carrying the source handle (invalid for in-memory
+prefabs created outside the asset manager). At runtime that component is
+exposed to C# gameplay code.
 The importer also emits one native material record per glTF material (named
 after the material, not just its index) and one `.ktx2` texture artifact per
 referenced image. Material records reference their textures by image index so

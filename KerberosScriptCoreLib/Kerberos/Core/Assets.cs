@@ -25,7 +25,15 @@ public readonly struct TextureRef { public readonly ulong Handle; }
 /// Entity.Instantiate(PrefabRef) to spawn the prefab at runtime.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public readonly struct PrefabRef { public readonly ulong Handle; }
+public readonly struct PrefabRef
+{
+    public readonly ulong Handle;
+
+    public PrefabRef(ulong handle)
+    {
+        Handle = handle;
+    }
+}
 
 /// <summary>
 /// Untyped reference to any asset registered in the project.

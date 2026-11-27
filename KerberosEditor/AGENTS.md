@@ -442,6 +442,20 @@ immediately. `Scene::UpdateScripts`/`OnRuntimeStart` snapshot the script entity
 list before invoking callbacks so scripts may spawn prefabs during lifecycle
 methods.
 
+C# prefab spawning is public and has name/transform overloads:
+`Entity.Instantiate(PrefabRef)`, `Instantiate(PrefabRef, name)`, and
+`Instantiate(PrefabRef, position, rotation)`. When
+`Prefab::RequiresInstanceRoot` is true the returned entity is the synthetic
+instance root and the prefab's top-level nodes are its children; otherwise the
+returned entity is the prefab root itself. The root always carries a
+`PrefabInstanceComponent` (managed wrapper exposes `Prefab`) so scripts can
+identify instances and inspect their source asset. Traverse spawned prefabs
+with `GetChildren()`/`FindChild(name, recursive)` rather than matching names at
+the scene level. `Scene::InstantiatePrefab` also has a
+`const Ref<Prefab>&` overload for engine code and tests that already hold the
+loaded asset. New prefab callbacks are appended to the positional
+`NativeCallbackTable` on both sides together.
+
 Persistent AI trees are `.kbrai` assets bound with
 `AIStateMachineComponent.TreeAsset`; the dedicated AI editor window loads the
 `AIStateTreeAsset` document, edits it, recompiles the runtime tree, and saves it

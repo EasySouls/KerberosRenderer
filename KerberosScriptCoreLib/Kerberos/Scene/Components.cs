@@ -14,6 +14,16 @@ namespace Kerberos.Scene
         public string Tag { get; set; } = "";
     }
 
+    /// <summary>
+    /// Marks an entity as the root of a spawned prefab instance and exposes the
+    /// source prefab asset.
+    /// </summary>
+    public class PrefabInstanceComponent : Component
+    {
+        /// <summary>The prefab asset this instance was spawned from.</summary>
+        public PrefabRef Prefab => new(InternalCalls.PrefabInstanceComponent_GetPrefabAsset(Entity.GetID()));
+    }
+
     public class TransformComponent : Component
     {
         public Vector3 Translation

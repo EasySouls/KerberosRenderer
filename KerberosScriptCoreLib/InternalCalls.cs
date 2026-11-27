@@ -30,6 +30,12 @@ namespace Kerberos
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate ulong EntityInstantiatePrefabFn(ulong prefabHandle);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate ulong EntityInstantiatePrefabNamedFn(ulong prefabHandle, IntPtr rootName);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate ulong PrefabInstanceGetPrefabAssetFn(ulong entityID);
         
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate ulong EntityGetParentFn(ulong entityID);
@@ -218,6 +224,8 @@ namespace Kerberos
         private static EntityFindByNameFn? s_EntityFindByName;
         private static EntityInstantiateFn? s_EntityInstantiate;
         private static EntityInstantiatePrefabFn? s_EntityInstantiatePrefab;
+        private static EntityInstantiatePrefabNamedFn? s_EntityInstantiatePrefabNamed;
+        private static PrefabInstanceGetPrefabAssetFn? s_PrefabInstanceGetPrefabAsset;
         private static EntityGetParentFn? s_EntityGetParent;
         private static EntityGetChildrenFn? s_EntityGetChildren;
         private static EntityFindChildByNameFn? s_EntityFindChildByName;
@@ -714,6 +722,11 @@ namespace Kerberos
             s_SceneQueryEntities = Marshal.GetDelegateForFunctionPointer<SceneQueryEntitiesFn>(ReadNext());
             s_SceneQueryEntitiesByTag = Marshal.GetDelegateForFunctionPointer<SceneQueryEntitiesByTagFn>(ReadNext());
             s_EntityIsValid = Marshal.GetDelegateForFunctionPointer<EntityIsValidFn>(ReadNext());
+
+            s_EntityInstantiatePrefabNamed =
+                Marshal.GetDelegateForFunctionPointer<EntityInstantiatePrefabNamedFn>(ReadNext());
+            s_PrefabInstanceGetPrefabAsset =
+                Marshal.GetDelegateForFunctionPointer<PrefabInstanceGetPrefabAssetFn>(ReadNext());
         }
 
         // ====================================================================
@@ -763,6 +776,18 @@ namespace Kerberos
         internal static ulong Entity_InstantiatePrefab(ulong prefabHandle)
         {
             return s_EntityInstantiatePrefab?.Invoke(prefabHandle) ?? 0;
+        }
+
+        internal static ulong Entity_InstantiatePrefabNamed(ulong prefabHandle, string rootName)
+        {
+            IntPtr ptr = Marshal.StringToHGlobalAnsi(rootName ?? string.Empty);
+            try { return s_EntityInstantiatePrefabNamed?.Invoke(prefabHandle, ptr) ?? 0; }
+            finally { Marshal.FreeHGlobal(ptr); }
+        }
+
+        internal static ulong PrefabInstanceComponent_GetPrefabAsset(ulong entityID)
+        {
+            return s_PrefabInstanceGetPrefabAsset?.Invoke(entityID) ?? 0;
         }
         
         internal static ulong Entity_GetParent(ulong entityID)
