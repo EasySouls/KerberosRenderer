@@ -6,12 +6,12 @@ namespace Kerberos.Scene
 {
     public abstract class Component()
     {
-        public Entity Entity { get; internal set; } = null!;
+        public Entity Entity { get; internal init; } = null!;
     }
 
     public class TagComponent : Component
     {
-        public required string Tag { get; set; }
+        public string Tag { get; set; } = "";
     }
 
     public class TransformComponent : Component

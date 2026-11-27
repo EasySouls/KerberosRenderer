@@ -39,6 +39,20 @@ namespace Kerberos.Scene
         public ulong GetID() => ID;
 
         /// <summary>
+        /// Whether the underlying native entity still exists in the active scene.
+        /// </summary>
+        public bool IsValid => InternalCalls.Entity_IsValid(ID);
+
+        /// <summary>
+        /// The entity's display name (the native tag component).
+        /// </summary>
+        public string Name
+        {
+            get => InternalCalls.Entity_GetName(ID);
+            set => InternalCalls.Entity_SetName(ID, value);
+        }
+
+        /// <summary>
         /// Attaches this entity to a named joint of the skeleton entity. The skeleton pose drives
         /// the entity's world transform; the authored local transform is not modified.
         /// </summary>
@@ -62,11 +76,19 @@ namespace Kerberos.Scene
             InternalCalls.Socket_Detach(ID);
         }
 
-        protected bool HasComponent<T>() where T : Component, new()
+        /// <summary>
+        /// Returns whether this entity has a component of type <typeparamref name="T"/>.
+        /// </summary>
+        public bool HasComponent<T>() where T : Component, new()
         {
             return InternalCalls.Entity_HasComponent(ID, typeof(T));
         }
 
+        /// <summary>
+        /// Returns a handle to the entity's component of type <typeparamref name="T"/>.
+        /// Throws when the component is not present; use <see cref="TryGetComponent{T}(out T)"/>
+        /// or <see cref="GetComponentOrNull{T}"/> for a non-throwing lookup.
+        /// </summary>
         public T GetComponent<T>() where T : Component, new()
         {
             if (!HasComponent<T>())
@@ -76,6 +98,30 @@ namespace Kerberos.Scene
             return component;
         }
 
+        /// <summary>
+        /// Tries to get a handle to the component of type <typeparamref name="T"/>.
+        /// </summary>
+        public bool TryGetComponent<T>(out T component) where T : Component, new()
+        {
+            if (!HasComponent<T>())
+            {
+                component = null!;
+                return false;
+            }
+
+            component = GetComponent<T>();
+            return true;
+        }
+
+        /// <summary>
+        /// Returns a handle to the component of type <typeparamref name="T"/>,
+        /// or <c>null</c> when the entity does not have it.
+        /// </summary>
+        public T? GetComponentOrNull<T>() where T : Component, new()
+        {
+            return HasComponent<T>() ? GetComponent<T>() : null;
+        }
+
         public void AddComponent<T>() where T : Component, new()
         {
             if (HasComponent<T>())
@@ -83,14 +129,56 @@ namespace Kerberos.Scene
 
             InternalCalls.Entity_AddComponent(ID, typeof(T));
         }
+        
+        /// <summary>
+        /// The parent entity, or <c>null</c> when this entity is a root.
+        /// </summary>
+        public Entity? Parent
+        {
+            get
+            {
+                ulong parentID = InternalCalls.Entity_GetParent(ID);
+                return parentID == 0 ? null : new Entity(parentID);
+            }
+        }
 
-        protected static Entity? FindEntityByName(string name)
+        /// <summary>
+        /// Returns this entity's immediate children.
+        /// </summary>
+        public Entity[] GetChildren()
+        {
+            ulong[] childIDs = InternalCalls.Entity_GetChildren(ID);
+            Entity[] children = new Entity[childIDs.Length];
+            for (int i = 0; i < childIDs.Length; ++i)
+                children[i] = new Entity(childIDs[i]);
+            return children;
+        }
+
+        /// <summary>
+        /// Finds a descendant by name. When <paramref name="recursive"/> is <c>true</c>
+        /// the whole subtree is searched, otherwise only immediate children are checked.
+        /// </summary>
+        public Entity? FindChild(string name, bool recursive = true)
+        {
+            ulong childID = InternalCalls.Entity_FindChildByName(ID, name, recursive);
+            return childID == 0 ? null : new Entity(childID);
+        }
+
+        /// <summary>
+        /// Finds an entity in the active scene by name.
+        /// </summary>
+        public static Entity? FindEntityByName(string name)
         {
             ulong entityID = InternalCalls.Entity_FindEntityByName(name);
             return entityID == 0 ? null : new Entity(entityID);
         }
 
-        protected internal T As<T>() where T : Entity, new()
+        /// <summary>
+        /// Returns the script instance of type <typeparamref name="T"/> attached to
+        /// this entity. Throws when the script is not attached; prefer
+        /// <see cref="GetScript{T}"/> or <see cref="TryGetScript{T}"/>.
+        /// </summary>
+        public T As<T>() where T : Entity, new()
         {
             object instance = InternalCalls.Entity_GetScriptInstance(ID, typeof(T))
                               ?? throw new ArgumentNullException(nameof(ID));
@@ -102,9 +190,25 @@ namespace Kerberos.Scene
         /// Returns the script instance of the requested type attached to this entity,
         /// or null when the entity does not have that script.
         /// </summary>
-        protected internal T? GetScript<T>() where T : Entity, new()
+        public T? GetScript<T>() where T : Entity, new()
         {
             return InternalCalls.Entity_GetScriptInstance(ID, typeof(T)) as T;
+        }
+        
+        /// <summary>
+        /// Attempts to get the script instance of the requested type attached to this entity.
+        /// </summary>
+        public bool TryGetScript<T>(out T script) where T : Entity, new()
+        {
+            T? instance = GetScript<T>();
+            if (instance == null)
+            {
+                script = null!;
+                return false;
+            }
+
+            script = instance;
+            return true;
         }
 
         protected static Entity Instantiate(string name)

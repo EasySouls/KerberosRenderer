@@ -1,7 +1,5 @@
-using System;
 using System.Runtime.InteropServices;
 using Kerberos.Core;
-using Kerberos.Scene;
 
 namespace Kerberos
 {
@@ -32,6 +30,27 @@ namespace Kerberos
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate ulong EntityInstantiatePrefabFn(ulong prefabHandle);
+        
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate ulong EntityGetParentFn(ulong entityID);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate int EntityGetChildrenFn(ulong entityID, IntPtr outChildren, int maxChildren);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate ulong EntityFindChildByNameFn(ulong entityID, IntPtr name, byte recursive);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate byte EntityIsValidFn(ulong entityID);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate int SceneGetAllEntitiesFn(IntPtr outEntities, int maxEntities);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate int SceneQueryEntitiesFn(IntPtr componentTypeName, IntPtr outEntities, int maxEntities);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate int SceneQueryEntitiesByTagFn(IntPtr tag, IntPtr outEntities, int maxEntities);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate void GetVec3Fn(ulong entityID, out Vector3 value);
@@ -199,6 +218,15 @@ namespace Kerberos
         private static EntityFindByNameFn? s_EntityFindByName;
         private static EntityInstantiateFn? s_EntityInstantiate;
         private static EntityInstantiatePrefabFn? s_EntityInstantiatePrefab;
+        private static EntityGetParentFn? s_EntityGetParent;
+        private static EntityGetChildrenFn? s_EntityGetChildren;
+        private static EntityFindChildByNameFn? s_EntityFindChildByName;
+        private static GetStringFn? s_EntityGetName;
+        private static SetStringFn? s_EntitySetName;
+        private static EntityIsValidFn? s_EntityIsValid;
+        private static SceneGetAllEntitiesFn? s_SceneGetAllEntities;
+        private static SceneQueryEntitiesFn? s_SceneQueryEntities;
+        private static SceneQueryEntitiesByTagFn? s_SceneQueryEntitiesByTag;
 
         private static GetVec3Fn? s_TransformGetTranslation;
         private static SetVec3Fn? s_TransformSetTranslation;
@@ -451,6 +479,12 @@ namespace Kerberos
             s_EntityAddComponent = Marshal.GetDelegateForFunctionPointer<EntityAddComponentFn>(ReadNext());
             s_EntityFindByName = Marshal.GetDelegateForFunctionPointer<EntityFindByNameFn>(ReadNext());
             s_EntityInstantiate = Marshal.GetDelegateForFunctionPointer<EntityInstantiateFn>(ReadNext());
+            s_EntityInstantiatePrefab = Marshal.GetDelegateForFunctionPointer<EntityInstantiatePrefabFn>(ReadNext());
+            s_EntityGetParent = Marshal.GetDelegateForFunctionPointer<EntityGetParentFn>(ReadNext());
+            s_EntityGetChildren = Marshal.GetDelegateForFunctionPointer<EntityGetChildrenFn>(ReadNext());
+            s_EntityFindChildByName = Marshal.GetDelegateForFunctionPointer<EntityFindChildByNameFn>(ReadNext());
+            s_EntityGetName = Marshal.GetDelegateForFunctionPointer<GetStringFn>(ReadNext());
+            s_EntitySetName = Marshal.GetDelegateForFunctionPointer<SetStringFn>(ReadNext());
 
             s_TransformGetTranslation = Marshal.GetDelegateForFunctionPointer<GetVec3Fn>(ReadNext());
             s_TransformSetTranslation = Marshal.GetDelegateForFunctionPointer<SetVec3Fn>(ReadNext());
@@ -498,7 +532,6 @@ namespace Kerberos
             s_PhysicsOverlapBoxForEntity = Marshal.GetDelegateForFunctionPointer<PhysicsOverlapBoxForEntityFn>(ReadNext());
             s_PhysicsOverlapSphere = Marshal.GetDelegateForFunctionPointer<PhysicsOverlapSphereFn>(ReadNext());
             s_PhysicsOverlapSphereForEntity = Marshal.GetDelegateForFunctionPointer<PhysicsOverlapSphereForEntityFn>(ReadNext());
-            s_EntityInstantiatePrefab = Marshal.GetDelegateForFunctionPointer<EntityInstantiatePrefabFn>(ReadNext());
 
             s_AnimatorPlay = Marshal.GetDelegateForFunctionPointer<AnimatorPlayFn>(ReadNext());
             s_AnimatorPlayByName = Marshal.GetDelegateForFunctionPointer<AnimatorPlayByNameFn>(ReadNext());
@@ -676,6 +709,11 @@ namespace Kerberos
             s_GraphicsSetExposureCompensation = Marshal.GetDelegateForFunctionPointer<GraphicsSetFloatFn>(ReadNext());
             s_GraphicsGetAntiAliasing = Marshal.GetDelegateForFunctionPointer<GraphicsGetIntFn>(ReadNext());
             s_GraphicsSetAntiAliasing = Marshal.GetDelegateForFunctionPointer<GraphicsSetIntFn>(ReadNext());
+
+            s_SceneGetAllEntities = Marshal.GetDelegateForFunctionPointer<SceneGetAllEntitiesFn>(ReadNext());
+            s_SceneQueryEntities = Marshal.GetDelegateForFunctionPointer<SceneQueryEntitiesFn>(ReadNext());
+            s_SceneQueryEntitiesByTag = Marshal.GetDelegateForFunctionPointer<SceneQueryEntitiesByTagFn>(ReadNext());
+            s_EntityIsValid = Marshal.GetDelegateForFunctionPointer<EntityIsValidFn>(ReadNext());
         }
 
         // ====================================================================
@@ -725,6 +763,133 @@ namespace Kerberos
         internal static ulong Entity_InstantiatePrefab(ulong prefabHandle)
         {
             return s_EntityInstantiatePrefab?.Invoke(prefabHandle) ?? 0;
+        }
+        
+        internal static ulong Entity_GetParent(ulong entityID)
+        {
+            return s_EntityGetParent?.Invoke(entityID) ?? 0;
+        }
+
+        internal static bool Entity_IsValid(ulong entityID)
+        {
+            return s_EntityIsValid?.Invoke(entityID) != 0;
+        }
+
+        internal static ulong[] Entity_GetChildren(ulong entityID)
+        {
+            if (s_EntityGetChildren == null)
+                return [];
+
+            int count = s_EntityGetChildren(entityID, IntPtr.Zero, 0);
+            if (count <= 0)
+                return [];
+
+            IntPtr buffer = Marshal.AllocHGlobal(count * sizeof(ulong));
+            try
+            {
+                int filled = s_EntityGetChildren(entityID, buffer, count);
+                if (filled <= 0)
+                    return [];
+
+                long[] rawChildren = new long[filled];
+                Marshal.Copy(buffer, rawChildren, 0, filled);
+                ulong[] children = new ulong[filled];
+                for (int i = 0; i < filled; ++i)
+                    children[i] = (ulong)rawChildren[i];
+                return children;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        internal static ulong Entity_FindChildByName(ulong entityID, string name, bool recursive)
+        {
+            IntPtr ptr = Marshal.StringToHGlobalAnsi(name);
+            try { return s_EntityFindChildByName?.Invoke(entityID, ptr, recursive ? (byte)1 : (byte)0) ?? 0; }
+            finally { Marshal.FreeHGlobal(ptr); }
+        }
+
+        private static ulong[] QueryEntityIDs(Func<IntPtr, int, int> query)
+        {
+            int count = query(IntPtr.Zero, 0);
+            if (count <= 0)
+                return [];
+
+            IntPtr buffer = Marshal.AllocHGlobal(count * sizeof(ulong));
+            try
+            {
+                int filled = query(buffer, count);
+                if (filled <= 0)
+                    return [];
+
+                long[] rawEntityIDs = new long[filled];
+                Marshal.Copy(buffer, rawEntityIDs, 0, filled);
+                ulong[] entityIDs = new ulong[filled];
+                for (int i = 0; i < filled; ++i)
+                    entityIDs[i] = (ulong)rawEntityIDs[i];
+                return entityIDs;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        internal static ulong[] Scene_GetAllEntities()
+        {
+            if (s_SceneGetAllEntities == null)
+                return [];
+
+            return QueryEntityIDs((buffer, max) => s_SceneGetAllEntities(buffer, max));
+        }
+
+        internal static ulong[] Scene_QueryEntities(string componentTypeName)
+        {
+            if (s_SceneQueryEntities == null)
+                return [];
+
+            IntPtr namePtr = Marshal.StringToHGlobalAnsi(componentTypeName);
+            try
+            {
+                return QueryEntityIDs((buffer, max) =>
+                    s_SceneQueryEntities(namePtr, buffer, max));
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(namePtr);
+            }
+        }
+
+        internal static ulong[] Scene_QueryEntitiesByTag(string tag)
+        {
+            if (s_SceneQueryEntitiesByTag == null)
+                return [];
+
+            IntPtr tagPtr = Marshal.StringToHGlobalAnsi(tag);
+            try
+            {
+                return QueryEntityIDs((buffer, max) =>
+                    s_SceneQueryEntitiesByTag(tagPtr, buffer, max));
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(tagPtr);
+            }
+        }
+        
+        internal static string Entity_GetName(ulong entityID)
+        {
+            IntPtr ptr = s_EntityGetName?.Invoke(entityID) ?? IntPtr.Zero;
+            return ptr != IntPtr.Zero ? Marshal.PtrToStringAnsi(ptr) ?? string.Empty : string.Empty;
+        }
+        
+        internal static void Entity_SetName(ulong entityID, string name)
+        {
+            IntPtr ptr = Marshal.StringToHGlobalAnsi(name);
+            try { s_EntitySetName?.Invoke(entityID, ptr); }
+            finally { Marshal.FreeHGlobal(ptr); }
         }
 
         // ----------------------------- TransformComponent -----------------------------

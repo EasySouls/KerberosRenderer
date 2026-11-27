@@ -40,6 +40,12 @@ namespace Kerberos
 		void* Entity_AddComponent;
 		void* Entity_FindEntityByName;
 		void* Entity_Instantiate;
+		void* Entity_InstantiatePrefab;
+	    void* Entity_GetParent;
+	    void* Entity_GetChildren;
+	    void* Entity_FindChildByName;
+	    void* Entity_GetName;
+	    void* Entity_SetName;
 
 		void* TransformComponent_GetTranslation;
 		void* TransformComponent_SetTranslation;
@@ -87,9 +93,7 @@ namespace Kerberos
 		void* Physics_OverlapBoxForEntity;
 		void* Physics_OverlapSphere;
 		void* Physics_OverlapSphereForEntity;
-
-		void* Entity_InstantiatePrefab;
-
+	    
 		void* AnimatorComponent_Play;
 		void* AnimatorComponent_PlayByName;
 		void* AnimatorComponent_Stop;
@@ -268,10 +272,18 @@ namespace Kerberos
 		void* Graphics_SetExposureCompensation;
 		void* Graphics_GetAntiAliasing;
 		void* Graphics_SetAntiAliasing;
+
+		void* Scene_GetAllEntities;
+		void* Scene_QueryEntities;
+		void* Scene_QueryEntitiesByTag;
+		void* Entity_IsValid;
 	};
 
 	/// Component type name to HasComponent check mapping
 	static std::unordered_map<std::string, std::function<bool(Entity)>> s_EntityHasComponentFunctions{};
+
+    using EntityQueryFn = std::function<void(Scene&, std::vector<UUID>&)>;
+    static std::unordered_map<std::string, EntityQueryFn> s_EntityQueryFunctions{};
 
 	// ====================================================================
 	// Native callback implementations (called from C# via function pointers)
@@ -364,6 +376,9 @@ namespace Kerberos
 		return nullptr;
 	}
 
+    /// String return buffer (managed side will read from this pointer)
+    static std::string s_StringReturnBuffer;
+
 	static void Entity_AddComponent(const uint64_t entityID, const char* componentTypeName)
 	{
 		KBR_TRACY_FUNCTION();
@@ -429,6 +444,190 @@ namespace Kerberos
 		}
 		return UUID::Invalid();
 	}
+
+    static uint8_t Entity_IsValid(const uint64_t entityID)
+    {
+        KBR_TRACY_FUNCTION();
+
+        if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+            return scene->IsEntityValid(scene->TryGetEntityByUUID(UUID(entityID))) ? 1 : 0;
+
+        return 0;
+    }
+
+    static uint64_t Entity_GetParent(const uint64_t entityID)
+    {
+        KBR_TRACY_FUNCTION();
+
+        if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+        {
+            const Entity entity = scene->TryGetEntityByUUID(UUID(entityID));
+            if (entity && entity.HasComponent<HierarchyComponent>())
+                return entity.GetComponent<HierarchyComponent>().Parent;
+
+            return UUID::Invalid();
+        }
+        return UUID::Invalid();
+    }
+
+    static int32_t Entity_GetChildren(const uint64_t entityID, uint64_t* outChildren, const int32_t maxChildren)
+    {
+        KBR_TRACY_FUNCTION();
+
+        if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+        {
+            const Entity entity = scene->TryGetEntityByUUID(UUID(entityID));
+            if (!entity || !entity.HasComponent<HierarchyComponent>())
+                return 0;
+
+            const auto& children = entity.GetComponent<HierarchyComponent>().Children;
+            const int32_t total = static_cast<int32_t>(children.size());
+            if (outChildren && maxChildren > 0)
+            {
+                const int32_t count = std::min(total, maxChildren);
+                for (int32_t i = 0; i < count; ++i)
+                    outChildren[i] = children[static_cast<size_t>(i)];
+            }
+            return total;
+        }
+        return 0;
+    }
+
+    static uint64_t Entity_FindChildByName(const uint64_t entityID, const char* name, const uint8_t recursive)
+    {
+        KBR_TRACY_FUNCTION();
+
+        if (!name)
+            return UUID::Invalid();
+
+        const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock();
+        if (!scene)
+            return UUID::Invalid();
+
+        const Entity root = scene->TryGetEntityByUUID(UUID(entityID));
+        if (!root)
+            return UUID::Invalid();
+
+        const std::string nameStr(name);
+        std::function<UUID(const Entity&)> findChild = [&](const Entity& parent) -> UUID
+        {
+            for (const UUID childID : scene->GetChildIDs(parent))
+            {
+                const Entity child = scene->TryGetEntityByUUID(childID);
+                if (!child)
+                    continue;
+
+                if (child.GetName() == nameStr)
+                    return childID;
+
+                if (recursive)
+                {
+                    if (const UUID found = findChild(child); found.IsValid())
+                        return found;
+                }
+            }
+            return UUID::Invalid();
+        };
+
+        return findChild(root);
+    }
+
+    static const char* Entity_GetName(const uint64_t entityID)
+    {
+        KBR_TRACY_FUNCTION();
+
+        if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+        {
+            const Entity entity = scene->TryGetEntityByUUID(UUID(entityID));
+            if (!entity || !entity.HasComponent<TagComponent>())
+                return nullptr;
+
+            s_StringReturnBuffer = entity.GetComponent<TagComponent>().Tag;
+            return s_StringReturnBuffer.c_str();
+        }
+        return nullptr;
+    }
+
+    static void Entity_SetName(const uint64_t entityID, const char* name)
+    {
+        KBR_TRACY_FUNCTION();
+
+        if (!name)
+            return;
+
+        if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+        {
+            const Entity entity = scene->TryGetEntityByUUID(UUID(entityID));
+            if (!entity || !entity.HasComponent<TagComponent>())
+                return;
+
+            entity.GetComponent<TagComponent>().Tag = std::string(name);
+        }
+    }
+
+    static int32_t CopyEntityIDsToBuffer(const std::vector<UUID>& ids, uint64_t* outEntities,
+                                         const int32_t maxEntities)
+    {
+        const int32_t total = static_cast<int32_t>(ids.size());
+        if (!outEntities || maxEntities <= 0)
+            return total;
+
+        const int32_t count = std::min(total, maxEntities);
+        for (int32_t i = 0; i < count; ++i)
+            outEntities[i] = ids[static_cast<size_t>(i)];
+        return total;
+    }
+
+    static int32_t Scene_GetAllEntities(uint64_t* outEntities, const int32_t maxEntities)
+    {
+        KBR_TRACY_FUNCTION();
+
+        std::vector<UUID> ids;
+        if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+            scene->AppendEntityIDsWith<IDComponent>(ids);
+
+        return CopyEntityIDsToBuffer(ids, outEntities, maxEntities);
+    }
+
+    static int32_t Scene_QueryEntities(const char* componentTypeName, uint64_t* outEntities,
+                                       const int32_t maxEntities)
+    {
+        KBR_TRACY_FUNCTION();
+
+        std::vector<UUID> ids;
+        if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+        {
+            if (!componentTypeName || componentTypeName[0] == '\0')
+            {
+                scene->AppendEntityIDsWith<IDComponent>(ids);
+            }
+            else
+            {
+                const auto it = s_EntityQueryFunctions.find(componentTypeName);
+                if (it != s_EntityQueryFunctions.end())
+                    it->second(*scene, ids);
+                else
+                    Log::CoreWarn("C# entity query: unknown component type '{}'", componentTypeName);
+            }
+        }
+
+        return CopyEntityIDsToBuffer(ids, outEntities, maxEntities);
+    }
+
+    static int32_t Scene_QueryEntitiesByTag(const char* tag, uint64_t* outEntities,
+                                            const int32_t maxEntities)
+    {
+        KBR_TRACY_FUNCTION();
+
+        std::vector<UUID> ids;
+        if (tag)
+        {
+            if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+                scene->AppendEntityIDsWithTag(tag, ids);
+        }
+
+        return CopyEntityIDsToBuffer(ids, outEntities, maxEntities);
+    }
 
 	static void TransformComponent_GetTranslation(const uint64_t entityID, glm::vec3* outTranslation)
 	{
@@ -1543,9 +1742,6 @@ namespace Kerberos
 		return collider && collider->Enabled ? 1 : 0;
 	}
 
-	/// String return buffer (managed side will read from this pointer)
-	static std::string s_StringReturnBuffer;
-
 	static const char* TextComponent_GetText(const uint64_t entityID)
 	{
 		KBR_TRACY_FUNCTION();
@@ -2517,7 +2713,13 @@ namespace Kerberos
 	template<typename Component>
 	static void RegisterComponent(const std::string& managedTypeName)
 	{
-		s_EntityHasComponentFunctions[managedTypeName] = [](const Entity entity) { return entity.HasComponent<Component>(); };
+		s_EntityHasComponentFunctions[managedTypeName] 
+	        = [](const Entity entity) -> bool { return entity.HasComponent<Component>(); };
+	    
+	    s_EntityQueryFunctions[managedTypeName]
+	        = [](Scene& scene, std::vector<UUID>& out) {
+	            scene.AppendEntityIDsWith<Component>(out);
+	        };
 	}
 
 	void ScriptInterface::RegisterFunctions()
@@ -2556,6 +2758,12 @@ namespace Kerberos
 		callbackTable.Entity_AddComponent = reinterpret_cast<void*>(&Entity_AddComponent);
 		callbackTable.Entity_FindEntityByName = reinterpret_cast<void*>(&Entity_FindEntityByName);
 		callbackTable.Entity_Instantiate = reinterpret_cast<void*>(&Entity_Instantiate);
+		callbackTable.Entity_InstantiatePrefab = reinterpret_cast<void*>(&Entity_InstantiatePrefab);
+		callbackTable.Entity_GetParent = reinterpret_cast<void*>(&Entity_GetParent);
+		callbackTable.Entity_GetChildren = reinterpret_cast<void*>(&Entity_GetChildren);
+	    callbackTable.Entity_FindChildByName = reinterpret_cast<void*>(&Entity_FindChildByName);
+	    callbackTable.Entity_GetName = reinterpret_cast<void*>(&Entity_GetName);
+	    callbackTable.Entity_SetName = reinterpret_cast<void*>(&Entity_SetName);
 
 		callbackTable.TransformComponent_GetTranslation = reinterpret_cast<void*>(&TransformComponent_GetTranslation);
 		callbackTable.TransformComponent_SetTranslation = reinterpret_cast<void*>(&TransformComponent_SetTranslation);
@@ -2603,9 +2811,7 @@ namespace Kerberos
 		callbackTable.Physics_OverlapBoxForEntity = reinterpret_cast<void*>(&Physics_OverlapBoxForEntity);
 		callbackTable.Physics_OverlapSphere = reinterpret_cast<void*>(&Physics_OverlapSphere);
 		callbackTable.Physics_OverlapSphereForEntity = reinterpret_cast<void*>(&Physics_OverlapSphereForEntity);
-
-		callbackTable.Entity_InstantiatePrefab = reinterpret_cast<void*>(&Entity_InstantiatePrefab);
-
+	    
 		callbackTable.AnimatorComponent_Play = reinterpret_cast<void*>(&AnimatorComponent_Play);
 		callbackTable.AnimatorComponent_PlayByName = reinterpret_cast<void*>(&AnimatorComponent_PlayByName);
 		callbackTable.AnimatorComponent_Stop = reinterpret_cast<void*>(&AnimatorComponent_Stop);
@@ -2782,6 +2988,11 @@ namespace Kerberos
 		callbackTable.Graphics_SetExposureCompensation = reinterpret_cast<void*>(&Graphics_SetExposureCompensation);
 		callbackTable.Graphics_GetAntiAliasing = reinterpret_cast<void*>(&Graphics_GetAntiAliasing);
 		callbackTable.Graphics_SetAntiAliasing = reinterpret_cast<void*>(&Graphics_SetAntiAliasing);
+
+		callbackTable.Scene_GetAllEntities = reinterpret_cast<void*>(&Scene_GetAllEntities);
+		callbackTable.Scene_QueryEntities = reinterpret_cast<void*>(&Scene_QueryEntities);
+		callbackTable.Scene_QueryEntitiesByTag = reinterpret_cast<void*>(&Scene_QueryEntitiesByTag);
+		callbackTable.Entity_IsValid = reinterpret_cast<void*>(&Entity_IsValid);
 
 		/// Pass the callback table to the managed side
 		ScriptEngine::SetManagedNativeCallbacks(&callbackTable);

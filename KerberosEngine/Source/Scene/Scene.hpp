@@ -173,6 +173,16 @@ namespace Kerberos
 		{
             return Type;
 		}
+	    
+	    template<typename... Components>
+	    void AppendEntityIDsWith(std::vector<UUID>& outIDs) const
+		{
+		    const auto view = m_Registry.view<Components...>();
+		    for (auto entity : view)
+		            outIDs.push_back(m_Registry.get<IDComponent>(entity).ID);
+		}
+	    
+	    void AppendEntityIDsWithTag(std::string_view tag, std::vector<UUID>& outIDs) const;
 
 	private:
 		template<typename T>

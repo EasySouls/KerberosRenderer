@@ -405,6 +405,16 @@ ordered `ClassNames` list, so a single entity can run several C# scripts.
 instances per entity in a class-name dictionary. `Entity.As<T>()` and
 `Entity.GetScript<T>()` resolve a specific script instance by type.
 
+C# also exposes scene-wide queries through `Kerberos.Scene.Entities`:
+`All()`, `With<T>()`, `WithTag(tag)`, `Find(name)`, and `FindFirst<T>()`.
+`Entity` exposes `IsValid`, `Name`, `Parent`, `GetChildren()`,
+`FindChild(name, recursive)`, public `HasComponent<T>()`,
+`TryGetComponent<T>()`, `GetComponentOrNull<T>()`, and public
+`GetScript<T>()`/`TryGetScript<T>()`. Queries use the same component type-name
+map as `HasComponent`; unknown component names return an empty result and log a
+warning. The native query callbacks are part of the positional
+`NativeCallbackTable`, so append new callbacks on both sides together.
+
 `HierarchyPanel` renders one entry per script class with add/remove controls
 and per-script field editors. `SceneSerializer` emits a `Scripts` sequence
 (each entry has `ClassName` and `ScriptFields`) and still accepts the legacy

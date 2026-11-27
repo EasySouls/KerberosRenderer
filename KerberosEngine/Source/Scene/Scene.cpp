@@ -1130,6 +1130,19 @@ Entity Scene::InstantiatePrefab(const AssetHandle prefabHandle, const std::strin
 		return newScene;
 	}
 
+    void Scene::AppendEntityIDsWithTag(std::string_view tag, std::vector<UUID>& outIDs) const
+    {
+        const auto view = m_Registry.view<TagComponent>();
+        for (auto entity : view)
+        {
+            const auto& tagComp = view.get<TagComponent>(entity);
+            if (tagComp.Tag == tag)
+            {
+                outIDs.push_back(m_Registry.get<IDComponent>(entity).ID);
+            }
+        }
+    }
+
 	void Scene::Render2DRuntime([[maybe_unused]] const SceneCamera* mainCamera, [[maybe_unused]] const glm::mat4& mainCameraTransform, [[maybe_unused]] const float dt)
 	{
 		//Renderer2D::BeginScene(*mainCamera, mainCameraTransform);
