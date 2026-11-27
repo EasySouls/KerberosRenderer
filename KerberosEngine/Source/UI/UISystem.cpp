@@ -162,6 +162,22 @@ bool IsTextElement(const UIElementComponent& element)
            element.Type == UIElementType::Toggle || element.Type == UIElementType::TextInput;
 }
 
+/// Walks from the entity itself up the hierarchy and returns the nearest canvas.
+/// A hidden canvas must own its whole subtree, so callers use this to reject
+/// elements that were not visited by a visible canvas pass.
+UICanvasComponent* FindAncestorCanvas(Scene& scene, Entity entity)
+{
+    while (entity)
+    {
+        if (entity.HasComponent<UICanvasComponent>())
+            return &entity.GetComponent<UICanvasComponent>();
+
+        entity = scene.GetParent(entity);
+    }
+
+    return nullptr;
+}
+
 }
 
 UIElementComponent* UISystem::TryGetElement(Scene& scene, const entt::entity entity)
@@ -192,18 +208,7 @@ void UISystem::ResolveElements(Scene& scene, const glm::vec2 screenSize, const g
 			if (element.Space != UISpace::World || !element.Visible)
 				continue;
 
-			UICanvasComponent* canvas = nullptr;
-			Entity parent = scene.GetParent(Entity{ entityID, &scene });
-			while (parent)
-			{
-				if (parent.HasComponent<UICanvasComponent>())
-				{
-					canvas = &parent.GetComponent<UICanvasComponent>();
-					break;
-				}
-				parent = scene.GetParent(parent);
-			}
-
+			UICanvasComponent* canvas = FindAncestorCanvas(scene, Entity{ entityID, &scene });
 			if (canvas && !canvas->Visible)
 				continue;
 
@@ -280,6 +285,11 @@ void UISystem::ResolveElements(Scene& scene, const glm::vec2 screenSize, const g
 			if (element.Space != UISpace::Canvas)
 				continue;
 			if (!element.Visible)
+				continue;
+
+			// A canvas owns its whole subtree, including when it is hidden. The
+			// fallback only exists for genuinely canvas-less elements.
+			if (FindAncestorCanvas(scene, Entity{ entityID, &scene }) != nullptr)
 				continue;
 
 			ResolvedElement resolved;

@@ -35,6 +35,12 @@ reference resolution, `InputEnabled`, and `BlockSceneInput` (modal). It may sit
 on an entity that also carries a `UIElementComponent` (for example a full-screen
 backdrop).
 
+A canvas owns its whole subtree. When a canvas is hidden, neither the canvas nor
+any element below it renders; per-element `Visible` toggles are unnecessary. The
+canvas-less fallback in `UISystem::ResolveElements` therefore rejects any element
+that has a canvas ancestor, visible or hidden, and only genuinely canvas-less
+elements are laid out there.
+
 `UIElementComponent::Type` selects the element behavior:
 
 - `Panel` — rounded/gradient rectangle with optional border.

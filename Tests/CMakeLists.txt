@@ -21,6 +21,7 @@ add_executable(KerberosEngineTests
     SceneQueryTests.cpp
     SceneTransformTests.cpp
     TexturePipelineTests.cpp
+    UITests.cpp
 )
 
 add_executable(KerberosEditorModelTests
