@@ -487,8 +487,7 @@ namespace Kerberos
 
 			/// Newly added (or retyped) fields should start from a zero value
 			/// instead of whatever bytes the initializer buffer happened to hold.
-			/// String initializers store a std::string object and are left alone.
-			if ((inserted || retyped) && field.Type != ScriptFieldType::String)
+			if (inserted || retyped)
 				fieldInitializer.ResetValue();
 		}
 	}

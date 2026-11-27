@@ -57,23 +57,39 @@ namespace Kerberos
 		T GetValue() const
 			requires (sizeof(T) <= maxFieldSize)
 		{
-			return *reinterpret_cast<const T*>(m_Data.data());
+		    if constexpr (std::is_same_v<T, std::string>)
+			{
+				return m_StringData;
+			}
+		    else
+		    {
+			    return *reinterpret_cast<const T*>(m_Data.data());
+		    }
 		}
 
 		template<typename T>
 		void SetValue(const T& value)
 			requires (sizeof(T) <= maxFieldSize)
 		{
-			std::memcpy(m_Data.data(), &value, sizeof(T));
+			if constexpr (std::is_same_v<T, std::string>)
+			{
+				m_StringData = value;
+			}
+			else
+			{
+				std::memcpy(m_Data.data(), &value, sizeof(T));
+			}
 		}
 
 		void ResetValue() const
         {
 			m_Data.fill(std::byte{ 0 });
+		    m_StringData.clear();
 		}
 
 	private:
 		mutable std::array<std::byte, maxFieldSize> m_Data = { static_cast<std::byte>('0') };
+	    mutable std::string m_StringData{};
 
 		friend class ScriptInstance;
 	};
