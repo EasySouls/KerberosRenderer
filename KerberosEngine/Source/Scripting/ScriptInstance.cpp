@@ -9,6 +9,7 @@ import Kerberos;
 namespace Kerberos
 {
 	char ScriptInstance::s_FieldValueBuffer[maxFieldSize] = {};
+	char ScriptInstance::s_StringFieldValueBuffer[stringFieldMaxSize] = {};
 
 	ScriptInstance::ScriptInstance(const Ref<ScriptClass>& scriptClass, const Entity entity, const std::unordered_map<std::string, ScriptFieldInitializer>& initialFieldValues)
 		: m_Entity(entity), m_EntityID(entity.GetUUID()), m_ScriptClass(scriptClass)
@@ -23,7 +24,7 @@ namespace Kerberos
 		KBRAssert(created, "Failed to create managed instance for entity!");
 
 		/// Set initial field values after creating the instance
-		IntializeFieldValues(initialFieldValues);
+		InitializeFieldValues(initialFieldValues);
 	}
 
 	void ScriptInstance::InvokeOnCreate() const
@@ -56,7 +57,7 @@ namespace Kerberos
 		ScriptEngine::InvokeManagedOnAnimationEvent(static_cast<uint64_t>(m_EntityID), m_ScriptClass->GetFullName(), event);
 	}
 
-	void ScriptInstance::IntializeFieldValues(
+	void ScriptInstance::InitializeFieldValues(
 		const std::unordered_map<std::string, ScriptFieldInitializer>& initialFieldValues) const
 	{
 		for (const auto& [name, initializer] : initialFieldValues)
@@ -66,6 +67,12 @@ namespace Kerberos
 				Log::CoreTrace("Skipping stale script field {0}.{1}", m_ScriptClass->GetFullName(), name);
 				continue;
 			}
+		    
+		    if (initializer.Field.Type == ScriptFieldType::String)
+            {
+                SetStringFieldValue(name, initializer.GetValue<std::string>());
+                continue;
+            }
 
 			SetFieldValueInternal(name, initializer.m_Data.data());
 		}
@@ -75,7 +82,7 @@ namespace Kerberos
 	{
 		if (!m_ScriptClass->m_SerializedFields.contains(name))
 		{
-			KBRAssert(false, "Field {0} not found in class {1}", name, m_ScriptClass->GetFullName());
+			KBRAssert("Field {0} not found in class {1}", name, m_ScriptClass->GetFullName());
 			return false;
 		}
 
@@ -89,7 +96,7 @@ namespace Kerberos
 	{
 		if (!m_ScriptClass->m_SerializedFields.contains(name))
 		{
-			KBRAssert(false, "Field {0} not found in class {1}", name, m_ScriptClass->GetFullName());
+			KBRAssert("Field {0} not found in class {1}", name, m_ScriptClass->GetFullName());
 			return;
 		}
 
@@ -98,4 +105,45 @@ namespace Kerberos
 			m_ScriptClass->GetFullName(),
 			name, const_cast<void*>(value), maxFieldSize);
 	}
+
+    bool ScriptInstance::GetStringFieldValue(const std::string& name, std::string& out) const
+    {
+	    const auto fieldIt = m_ScriptClass->m_SerializedFields.find(name);
+	    if (fieldIt == m_ScriptClass->m_SerializedFields.end() ||
+	        fieldIt->second.Type != ScriptFieldType::String)
+	    {
+	        KBRAssert("Field {0} is not a string field in class {1}", name, m_ScriptClass->GetFullName());
+	        return false;
+	    }
+
+	    const bool success =  ScriptEngine::GetManagedFieldValue(
+            static_cast<uint64_t>(m_EntityID),
+            m_ScriptClass->GetFullName(),
+            name, s_StringFieldValueBuffer, stringFieldMaxSize);
+	    
+	    if (!success)
+	    {
+	        KBRAssert("Failed to get string field value for {0} in class {1}", name, m_ScriptClass->GetFullName());
+            return false;
+	    }
+
+        out = s_StringFieldValueBuffer;
+        return true;
+    }
+
+    void ScriptInstance::SetStringFieldValue(const std::string& name, const std::string& value) const
+    {
+	    const auto fieldIt = m_ScriptClass->m_SerializedFields.find(name);
+	    if (fieldIt == m_ScriptClass->m_SerializedFields.end() ||
+	        fieldIt->second.Type != ScriptFieldType::String)
+	    {
+	        KBRAssert("Field {0} is not a string field in class {1}", name, m_ScriptClass->GetFullName());
+	        return;
+	    }
+
+	    ScriptEngine::SetManagedFieldValue(
+            static_cast<uint64_t>(m_EntityID),
+            m_ScriptClass->GetFullName(),
+            name, const_cast<char*>(value.c_str()), static_cast<int>(value.size() + 1));
+    }
 }

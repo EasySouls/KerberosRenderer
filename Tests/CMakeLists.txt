@@ -20,6 +20,7 @@ add_executable(KerberosEngineTests
     RagdollTests.cpp
     SceneQueryTests.cpp
     SceneTransformTests.cpp
+    ScriptFieldTests.cpp
     TexturePipelineTests.cpp
     UITests.cpp
 )
@@ -79,6 +80,7 @@ target_compile_definitions(KerberosEditorE2ETests PRIVATE
 target_link_libraries(KerberosEngineTests PRIVATE
     KerberosEngine
     GTest::gtest_main
+    yaml-cpp::yaml-cpp
 )
 
 target_link_libraries(KerberosEditorModelTests PRIVATE

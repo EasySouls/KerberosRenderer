@@ -430,6 +430,13 @@ the hierarchy onto the field; `0` means no entity assigned. The managed bridge
 marshals entity references through `Entity.GetID()` and resolves them back to
 an existing script instance or a new `Entity`.
 
+String script fields are stored as owned `std::string` values on
+`ScriptFieldInitializer`, not memcpy'd into its raw field buffer. The managed
+bridge reads and writes them as UTF-8 through a 4096-byte native buffer, and
+they use the normal `Data` serialization and initializer-copy paths. When
+adding another variable-length field type, give it owned storage in the
+initializer and a dedicated bridge path instead of widening `maxFieldSize`.
+
 Script field initializers are reconciled against the current `ScriptClass`
 field list when a scene or authored prefab is deserialized and when the
 inspector draws a script component. Initializers for fields that no longer

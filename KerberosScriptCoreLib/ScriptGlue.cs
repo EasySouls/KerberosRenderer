@@ -572,7 +572,7 @@ namespace Kerberos
 
         /// <summary>
         /// Generic field getter that copies field value bytes to a buffer.
-        /// Supports: int, float, double, long, bool, byte, short, and blittable structs (Vector2/3/4).
+        /// Supports: int, float, double, long, bool, byte, short, string, and blittable structs (Vector2/3/4).
         /// </summary>
         [UnmanagedCallersOnly]
         public static int GetFieldValue(ulong entityID, IntPtr classNamePtr, IntPtr fieldNamePtr, IntPtr outValue, int bufferSize)
@@ -588,6 +588,13 @@ namespace Kerberos
                     return 0;
 
                 object? value = field.GetValue(instance);
+
+                if (field.FieldType == typeof(string))
+                {
+                    WriteStringToBuffer((value as string) ?? string.Empty, outValue, bufferSize);
+                    return 1;
+                }
+
                 if (value == null)
                     return 0;
 
@@ -620,6 +627,12 @@ namespace Kerberos
                 // Entity references may legitimately be null (no entity assigned).
                 if (value == null && !typeof(Entity).IsAssignableFrom(field.FieldType))
                     return 0;
+                
+                if (field.FieldType == typeof(string))
+                {
+                    field.SetValue(instance, Marshal.PtrToStringUTF8(valuePtr) ?? string.Empty);
+                    return 1;
+                }
 
                 field.SetValue(instance, value);
                 return 1;
@@ -729,6 +742,9 @@ namespace Kerberos
                     if (bufferSize < 8) return 0;
                     Marshal.Copy(BitConverter.GetBytes(d), 0, buffer, 8);
                     return 1;
+                case string s:
+                    WriteStringToBuffer(s, buffer, bufferSize);
+                    return 1;
                 default:
                     // Try to marshal as a blittable struct (Vector2, Vector3, Vector4)
                     try
@@ -807,6 +823,8 @@ namespace Kerberos
                 Marshal.Copy(buffer, bytes, 0, 8);
                 return BitConverter.ToDouble(bytes, 0);
             }
+            if (fieldType == typeof(string))
+                return Marshal.PtrToStringUTF8(buffer) ?? string.Empty;
 
             // Try blittable struct
             try

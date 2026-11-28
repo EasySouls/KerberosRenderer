@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <type_traits>
 #include <unordered_map>
 
 namespace Kerberos
@@ -47,6 +48,7 @@ namespace Kerberos
 
 	// 40 is the size of std::string on MSVC, which is the largest field type we have
 	constexpr static size_t maxFieldSize = 40;
+    constexpr static size_t stringFieldMaxSize = 4096;
 
 	struct ScriptFieldInitializer
 	{
@@ -55,7 +57,6 @@ namespace Kerberos
 
 		template<typename T>
 		T GetValue() const
-			requires (sizeof(T) <= maxFieldSize)
 		{
 		    if constexpr (std::is_same_v<T, std::string>)
 			{
@@ -63,13 +64,14 @@ namespace Kerberos
 			}
 		    else
 		    {
+			    static_assert(sizeof(T) <= maxFieldSize,
+			                  "ScriptFieldInitializer can only store field types of size 40 or smaller");
 			    return *reinterpret_cast<const T*>(m_Data.data());
 		    }
 		}
 
 		template<typename T>
 		void SetValue(const T& value)
-			requires (sizeof(T) <= maxFieldSize)
 		{
 			if constexpr (std::is_same_v<T, std::string>)
 			{
@@ -77,19 +79,21 @@ namespace Kerberos
 			}
 			else
 			{
+				static_assert(sizeof(T) <= maxFieldSize,
+				              "ScriptFieldInitializer can only store field types of size 40 or smaller");
 				std::memcpy(m_Data.data(), &value, sizeof(T));
 			}
 		}
 
-		void ResetValue() const
+		void ResetValue()
         {
 			m_Data.fill(std::byte{ 0 });
 		    m_StringData.clear();
 		}
 
 	private:
-		mutable std::array<std::byte, maxFieldSize> m_Data = { static_cast<std::byte>('0') };
-	    mutable std::string m_StringData{};
+		std::array<std::byte, maxFieldSize> m_Data = { static_cast<std::byte>('0') };
+	    std::string m_StringData{};
 
 		friend class ScriptInstance;
 	};

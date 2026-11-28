@@ -3,6 +3,8 @@
 #include "ScriptClass.hpp"
 #include "Scene/Entity.hpp"
 
+#include <string>
+#include <type_traits>
 #include <unordered_map>
 
 
@@ -26,29 +28,48 @@ namespace Kerberos
 		template<typename T>
 		T GetFieldValue(const std::string& name) const
 		{
-			static_assert(sizeof(T) <= maxFieldSize, "ScriptInstance can only get field types of size 40 or smaller");
+		    if constexpr (std::is_same_v<T, std::string>)
+			{
+		        std::string value;
+		        if (!GetStringFieldValue(name, value))
+		            return T();
 
-			if (!GetFieldValueInternal(name, s_FieldValueBuffer)) {
-				return T();
+		        return value;
 			}
-			return *reinterpret_cast<T*>(s_FieldValueBuffer);
+		    else
+		    {
+			    static_assert(sizeof(T) <= maxFieldSize, "ScriptInstance can only get field types of size 40 or smaller");
+			    if (!GetFieldValueInternal(name, s_FieldValueBuffer)) {
+				    return T();
+			    }
+			    return *reinterpret_cast<T*>(s_FieldValueBuffer);
+		    }
 		}
 
 		template<typename T>
 		void SetFieldValue(const std::string& name, const T& value) const
 		{
-			static_assert(sizeof(T) <= maxFieldSize, "ScriptInstance can only set field types of size 40 or smaller");
-
-			SetFieldValueInternal(name, &value);
+			if constexpr (std::is_same_v<T, std::string>)
+			{
+				SetStringFieldValue(name, value);
+			}
+			else
+			{
+				static_assert(sizeof(T) <= maxFieldSize, "ScriptInstance can only set field types of size 40 or smaller");
+				SetFieldValueInternal(name, &value);
+			}
 		}
 
 		const Ref<ScriptClass>& GetScriptClass() const { return m_ScriptClass; }
 
 	private:
-		void IntializeFieldValues(const std::unordered_map<std::string, ScriptFieldInitializer>& initialFieldValues) const;
+		void InitializeFieldValues(const std::unordered_map<std::string, ScriptFieldInitializer>& initialFieldValues) const;
 
 		bool GetFieldValueInternal(const std::string& name, void* buffer) const;
 		void SetFieldValueInternal(const std::string& name, const void* value) const;
+	    
+	    bool GetStringFieldValue(const std::string& name, std::string& out) const;
+	    void SetStringFieldValue(const std::string& name, const std::string& value) const;
 
 	private:
 		Entity m_Entity{};
@@ -58,5 +79,7 @@ namespace Kerberos
 		/// 40 is the size of the largest supported field type (std::string, double, long, ulong, vec4)
 		/// When lists are supported, this will need to be changed
 		static char s_FieldValueBuffer[maxFieldSize];
+	    
+	    static char s_StringFieldValueBuffer[stringFieldMaxSize];
 	};
 }
