@@ -5,6 +5,7 @@
 #include "Assets/AssetManager.hpp"
 #include "Assets/Importers/MaterialImporter.hpp"
 #include "Core/Color.hpp"
+#include "Core/EnginePaths.hpp"
 #include "Profiling/Profilers.hpp"
 #include "Project/Project.hpp"
 #include "Utils/SystemOperations.hpp"
@@ -109,14 +110,14 @@ std::string AssetDisplayName(const AssetMetadata& metadata, const AssetHandle ha
 
 std::string AssetStatusLabel(const AssetHandle handle,
                              const AssetMetadata* metadata,
-                             const std::map<AssetHandle, bool>& artifactExists)
+                             const std::map<AssetHandle, bool>& assetAvailable)
 {
     if (!handle.IsValid() || metadata == nullptr)
         return "Not imported";
-    if (metadata->LibraryPath.empty())
+    if (metadata->LibraryPath.empty() && !IsSourceBackedAssetType(metadata->Type))
         return "Registered - no artifact";
-    const auto it = artifactExists.find(handle);
-    if (it != artifactExists.end() && it->second)
+    const auto it = assetAvailable.find(handle);
+    if (it != assetAvailable.end() && it->second)
         return "Ready";
     return "Missing artifact";
 }
@@ -357,7 +358,7 @@ std::string AssetStatusLabel(const AssetHandle handle,
                     }
                     else
                     {
-                        const auto status = AssetStatusLabel(handle, metadata, m_CachedArtifactExists);
+                        const auto status = AssetStatusLabel(handle, metadata, m_CachedAssetAvailable);
                         EditorIcons::Draw(StatusIconFor(status), 0.0f);
                         ImGui::SameLine(0.0f, 4.0f);
                         if (status == "Ready")
@@ -433,7 +434,7 @@ std::string AssetStatusLabel(const AssetHandle handle,
                             const auto childTypeName = AssetTypeToString(childMetadata.Type);
                             ImGui::Text("%.*s", static_cast<int>(childTypeName.size()), childTypeName.data());
                             ImGui::TableSetColumnIndex(2);
-                            const auto status = AssetStatusLabel(childHandle, &childMetadata, m_CachedArtifactExists);
+                            const auto status = AssetStatusLabel(childHandle, &childMetadata, m_CachedAssetAvailable);
                             EditorIcons::Draw(StatusIconFor(status), 0.0f);
                             ImGui::SameLine(0.0f, 4.0f);
                             if (status == "Ready")
@@ -720,7 +721,7 @@ std::string AssetStatusLabel(const AssetHandle handle,
         m_ContentItems.clear();
         m_CurrentDirectoryRelativePath = m_CurrentDirectory.lexically_relative(m_AssetsDirectory);
         m_SubAssetsByRoot.clear();
-        m_CachedArtifactExists.clear();
+        m_CachedAssetAvailable.clear();
         m_MetadataByHandle.clear();
 
         AssetPicker::InvalidateCache();
@@ -739,16 +740,26 @@ std::string AssetStatusLabel(const AssetHandle handle,
             if (!metadata.Filepath.empty())
                 handleByRelativePath.try_emplace(NormalizeAssetPath(metadata.Filepath), handle);
 
-            bool artifactExists = false;
+            bool assetAvailable = false;
             if (!metadata.LibraryPath.empty())
             {
                 const auto artifactPath = metadata.LibraryPath.is_absolute()
                                               ? metadata.LibraryPath
                                               : (m_AssetsDirectory / "Cache" / metadata.LibraryPath);
                 std::error_code ec;
-                artifactExists = std::filesystem::is_regular_file(artifactPath, ec) && !ec;
+                assetAvailable = std::filesystem::is_regular_file(artifactPath, ec) && !ec;
             }
-            m_CachedArtifactExists[handle] = artifactExists;
+            else if (IsSourceBackedAssetType(metadata.Type) && !metadata.Filepath.empty())
+            {
+                // Standalone importers register audio/cubemap sources without a
+                // cache payload, so the source file is the loadable data.
+                const std::filesystem::path& sourceRoot =
+                    metadata.SourceRoot == AssetSourceRoot::Engine ? EnginePaths::Assets() : m_AssetsDirectory;
+                std::error_code ec;
+                assetAvailable = !sourceRoot.empty() &&
+                                 std::filesystem::is_regular_file(sourceRoot / metadata.Filepath, ec) && !ec;
+            }
+            m_CachedAssetAvailable[handle] = assetAvailable;
 
             AssetHandle rootHandle = AssetHandle::Invalid();
             if (metadata.RootSourceHandle.IsValid() && metadata.RootSourceHandle != handle)
@@ -1162,11 +1173,13 @@ std::string AssetStatusLabel(const AssetHandle handle,
     {
         KBR_TRACY_FUNCTION();
 
-        // Dragging an entry whose imported artifact is missing (or not yet produced)
-        // only creates a payload that consumers cannot load. Check the refresh-time
-        // snapshot instead of calling IsAssetHandleValid(), which hits the filesystem.
-        const auto artifactIt = m_CachedArtifactExists.find(handle);
-        if (artifactIt == m_CachedArtifactExists.end() || !artifactIt->second)
+        // Dragging an entry whose loadable data is missing (or not yet produced)
+        // only creates a payload that consumers cannot load. Source-backed assets
+        // (audio, cubemaps) have no cache artifact, so the refresh-time snapshot
+        // tracks "loadable data exists" instead of only artifact existence. It is
+        // still cheaper than calling IsAssetHandleValid(), which hits the filesystem.
+        const auto availabilityIt = m_CachedAssetAvailable.find(handle);
+        if (availabilityIt == m_CachedAssetAvailable.end() || !availabilityIt->second)
             return;
 
         if (!ImGui::BeginDragDropSource())

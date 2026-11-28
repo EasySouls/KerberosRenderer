@@ -2,6 +2,7 @@
 
 #include <string>
 #include <array>
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <type_traits>
@@ -37,7 +38,8 @@ namespace Kerberos
 		TextureRef,
 		AssetHandle,
 		PrefabRef,
-		EntityRef
+		EntityRef,
+		SoundRef
 	};
 
 	struct ScriptField
@@ -89,6 +91,17 @@ namespace Kerberos
         {
 			m_Data.fill(std::byte{ 0 });
 		    m_StringData.clear();
+		}
+
+		/// Replaces the raw value buffer with the given bytes. Used when a
+		/// newly added field is seeded from its managed default value.
+		void SetRawValue(const void* data, const size_t size)
+		{
+			ResetValue();
+			if (data == nullptr || size == 0)
+				return;
+
+			std::memcpy(m_Data.data(), data, std::min(size, m_Data.size()));
 		}
 
 	private:

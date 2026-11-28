@@ -74,6 +74,7 @@ namespace Kerberos
 		KBR_TRACY_FUNCTION();
 
 		m_IsRunning = true;
+		m_IsGamePaused = false;
 
 		m_UISystem.ResetTransientState(*this);
 
@@ -116,6 +117,7 @@ namespace Kerberos
 	void Scene::OnRuntimeStop()
 	{
 		m_IsRunning = false;
+		m_IsGamePaused = false;
 
 		m_AISystem.OnStop();
 
@@ -172,9 +174,14 @@ namespace Kerberos
 		}
 	}
 
-	void Scene::SetScenePaused(const bool isPaused)
+	void Scene::SetEditorPaused(const bool isPaused)
 	{
-		m_IsScenePaused = isPaused;
+		m_IsEditorPaused = isPaused;
+	}
+
+	void Scene::SetGamePaused(const bool isPaused)
+	{
+		m_IsGamePaused = isPaused;
 	}
 
 	void Scene::OnUpdateEditor(const float ts, const Camera& camera)
@@ -183,7 +190,7 @@ namespace Kerberos
 
 	    CalculateEntityTransforms();
 
-		m_AnimationRuntime.AdvanceClocks(ts, m_IsScenePaused);
+		m_AnimationRuntime.AdvanceClocks(ts, m_IsEditorPaused);
         m_AnimationRuntime.EvaluatePose();
         DispatchAnimationEvents();
         m_AnimationRuntime.FinalizePose(ts);
@@ -201,12 +208,12 @@ namespace Kerberos
 
 		CalculateEntityTransforms();
 
-		m_AnimationRuntime.AdvanceClocks(ts, m_IsScenePaused);
+		m_AnimationRuntime.AdvanceClocks(ts, m_IsEditorPaused);
         m_AnimationRuntime.EvaluatePose();
         DispatchAnimationEvents();
 
-		/// If the scene is paused, do not update the physics system, but still render the scene
-		if (!m_IsScenePaused)
+		/// If the editor preview is paused, do not update the physics system, but still render the scene
+		if (!m_IsEditorPaused)
 		{
 			m_AISystem.Update(ts);
 			m_RagdollSystem.PreparePhysics(ts);
@@ -228,7 +235,9 @@ namespace Kerberos
 
 		CalculateEntityTransforms();
 
-		m_AnimationRuntime.AdvanceClocks(ts, m_IsScenePaused);
+		const bool worldPaused = m_IsEditorPaused || m_IsGamePaused;
+
+		m_AnimationRuntime.AdvanceClocks(ts, worldPaused);
         m_AnimationRuntime.EvaluatePose();
         DispatchAnimationEvents();
 
@@ -243,7 +252,7 @@ namespace Kerberos
 			                  primaryCam->GetViewProjectionMatrix(), m_UIInput, true);
 		}
 
-		if (!m_IsScenePaused)
+		if (!worldPaused)
 		{
 			UpdateScripts(ts);
 
@@ -264,8 +273,6 @@ namespace Kerberos
 			m_PhysicsSystem->Update(ts);
 			m_RagdollSystem.ReadPhysicsPose(ts);
 
-			Application::Get().GetAudioManager()->Update();
-
 			const std::vector<CollisionEvent> collisionEvents = m_PhysicsSystem->GetCollisionEvents();
 			for (const CollisionEvent& event : collisionEvents)
 			{
@@ -276,6 +283,15 @@ namespace Kerberos
 				ScriptEngine::OnCollision(entityB, event);
 			}
 		}
+		else if (m_IsGamePaused)
+		{
+			/// Game pause keeps the pause menu responsive. Editor pause is a debug
+			/// freeze and intentionally runs no scripts at all.
+			UpdatePausedScripts(ts);
+		}
+
+		/// Audio keeps running in every state so pause/UI cues and fades finish.
+		Application::Get().GetAudioManager()->Update();
 
         m_AnimationRuntime.FinalizePose(ts);
 
@@ -701,7 +717,10 @@ Entity Scene::InstantiatePrefab(const Ref<Prefab>& prefab, const AssetHandle pre
         }
 	    if (entity.HasComponent<ParticleEmitterComponent>())
 	    {
-	        newEntity.AddComponent<ParticleEmitterComponent>(entity.GetComponent<ParticleEmitterComponent>());
+	        auto particleEmitter = entity.GetComponent<ParticleEmitterComponent>();
+	        particleEmitter.spawnAccumulator = 0.0f;
+	        particleEmitter.BurstCount = 0;
+	        newEntity.AddComponent<ParticleEmitterComponent>(particleEmitter);
 	    }
 
 		if (duplicateChildren)
@@ -1047,6 +1066,7 @@ Entity Scene::InstantiatePrefab(const Ref<Prefab>& prefab, const AssetHandle pre
 		{
 			auto particleEmitter = sourceRegistry.get<ParticleEmitterComponent>(sourceEntity);
 			particleEmitter.spawnAccumulator = 0.0f;
+			particleEmitter.BurstCount = 0;
 			newEntity.AddComponent<ParticleEmitterComponent>(particleEmitter);
 		}
 		if (sourceRegistry.all_of<SkeletonComponent>(sourceEntity))
@@ -1328,6 +1348,24 @@ Entity Scene::InstantiatePrefab(const Ref<Prefab>& prefab, const AssetHandle pre
 			for (const Entity entity : scriptEntities)
 				ScriptEngine::OnUpdateEntity(entity, ts);
 		}
+	}
+
+	void Scene::UpdatePausedScripts(const float ts)
+	{
+		KBR_TRACY_FUNCTION();
+
+		KBR_TRACY_SCOPE("Scene::UpdatePausedScripts - C# pause scripts update");
+
+		/// Snapshot first so pause scripts can still mutate the script storage
+		/// (for example by spawning UI or toggling canvases) safely.
+		std::vector<Entity> scriptEntities;
+		const auto scriptView = m_Registry.view<ScriptComponent>();
+		scriptEntities.reserve(static_cast<size_t>(m_Registry.storage<ScriptComponent>().size()));
+		for (const auto enttId : scriptView)
+			scriptEntities.emplace_back(enttId, this);
+
+		for (const Entity entity : scriptEntities)
+			ScriptEngine::OnPauseUpdateEntity(entity, ts);
 	}
 
 	void Scene::UpdateChildTransforms(const Entity parent, const glm::mat4& parentTransform)

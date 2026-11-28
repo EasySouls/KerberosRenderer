@@ -29,6 +29,7 @@ struct ParticleEmitterComponent
 	AssetHandle ParticleTexture = AssetHandle::Invalid(); // Handle to the particle texture
 
 	float spawnAccumulator = 0.0f; // Internal counter for fractional particle spawning
+	uint32_t BurstCount = 0; // Transient one-shot burst request, consumed by the particle system
 };
 
 

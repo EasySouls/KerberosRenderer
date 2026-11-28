@@ -68,6 +68,7 @@ namespace Kerberos
         // Cached MethodInfo for OnCreate and OnUpdate
         private static readonly Dictionary<Type, MethodInfo?> OnCreateMethods = new();
         private static readonly Dictionary<Type, MethodInfo?> OnUpdateMethods = new();
+        private static readonly Dictionary<Type, MethodInfo?> OnPauseUpdateMethods = new();
         private static readonly Dictionary<Type, MethodInfo?> OnCollisionEnterMethods = new();
         private static readonly Dictionary<Type, MethodInfo?> OnCollisionPersistMethods = new();
         private static readonly Dictionary<Type, MethodInfo?> OnCollisionExitMethods = new();
@@ -113,6 +114,7 @@ namespace Kerberos
                 EntityClasses.Clear();
                 OnCreateMethods.Clear();
                 OnUpdateMethods.Clear();
+                OnPauseUpdateMethods.Clear();
                 OnCollisionEnterMethods.Clear();
                 OnCollisionPersistMethods.Clear();
                 OnCollisionExitMethods.Clear();
@@ -171,6 +173,9 @@ namespace Kerberos
                 OnCreateMethods[type] = type.GetMethod("OnCreate",
                     BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
                 OnUpdateMethods[type] = type.GetMethod("OnUpdate",
+                    BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
+                    null, new[] { typeof(float) }, null);
+                OnPauseUpdateMethods[type] = type.GetMethod("OnPauseUpdate",
                     BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
                     null, new[] { typeof(float) }, null);
                 OnCollisionEnterMethods[type] = type.GetMethod("OnCollisionEnter",
@@ -252,6 +257,49 @@ namespace Kerberos
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[ScriptGlue] GetClassFields failed: {ex}");
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Reads the declared default value of a script field by constructing a
+        /// throwaway instance. The editor uses this when a script gains a new
+        /// field so the serialized field initializer starts from the C# default
+        /// instead of a zeroed buffer.
+        /// </summary>
+        [UnmanagedCallersOnly]
+        public static int GetDefaultFieldValue(IntPtr classNamePtr, IntPtr fieldNamePtr, IntPtr outValue, int bufferSize)
+        {
+            try
+            {
+                string className = Marshal.PtrToStringAnsi(classNamePtr)!;
+                if (!EntityClasses.TryGetValue(className, out var type))
+                    return 0;
+
+                var field = type.GetField(Marshal.PtrToStringAnsi(fieldNamePtr)!,
+                    BindingFlags.Instance | BindingFlags.Public);
+                if (field == null || type.GetConstructor(Type.EmptyTypes) == null)
+                    return 0;
+
+                object? instance = Activator.CreateInstance(type);
+                if (instance == null)
+                    return 0;
+
+                object? value = field.GetValue(instance);
+
+                if (field.FieldType == typeof(string))
+                {
+                    WriteStringToBuffer((value as string) ?? string.Empty, outValue, bufferSize);
+                    return 1;
+                }
+
+                if (value == null)
+                    return 0;
+
+                return MarshalValueToBuffer(value, outValue, bufferSize);
+            }
+            catch
+            {
                 return 0;
             }
         }
@@ -416,6 +464,29 @@ namespace Kerberos
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[ScriptGlue] InvokeOnUpdate failed for entity {entityID}: {ex}");
+                return 0;
+            }
+        }
+
+        [UnmanagedCallersOnly]
+        public static int InvokeOnPauseUpdate(ulong entityID, IntPtr classNamePtr, float deltaTime)
+        {
+            try
+            {
+                if (!TryGetInstance(entityID, classNamePtr, out var instance) || instance == null)
+                    return 0;
+
+                var type = instance.GetType();
+                if (OnPauseUpdateMethods.TryGetValue(type, out var method) && method != null)
+                {
+                    method.Invoke(instance, new object[] { deltaTime });
+                }
+
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[ScriptGlue] InvokeOnPauseUpdate failed for entity {entityID}: {ex}");
                 return 0;
             }
         }
@@ -710,6 +781,10 @@ namespace Kerberos
                     if (bufferSize < 1) return 0;
                     Marshal.WriteByte(buffer, by);
                     return 1;
+                case char c:
+                    if (bufferSize < 1) return 0;
+                    Marshal.WriteByte(buffer, (byte)c);
+                    return 1;
                 case short s:
                     if (bufferSize < 2) return 0;
                     Marshal.WriteInt16(buffer, s);
@@ -799,6 +874,8 @@ namespace Kerberos
                 return Marshal.ReadByte(buffer) != 0;
             if (fieldType == typeof(byte))
                 return Marshal.ReadByte(buffer);
+            if (fieldType == typeof(char))
+                return (char)Marshal.ReadByte(buffer);
             if (fieldType == typeof(short))
                 return Marshal.ReadInt16(buffer);
             if (fieldType == typeof(ushort))

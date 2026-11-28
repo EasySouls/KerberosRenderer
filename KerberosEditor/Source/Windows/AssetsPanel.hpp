@@ -146,9 +146,10 @@ namespace Kerberos
         // Root handle -> generated sub-asset handles, sorted once during refresh.
         std::map<AssetHandle, std::vector<AssetHandle>> m_SubAssetsByRoot;
 
-        // Snapshot of the artifact existence check; avoids IsAssetHandleValid() and
+        // Snapshot of "loadable data exists" (cache artifact, or the source file
+        // for source-backed audio/cubemaps); avoids IsAssetHandleValid() and
         // filesystem::exists() / is_regular_file() calls during every ImGui frame.
-        std::map<AssetHandle, bool> m_CachedArtifactExists;
+        std::map<AssetHandle, bool> m_CachedAssetAvailable;
 
         // Snapshot of registry metadata, so the render loop doesn't keep querying the manager.
         std::map<AssetHandle, AssetMetadata> m_MetadataByHandle;

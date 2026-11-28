@@ -46,4 +46,15 @@ protected:
 AssetType AssetTypeFromString(std::string_view typeStr);
 std::string_view AssetTypeToString(AssetType type);
 
+/**
+ * Asset types whose data is loaded directly from the authored source instead
+ * of an imported cache artifact. Standalone pipeline importers emit no cache
+ * payload for these types, so editor asset validity and loading must resolve
+ * the source file. Packaged runtime loading still requires cache artifacts.
+ */
+constexpr bool IsSourceBackedAssetType(const AssetType type) noexcept
+{
+	return type == AssetType::Sound || type == AssetType::TextureCube;
+}
+
 }

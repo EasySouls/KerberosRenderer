@@ -121,6 +121,30 @@ namespace Kerberos
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate byte IsCursorLockedFn();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate void GameSetPausedFn(byte paused);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate byte GameIsPausedFn();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate void AudioPlaySoundFn(ulong soundHandle, float volume);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate void ParticleEmitterSetActiveFn(ulong entityID, byte active);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate byte ParticleEmitterGetActiveFn(ulong entityID);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate void ParticleEmitterSetSpawnRateFn(ulong entityID, float rate);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate float ParticleEmitterGetSpawnRateFn(ulong entityID);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate void ParticleEmitterBurstFn(ulong entityID, int count);
         
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -295,6 +319,15 @@ namespace Kerberos
         private static GetVec2Fn? s_InputGetMouseScrollDelta;
         private static SetCursorLockedFn? s_InputSetCursorLocked;
         private static IsCursorLockedFn? s_InputIsCursorLocked;
+
+        private static GameSetPausedFn? s_GameSetPaused;
+        private static GameIsPausedFn? s_GameIsPaused;
+        private static AudioPlaySoundFn? s_AudioPlaySound;
+        private static ParticleEmitterSetActiveFn? s_ParticleEmitterSetActive;
+        private static ParticleEmitterGetActiveFn? s_ParticleEmitterGetActive;
+        private static ParticleEmitterSetSpawnRateFn? s_ParticleEmitterSetSpawnRate;
+        private static ParticleEmitterGetSpawnRateFn? s_ParticleEmitterGetSpawnRate;
+        private static ParticleEmitterBurstFn? s_ParticleEmitterBurst;
 
         private static EntityActionFn? s_AudioSource2DPlay;
         private static EntityActionFn? s_AudioSource2DStop;
@@ -768,6 +801,15 @@ namespace Kerberos
                 Marshal.GetDelegateForFunctionPointer<EntityInstantiatePrefabNamedFn>(ReadNext());
             s_PrefabInstanceGetPrefabAsset =
                 Marshal.GetDelegateForFunctionPointer<PrefabInstanceGetPrefabAssetFn>(ReadNext());
+
+            s_GameSetPaused = Marshal.GetDelegateForFunctionPointer<GameSetPausedFn>(ReadNext());
+            s_GameIsPaused = Marshal.GetDelegateForFunctionPointer<GameIsPausedFn>(ReadNext());
+            s_AudioPlaySound = Marshal.GetDelegateForFunctionPointer<AudioPlaySoundFn>(ReadNext());
+            s_ParticleEmitterSetActive = Marshal.GetDelegateForFunctionPointer<ParticleEmitterSetActiveFn>(ReadNext());
+            s_ParticleEmitterGetActive = Marshal.GetDelegateForFunctionPointer<ParticleEmitterGetActiveFn>(ReadNext());
+            s_ParticleEmitterSetSpawnRate = Marshal.GetDelegateForFunctionPointer<ParticleEmitterSetSpawnRateFn>(ReadNext());
+            s_ParticleEmitterGetSpawnRate = Marshal.GetDelegateForFunctionPointer<ParticleEmitterGetSpawnRateFn>(ReadNext());
+            s_ParticleEmitterBurst = Marshal.GetDelegateForFunctionPointer<ParticleEmitterBurstFn>(ReadNext());
         }
 
         // ====================================================================
@@ -1127,6 +1169,32 @@ namespace Kerberos
 
         internal static bool Input_IsCursorLocked() 
             => s_InputIsCursorLocked?.Invoke() != 0;
+
+        // ----------------------------- Game / Audio / Particles -----------------------------
+
+        internal static void Game_SetPaused(bool paused)
+            => s_GameSetPaused?.Invoke(paused ? (byte)1 : (byte)0);
+
+        internal static bool Game_IsPaused()
+            => s_GameIsPaused?.Invoke() != 0;
+
+        internal static void Audio_PlaySound(ulong soundHandle, float volume)
+            => s_AudioPlaySound?.Invoke(soundHandle, volume);
+
+        internal static void ParticleEmitterComponent_SetActive(ulong entityID, bool active)
+            => s_ParticleEmitterSetActive?.Invoke(entityID, active ? (byte)1 : (byte)0);
+
+        internal static bool ParticleEmitterComponent_GetActive(ulong entityID)
+            => s_ParticleEmitterGetActive?.Invoke(entityID) != 0;
+
+        internal static void ParticleEmitterComponent_SetSpawnRate(ulong entityID, float rate)
+            => s_ParticleEmitterSetSpawnRate?.Invoke(entityID, rate);
+
+        internal static float ParticleEmitterComponent_GetSpawnRate(ulong entityID)
+            => s_ParticleEmitterGetSpawnRate?.Invoke(entityID) ?? 0.0f;
+
+        internal static void ParticleEmitterComponent_Burst(ulong entityID, int count)
+            => s_ParticleEmitterBurst?.Invoke(entityID, count);
 
         // ------------------------- AudioSource2DComponent --------------------------
 

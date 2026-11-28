@@ -38,9 +38,18 @@ namespace Kerberos
 		void OnRuntimeStop();
 		void OnSimulationStart();
 		void OnSimulationStop();
-		void SetScenePaused(bool isPaused);
 
-		bool IsPaused() const { return m_IsScenePaused; }
+		/// Editor-only debugging pause (toolbar). It freezes the editor/simulate
+		/// preview and, in Play, the runtime world. It is never driven by gameplay.
+		void SetEditorPaused(bool isPaused);
+		bool IsEditorPaused() const { return m_IsEditorPaused; }
+
+		/// Runtime gameplay pause (like a game pause menu).
+		void SetGamePaused(bool isPaused);
+		bool IsGamePaused() const { return m_IsGamePaused; }
+
+		/// True when the world is frozen by either pause source.
+		bool IsPaused() const { return m_IsEditorPaused || m_IsGamePaused; }
 		bool IsRunning() const { return m_IsRunning; }
 
 		void OnUpdateEditor(float ts, const Camera& camera);
@@ -208,6 +217,7 @@ namespace Kerberos
 		void Render3DEditor(const Camera& camera, float dt);
 
 		void UpdateScripts(float ts);
+		void UpdatePausedScripts(float ts);
 
 		void UpdateChildTransforms(Entity parent, const glm::mat4& parentTransform);
 
@@ -231,7 +241,8 @@ namespace Kerberos
 		uint32_t m_ViewportWidth = 0;
 		uint32_t m_ViewportHeight = 0;
 
-		bool m_IsScenePaused = false;
+		bool m_IsEditorPaused = false;
+		bool m_IsGamePaused = false;
 		bool m_IsRunning = false;
 
 		bool m_Is3D = true;

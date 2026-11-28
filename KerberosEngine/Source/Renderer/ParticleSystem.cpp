@@ -251,15 +251,25 @@ void ParticleSystem::Update(const Ref<Scene>& scene,
     for (const auto entity : emitterView) {
         auto& emitter = emitterView.get<ParticleEmitterComponent>(entity);
         const auto& transform = emitterView.get<TransformComponent>(entity);
-        if (!emitter.IsActive)
+        if (!emitter.IsActive && emitter.BurstCount == 0)
             continue;
 
-        emitter.spawnAccumulator += emitter.SpawnRate * dt;
-        const uint32_t spawnCount = static_cast<uint32_t>(std::floor(emitter.spawnAccumulator));
+        uint32_t spawnCount = 0;
+        if (emitter.IsActive)
+        {
+            emitter.spawnAccumulator += emitter.SpawnRate * dt;
+            spawnCount = static_cast<uint32_t>(std::floor(emitter.spawnAccumulator));
+            if (spawnCount > 0)
+                emitter.spawnAccumulator -= static_cast<float>(spawnCount);
+        }
+
+        if (emitter.BurstCount > 0)
+        {
+            spawnCount += emitter.BurstCount;
+            emitter.BurstCount = 0;
+        }
 
         if (spawnCount > 0) {
-            emitter.spawnAccumulator -= static_cast<float>(spawnCount);
-
             totalParticlesToSpawn += spawnCount;
 
             lastTextureHandle = emitter.ParticleTexture;

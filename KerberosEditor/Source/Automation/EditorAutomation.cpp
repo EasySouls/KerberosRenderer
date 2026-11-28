@@ -92,7 +92,7 @@ Json EditorAutomation::BuildSceneInfo() const
         { "path", m_Owner.m_ActiveScenePath.generic_string() },
         { "file", m_Owner.m_ActiveScenePath.filename().generic_string() },
         { "mode", ModeName() },
-        { "paused", m_Owner.m_IsScenePaused },
+        { "paused", m_Owner.m_IsEditorPaused },
         { "entity_count", registry.view<TagComponent>().size() },
         { "static_mesh_count", registry.view<StaticMeshComponent>().size() },
         { "skinned_mesh_count", registry.view<SkinnedMeshComponent>().size() },
@@ -243,15 +243,15 @@ void EditorAutomation::RegisterCommands(RemoteControlServer& server) const
                                return Json{ { "ok", true }, { "result", BuildSceneInfo() } };
                            });
 
-    server.RegisterCommand("scene.pause", "Pauses or resumes the active scene simulation.",
+    server.RegisterCommand("scene.pause", "Pauses or resumes the active scene with the editor pause (separate from gameplay pause).",
                            [this](const Json& args)
                            {
                                if (!args.is_object() || !args.contains("paused") || !args["paused"].is_boolean())
                                    throw std::runtime_error("Missing boolean argument 'paused'");
-                               m_Owner.m_IsScenePaused = args["paused"].get<bool>();
+                               m_Owner.m_IsEditorPaused = args["paused"].get<bool>();
                                if (m_Owner.m_ActiveScene != nullptr)
-                                   m_Owner.m_ActiveScene->SetScenePaused(m_Owner.m_IsScenePaused);
-                               return Json{ { "ok", true }, { "result", Json{ { "paused", m_Owner.m_IsScenePaused } } } };
+                                   m_Owner.m_ActiveScene->SetEditorPaused(m_Owner.m_IsEditorPaused);
+                               return Json{ { "ok", true }, { "result", Json{ { "paused", m_Owner.m_IsEditorPaused } } } };
                            });
 
     server.RegisterCommand("scene.stop", "Returns to Edit mode and discards the runtime scene copy.",

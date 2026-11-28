@@ -1093,9 +1093,13 @@ scene-local and has no explicit scene-switch reset path.
 ## CPU update and GPU sequence
 
 `ParticleSystem::UpdateParticles` scans scene entities containing
-`ParticleEmitterComponent` and `TransformComponent`, skips inactive emitters,
-accumulates `SpawnRate * deltaTime`, emits whole-particle spawn requests, and
-retains the fractional remainder. It uploads emitter requests and frame data;
+`ParticleEmitterComponent` and `TransformComponent`, skips inactive emitters
+unless they have a pending `BurstCount`, accumulates `SpawnRate * deltaTime`,
+emits whole-particle spawn requests, and retains the fractional remainder.
+`BurstCount` is a transient one-shot request consumed by the same pass, so a
+persistent inactive emitter can be moved to an impact point and burst without
+continuous spawning. Reset `spawnAccumulator` and `BurstCount` when copying or
+duplicating an emitter. It uploads emitter requests and frame data;
 it does not read particle state back from the GPU.
 
 The recorded GPU sequence must remain ordered:
@@ -1176,8 +1180,9 @@ handle must not resolve to a null texture.
 
 `SceneSerializer.cpp` serializes/deserializes authored emitter fields, reading
 `EmissiveIntensity` with a `1.0f` default so scenes written before the field
-existed keep their previous brightness. `spawnAccumulator` is transient and
-should reset on construction/deserialization. The scene component-added
+existed keep their previous brightness. `spawnAccumulator` and `BurstCount` are transient and
+should reset on construction/deserialization and when copying/duplicating an
+emitter. The scene component-added
 callback is intentionally empty; particle setup is driven by the renderer scan.
 `Scene::InstantiatePrefab` copies `ParticleEmitterComponent`, so emitters
 survive prefab instantiation.

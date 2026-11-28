@@ -36,6 +36,21 @@ public readonly struct PrefabRef
 }
 
 /// <summary>
+/// Reference to a sound asset. Assign one from the editor and pass it to
+/// Audio.Play(SoundRef) at runtime.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly struct SoundRef
+{
+    public readonly ulong Handle;
+
+    public SoundRef(ulong handle)
+    {
+        Handle = handle;
+    }
+}
+
+/// <summary>
 /// Untyped reference to any asset registered in the project.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]

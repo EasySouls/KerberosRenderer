@@ -34,6 +34,7 @@ namespace Kerberos
 		{ "Kerberos.Core.TextureRef",		ScriptFieldType::TextureRef },
 		{ "Kerberos.Core.AssetHandle",	ScriptFieldType::AssetHandle },
         { "Kerberos.Core.PrefabRef",	    ScriptFieldType::PrefabRef },
+        { "Kerberos.Core.SoundRef",	    ScriptFieldType::SoundRef },
 
 		{ "Kerberos.Scene.Entity",		ScriptFieldType::EntityRef },
 	};
@@ -72,6 +73,7 @@ namespace Kerberos
 			case ScriptFieldType::AssetHandle:	return "AssetHandle"sv;
 			case ScriptFieldType::PrefabRef:	return "PrefabRef"sv;
 			case ScriptFieldType::EntityRef:	return "EntityRef"sv;
+			case ScriptFieldType::SoundRef:	return "SoundRef"sv;
 		}
 
 		KBRAssert(false, "Unknown script field type!");
@@ -101,6 +103,7 @@ namespace Kerberos
 		if (type == "AssetHandle"sv)	return ScriptFieldType::AssetHandle;
 		if (type == "PrefabRef"sv)		return ScriptFieldType::PrefabRef;
 		if (type == "EntityRef"sv)		return ScriptFieldType::EntityRef;
+		if (type == "SoundRef"sv)		return ScriptFieldType::SoundRef;
 
 		KBRAssert(false, "Unknown script field type!");
 		return ScriptFieldType::Int;

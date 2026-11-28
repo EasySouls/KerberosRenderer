@@ -66,6 +66,24 @@ TEST(ScriptFieldTest, ResetValueKeepsNonStringBehaviour)
 	EXPECT_EQ(initializer.GetValue<int>(), 0);
 }
 
+TEST(ScriptFieldTest, SetRawValueSeedsAndClearsStringStorage)
+{
+	Kerberos::ScriptFieldInitializer initializer = MakeStringInitializer("stale");
+	initializer.Field.Type = Kerberos::ScriptFieldType::Float;
+
+	const float defaultValue = 0.003f;
+	initializer.SetRawValue(&defaultValue, sizeof(defaultValue));
+
+	EXPECT_EQ(initializer.GetValue<float>(), defaultValue);
+	EXPECT_TRUE(initializer.GetValue<std::string>().empty());
+
+	const char truncated[4] = { 1, 2, 3, 4 };
+	initializer.Field.Type = Kerberos::ScriptFieldType::Int;
+	initializer.SetRawValue(truncated, sizeof(truncated));
+
+	EXPECT_EQ(initializer.GetValue<int>(), 0x04030201);
+}
+
 TEST(ScriptFieldTest, YamlRoundTripPreservesString)
 {
 	const Kerberos::ScriptFieldInitializer initializer = MakeStringInitializer("A string with spaces");
@@ -118,4 +136,26 @@ TEST(ScriptFieldTest, CopiedInitializerMapsKeepDistinctStrings)
 
 	ASSERT_EQ(copiedEntity.at("Message").GetValue<std::string>(), "first entity");
 	ASSERT_EQ(secondEntity.at("Message").GetValue<std::string>(), "second entity");
+}
+
+TEST(ScriptFieldTest, SoundRefYamlRoundTrip)
+{
+	Kerberos::ScriptFieldInitializer initializer;
+	initializer.Field.Name = "HitSound";
+	initializer.Field.Type = Kerberos::ScriptFieldType::SoundRef;
+	initializer.SetValue<uint64_t>(0x123456789ABCDEF0ull);
+
+	YAML::Emitter out;
+	out << YAML::BeginMap;
+	Kerberos::ScriptFieldSerializer::Serialize(out, initializer);
+	out << YAML::EndMap;
+	ASSERT_TRUE(out.good());
+
+	const YAML::Node node = YAML::Load(out.c_str());
+
+	Kerberos::ScriptFieldInitializer loaded;
+	loaded.Field = initializer.Field;
+	Kerberos::ScriptFieldSerializer::Deserialize(node, loaded);
+
+	EXPECT_EQ(loaded.GetValue<uint64_t>(), 0x123456789ABCDEF0ull);
 }

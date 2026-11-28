@@ -16,6 +16,8 @@
 #include "Renderer/Vertex.hpp"
 #include "Profiling/Profilers.hpp"
 #include "Renderer/Animation/SkeletalMesh.hpp"
+#include "Application.hpp"
+#include "Audio/AudioManager.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -609,6 +611,8 @@ Ref<Asset> RuntimeAssetLoader::Load(const AssetHandle handle,
 		}
 		case AssetType::Mesh:
 			return LoadMesh(handle, path);
+		case AssetType::Sound:
+			return Application::Get().GetAudioManager()->Load(path);
 	    case AssetType::Skeleton:
             return LoadSkeleton(handle, path);
         case AssetType::SkinnedMesh:

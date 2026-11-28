@@ -281,6 +281,16 @@ namespace PROJECT_NAME
 		m_Fps = 1.0f / deltaTime;
 		m_Time += deltaTime;
 
+		/// The editor camera locks the cursor while the right mouse button is
+		/// held to look around. If the release is swallowed (focus loss, blocked
+		/// input), reclaim the editor cursor, otherwise a locked cursor would also
+		/// suppress ImGui mouse input for the whole editor.
+		if (m_SceneState != SceneState::Play && Input::IsCursorLocked() &&
+			!Input::IsMouseButtonDown(Mouse::ButtonRight))
+		{
+			Input::SetCursorLocked(false);
+		}
+
 		if (m_BenchmarkController)
 			m_BenchmarkController->Tick();
 		m_AutomationInputLocked = m_BenchmarkController && m_BenchmarkController->IsRunning();
@@ -329,6 +339,7 @@ namespace PROJECT_NAME
 				break;
 			case SceneState::Play:
 				m_ActiveScene->OnUpdateRuntime(deltaTime);
+				m_IsEditorPaused = m_ActiveScene->IsEditorPaused();
 				break;
 			}
 		}
@@ -423,7 +434,7 @@ namespace PROJECT_NAME
 		m_AIEditorPanel.SetContext(m_ActiveScene,
 		                           m_SceneState == SceneState::Play,
 		                           m_SceneState == SceneState::Simulate,
-		                           m_IsScenePaused);
+		                           m_ActiveScene != nullptr && m_ActiveScene->IsPaused());
 		m_AIEditorPanel.OnImGuiRender();
 
 		DrawViewport();
@@ -458,6 +469,11 @@ namespace PROJECT_NAME
 		}
 
 		m_SceneState = SceneState::Play;
+		m_IsEditorPaused = false;
+		if (m_EditorScene)
+			m_EditorScene->SetEditorPaused(false);
+		m_FocusViewportRequested = true;
+		Input::SetCursorLocked(false);
 
 		ResetHoveredEntity();
 
@@ -478,6 +494,9 @@ namespace PROJECT_NAME
 	void EditorLayer::OnSceneSimulate()
 	{
 		m_SceneState = SceneState::Simulate;
+		m_IsEditorPaused = false;
+		if (m_EditorScene)
+			m_EditorScene->SetEditorPaused(false);
 
 		ResetHoveredEntity();
 
@@ -502,7 +521,9 @@ namespace PROJECT_NAME
 			m_ActiveScene->OnSimulationStop();
 
 		m_SceneState = SceneState::Edit;
-		m_IsScenePaused = false;
+		m_IsEditorPaused = false;
+		m_FocusViewportRequested = false;
+		Input::SetCursorLocked(false);
 
 		/// The runtime scene is released below, so the hover cannot keep a pointer into it.
         ResetHoveredEntity();
@@ -510,6 +531,7 @@ namespace PROJECT_NAME
 		m_RuntimeScene = nullptr;
 
 		m_ActiveScene = m_EditorScene;
+		m_ActiveScene->SetEditorPaused(false);
 		m_HierarchyPanel.SetContext(m_ActiveScene);
 		m_HierarchyPanel.SetUndoRedoManager(&m_UndoRedo);
 	}
@@ -977,6 +999,12 @@ namespace PROJECT_NAME
 		ImGui::Begin("Viewport");
 		ImGui::PopStyleVar();
 
+		if (m_FocusViewportRequested && !m_ViewportFullscreen)
+		{
+			ImGui::SetWindowFocus();
+			m_FocusViewportRequested = false;
+		}
+
 		/// Keep the docked window submitted while fullscreen. ImGui prunes
 		/// the dock node of a docked window that stops being submitted, which
 		/// would lose the saved layout position when fullscreen ends.
@@ -1004,6 +1032,12 @@ namespace PROJECT_NAME
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
 		ImGui::Begin("Viewport##Fullscreen", nullptr, flags);
 		ImGui::PopStyleVar(3);
+
+		if (m_FocusViewportRequested)
+		{
+			ImGui::SetWindowFocus();
+			m_FocusViewportRequested = false;
+		}
 
 		/// Bring the overlay above the floating toolbar/debug window when it
 		/// appears, so the viewport owns the screen and the keyboard.
@@ -1265,12 +1299,12 @@ namespace PROJECT_NAME
 
 			ImGui::TableNextColumn();
 
-			if (m_IsScenePaused)
+			if (m_IsEditorPaused)
 			{
 				if (EditorIcons::ImageButton("ResumeButton", EditorIcon::TransportResume, size))
 				{
-					m_IsScenePaused = false;
-					m_ActiveScene->SetScenePaused(m_IsScenePaused);
+					m_IsEditorPaused = false;
+					m_ActiveScene->SetEditorPaused(m_IsEditorPaused);
 				}
 				if (ImGui::IsItemHovered())
 				{
@@ -1281,8 +1315,8 @@ namespace PROJECT_NAME
 			{
 				if (EditorIcons::ImageButton("PauseButton", EditorIcon::TransportPause, size))
 				{
-					m_IsScenePaused = true;
-					m_ActiveScene->SetScenePaused(m_IsScenePaused);
+					m_IsEditorPaused = true;
+					m_ActiveScene->SetEditorPaused(m_IsEditorPaused);
 				}
 				if (ImGui::IsItemHovered())
 				{

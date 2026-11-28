@@ -21,6 +21,12 @@ namespace Kerberos.Scene
 
         protected virtual void OnUpdate(float deltaTime) { }
 
+        /// <summary>
+        /// Called each frame while the scene is paused. Use this for pause-menu
+        /// input and UI that must stay responsive while gameplay is frozen.
+        /// </summary>
+        protected virtual void OnPauseUpdate(float deltaTime) { }
+
         protected virtual void OnCollisionEnter(Collision collision) { }
         protected virtual void OnCollisionPersist(Collision collision) { }
         protected virtual void OnCollisionExit(Collision collision) { }

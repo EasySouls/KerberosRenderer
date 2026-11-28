@@ -378,11 +378,12 @@ namespace Kerberos
 			std::filesystem::path artifactPath;
 			if (metadata.LibraryPath.empty())
 			{
-				// Cubemaps are still authored as .kbrcubemap descriptors with no
-				// cache payload. The editor can load them directly from source so
-				// EnvironmentComponent works.
-				// TODO: Packaged runtime projects should convert them through the pipeline in the future.
-				if (metadata.Type == AssetType::TextureCube)
+				// Some types (cubemaps, audio) have no cache payload because their
+				// standalone importers only register the source. The editor loads
+				// them directly from the authored source so runtime components
+				// work; packaged projects still need cache payloads.
+				// TODO: Packaged runtime projects should convert these through the pipeline in the future.
+				if (IsSourceBackedAssetType(metadata.Type))
 				{
 					std::filesystem::path sourceRoot =
 						metadata.SourceRoot == AssetSourceRoot::Engine ? EnginePaths::Assets() : m_AssetsRoot;
@@ -437,7 +438,20 @@ namespace Kerberos
 
 		const AssetMetadata& metadata = m_AssetRegistry.Get(handle);
 		if (metadata.LibraryPath.empty())
-			return false;
+		{
+			if (!IsSourceBackedAssetType(metadata.Type))
+				return false;
+
+			// Source-backed assets (audio, cubemaps) load directly from the
+			// authored file, so they are valid while that source exists.
+			const std::filesystem::path& sourceRoot =
+				metadata.SourceRoot == AssetSourceRoot::Engine ? EnginePaths::Assets() : m_AssetsRoot;
+			if (sourceRoot.empty() || metadata.Filepath.empty())
+				return false;
+
+			std::error_code ec;
+			return std::filesystem::is_regular_file(sourceRoot / metadata.Filepath, ec) && !ec;
+		}
 
 		const std::filesystem::path artifactPath = metadata.LibraryPath.is_absolute()
 			? metadata.LibraryPath

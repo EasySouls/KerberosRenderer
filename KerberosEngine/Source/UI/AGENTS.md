@@ -124,6 +124,15 @@ bounds, window mouse position, and buffered keyboard events, then calls
 exposes it, and C# reads it as `Kerberos.Core.UI.InputCaptured`. Gameplay
 scripts must skip camera/character input while it is true.
 
+When the game is paused (`Kerberos.Core.Game.Paused`, separate from the
+editor's debug pause), `Scene::OnUpdateRuntime` still calls `UISystem::Update`,
+so pause-menu hover/click state is live, and then invokes `OnPauseUpdate` on
+scripts instead of normal `OnUpdate`. A pause controller should toggle
+`Game.Paused`, show/hide its modal canvas, and lock/unlock
+`Kerberos.Core.Input.CursorLocked` from `OnPauseUpdate`. The editor toolbar
+pause is editor-only and runs no scripts, so it never drives the pause
+menu/`Game.Paused` state.
+
 ## Fonts
 
 `UIFontLibrary::Get(authoredPath, fontSize)` resolves the path against the

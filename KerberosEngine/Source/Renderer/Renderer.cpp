@@ -827,7 +827,7 @@ struct RendererData
 
     Owner<IUpscaler> Upscaler = nullptr;
     RenderGraph::Graph RenderGraph{};
-    UpscalerQuality UpscalingQuality = UpscalerQuality::Balanced;
+    UpscalerQuality UpscalingQuality = UpscalerQuality::UltraQuality;
     UpscalerType UpscalingMode = UpscalerType::Native;
 
     // Settings

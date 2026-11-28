@@ -10,6 +10,7 @@
 #include "Scene/Components/AnimationComponents.hpp"
 #include "Scene/Components/PhysicsComponents.hpp"
 #include "Scene/Components/AudioComponents.hpp"
+#include "Scene/Components/ParticleComponents.hpp"
 #include "Scene/Components/AIComponents.hpp"
 #include "AI/AIKeys.hpp"
 #include "AI/AIStateTreeRegistry.hpp"
@@ -18,6 +19,7 @@
 #include "Renderer/Renderer.hpp"
 
 #include <algorithm>
+#include <exception>
 
 #include <glm/glm.hpp>
 
@@ -289,6 +291,15 @@ namespace Kerberos
 
 		void* Entity_InstantiatePrefabNamed;
 		void* PrefabInstanceComponent_GetPrefabAsset;
+
+		void* Game_SetPaused;
+		void* Game_IsPaused;
+		void* Audio_PlaySound;
+		void* ParticleEmitterComponent_SetActive;
+		void* ParticleEmitterComponent_GetActive;
+		void* ParticleEmitterComponent_SetSpawnRate;
+		void* ParticleEmitterComponent_GetSpawnRate;
+		void* ParticleEmitterComponent_Burst;
 	};
 
 	/// Component type name to HasComponent check mapping
@@ -2223,6 +2234,104 @@ namespace Kerberos
 	    return Input::IsCursorLocked() ? 1 : 0;
 	}
 
+	static void Game_SetPaused(const uint8_t paused)
+	{
+		if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+			scene->SetGamePaused(paused != 0);
+	}
+
+	static uint8_t Game_IsPaused()
+	{
+		if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+			return scene->IsGamePaused() ? 1 : 0;
+
+		return 0;
+	}
+
+	static void Audio_PlaySound(const uint64_t soundHandle, const float volume)
+	{
+		if (soundHandle == 0)
+			return;
+
+		const AssetHandle handle(soundHandle);
+		if (!AssetManager::IsAssetHandleValid(handle))
+			return;
+
+		try
+		{
+			const Ref<Sound> sound = AssetManager::GetAsset<Sound>(handle);
+			if (!sound)
+				return;
+
+			sound->Play();
+			sound->SetVolume(glm::clamp(volume, 0.0f, 1.0f));
+		}
+		catch (const std::exception& e)
+		{
+			Log::CoreError("Failed to play sound {0}: {1}", handle, e.what());
+		}
+	}
+
+	static void ParticleEmitterComponent_SetActive(const uint64_t entityID, const uint8_t active)
+	{
+		if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+		{
+			const Entity entity = scene->TryGetEntityByUUID(UUID(entityID));
+			if (entity && entity.HasComponent<ParticleEmitterComponent>())
+				entity.GetComponent<ParticleEmitterComponent>().IsActive = active != 0;
+		}
+	}
+
+	static uint8_t ParticleEmitterComponent_GetActive(const uint64_t entityID)
+	{
+		if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+		{
+			const Entity entity = scene->TryGetEntityByUUID(UUID(entityID));
+			if (entity && entity.HasComponent<ParticleEmitterComponent>())
+				return entity.GetComponent<ParticleEmitterComponent>().IsActive ? 1 : 0;
+		}
+
+		return 0;
+	}
+
+	static void ParticleEmitterComponent_SetSpawnRate(const uint64_t entityID, const float rate)
+	{
+		if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+		{
+			const Entity entity = scene->TryGetEntityByUUID(UUID(entityID));
+			if (entity && entity.HasComponent<ParticleEmitterComponent>())
+				entity.GetComponent<ParticleEmitterComponent>().SpawnRate = glm::max(rate, 0.0f);
+		}
+	}
+
+	static float ParticleEmitterComponent_GetSpawnRate(const uint64_t entityID)
+	{
+		if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+		{
+			const Entity entity = scene->TryGetEntityByUUID(UUID(entityID));
+			if (entity && entity.HasComponent<ParticleEmitterComponent>())
+				return entity.GetComponent<ParticleEmitterComponent>().SpawnRate;
+		}
+
+		return 0.0f;
+	}
+
+	static void ParticleEmitterComponent_Burst(const uint64_t entityID, const int32_t count)
+	{
+		if (count <= 0)
+			return;
+
+		if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+		{
+			const Entity entity = scene->TryGetEntityByUUID(UUID(entityID));
+			if (entity && entity.HasComponent<ParticleEmitterComponent>())
+			{
+				ParticleEmitterComponent& emitter = entity.GetComponent<ParticleEmitterComponent>();
+				emitter.BurstCount += static_cast<uint32_t>(std::min(count, 4096));
+			}
+		}
+	}
+
 	// ====================================================================
 	// AI
 	// ====================================================================
@@ -2839,6 +2948,7 @@ namespace Kerberos
 		RegisterComponent<AIPerceptionComponent>("Kerberos.Scene.AIPerceptionComponent");
 		RegisterComponent<AITargetableComponent>("Kerberos.Scene.AITargetableComponent");
 		RegisterComponent<PrefabInstanceComponent>("Kerberos.Scene.PrefabInstanceComponent");
+		RegisterComponent<ParticleEmitterComponent>("Kerberos.Scene.ParticleEmitterComponent");
 
 		/// Build the native callback table and pass it to the managed side
 		static NativeCallbackTable callbackTable = {};
@@ -3096,6 +3206,15 @@ namespace Kerberos
 		callbackTable.Entity_InstantiatePrefabNamed = reinterpret_cast<void*>(&Entity_InstantiatePrefabNamed);
 		callbackTable.PrefabInstanceComponent_GetPrefabAsset =
 			reinterpret_cast<void*>(&PrefabInstanceComponent_GetPrefabAsset);
+
+		callbackTable.Game_SetPaused = reinterpret_cast<void*>(&Game_SetPaused);
+		callbackTable.Game_IsPaused = reinterpret_cast<void*>(&Game_IsPaused);
+		callbackTable.Audio_PlaySound = reinterpret_cast<void*>(&Audio_PlaySound);
+		callbackTable.ParticleEmitterComponent_SetActive = reinterpret_cast<void*>(&ParticleEmitterComponent_SetActive);
+		callbackTable.ParticleEmitterComponent_GetActive = reinterpret_cast<void*>(&ParticleEmitterComponent_GetActive);
+		callbackTable.ParticleEmitterComponent_SetSpawnRate = reinterpret_cast<void*>(&ParticleEmitterComponent_SetSpawnRate);
+		callbackTable.ParticleEmitterComponent_GetSpawnRate = reinterpret_cast<void*>(&ParticleEmitterComponent_GetSpawnRate);
+		callbackTable.ParticleEmitterComponent_Burst = reinterpret_cast<void*>(&ParticleEmitterComponent_Burst);
 
 		/// Pass the callback table to the managed side
 		ScriptEngine::SetManagedNativeCallbacks(&callbackTable);

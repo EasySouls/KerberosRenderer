@@ -391,6 +391,19 @@ switch. `ImportSource`/build operations are the only source ingestion path;
 the returned root handle represents the imported prefab or other imported
 artifact, not a live source-file object.
 
+Source-backed types (`IsSourceBackedAssetType`: audio and cubemaps) are the
+exception: their standalone importers emit no cache payload, so the editor
+treats the registered source file as the loadable data.
+`EditorAssetManager::IsAssetHandleValid` accepts such a handle while
+`(SourceRoot == Engine ? EnginePaths::Assets() : AssetsRoot) / Filepath`
+exists, and `EditorAssetManager::GetAsset` resolves that source path and lets
+`RuntimeAssetLoader` load it (audio through the audio manager, cubemaps through
+`CubemapImporter`). The asset browser tracks "loadable data exists" rather than
+artifact existence, so these assets show `Ready` and can be dragged onto
+`AssetPicker` fields. Packaged runtime projects still require cache payloads
+for these types. Do not broaden this to artifact-producing types: a missing
+artifact there is a real build failure.
+
 `AssetManagerBase::GetArtifactPath(handle)` resolves the imported cache
 artifact (`LibraryPath` against the editor/runtime cache root, or the runtime
 resolver's resolved path). It is the supported path for CPU consumers that
@@ -407,7 +420,7 @@ index) through `AssetManagerBase` and the `AssetManager` facade; UI code should
 use that query instead of scanning the registry or walking the filesystem when
 it needs assets of a particular type.
 The runtime loader supports textures, meshes, skinned meshes, materials,
-skeletons, animations, deprecated models, and prefabs. Add loaders explicitly
+skeletons, animations, audio, cubemaps, and prefabs. Add loaders explicitly
 and preserve unsupported-asset errors until they exist.
 glTF imports emit native texture artifacts: each referenced image is
 imported as a `.ktx2` file under `Textures/` (via `KTX2Encoder`/`KtxConversion`)

@@ -164,11 +164,12 @@ namespace Kerberos
 			Simulate
 		};
 		SceneState m_SceneState = SceneState::Edit;
-		bool m_IsScenePaused = false;
+		bool m_IsEditorPaused = false;
 
 		bool m_ViewportFocused = false;
 		bool m_ViewportHovered = false;
 		bool m_ViewportFullscreen = false;
+		bool m_FocusViewportRequested = false;
 		/// True while the cursor is over the viewport overlay controls (e.g. the
 		/// fullscreen button), so clicks there are not turned into scene picks or
 		/// game-UI clicks.

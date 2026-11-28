@@ -37,6 +37,11 @@ namespace Kerberos
 		ScriptEngine::InvokeManagedOnUpdate(static_cast<uint64_t>(m_EntityID), m_ScriptClass->GetFullName(), deltaTime);
 	}
 
+	void ScriptInstance::InvokeOnPauseUpdate(const float deltaTime) const
+	{
+		ScriptEngine::InvokeManagedOnPauseUpdate(static_cast<uint64_t>(m_EntityID), m_ScriptClass->GetFullName(), deltaTime);
+	}
+
 	void ScriptInstance::InvokeOnCollisionEnter(const CollisionEvent& event) const 
 	{
 		ScriptEngine::InvokeManagedOnCollisionEnter(static_cast<uint64_t>(m_EntityID), m_ScriptClass->GetFullName(), event);

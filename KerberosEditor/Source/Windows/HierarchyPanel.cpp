@@ -20,6 +20,7 @@
 #include "Scripting/ScriptClass.hpp"
 #include "Scripting/ScriptEngine.hpp"
 #include "Scripting/ScriptInstance.hpp"
+#include "Scripting/ScriptUtils.hpp"
 #include "Profiling/Profilers.hpp"
 #include "VulkanContext.hpp"
 #include "Undo/CreateEntityCommand.hpp"
@@ -1391,6 +1392,18 @@ void HierarchyPanel::DrawComponents(const Entity entity)
                                     scriptInstance->SetFieldValue<bool>(name, value);
                                 }
                             }
+                            else if (scriptField.Type == ScriptFieldType::Char) {
+                                char value = scriptInstance->GetFieldValue<char>(name);
+                                if (ImGui::InputScalar(name.c_str(), ImGuiDataType_S8, &value)) {
+                                    scriptInstance->SetFieldValue<char>(name, value);
+                                }
+                            }
+                            else if (scriptField.Type == ScriptFieldType::Byte) {
+                                uint8_t value = scriptInstance->GetFieldValue<uint8_t>(name);
+                                if (ImGui::InputScalar(name.c_str(), ImGuiDataType_U8, &value)) {
+                                    scriptInstance->SetFieldValue<uint8_t>(name, value);
+                                }
+                            }
                             else if (scriptField.Type == ScriptFieldType::String) {
                                 std::string value = scriptInstance->GetFieldValue<std::string>(name);
                                 char strBuffer[256];
@@ -1464,8 +1477,17 @@ void HierarchyPanel::DrawComponents(const Entity entity)
                                     name, static_cast<uint64_t>(*newHandle));
                             }
                         }
+                        else if (scriptField.Type == ScriptFieldType::SoundRef) {
+                            const uint64_t value = scriptInstance->GetFieldValue<uint64_t>(name);
+                            if (const auto newHandle = DrawScriptAssetReferenceField(
+                                    name.c_str(), value, AssetType::Sound, "Search audio...")) {
+                                scriptInstance->SetFieldValue<uint64_t>(
+                                    name, static_cast<uint64_t>(*newHandle));
+                            }
+                        }
                             else {
-                                ImGui::Text("Unsupported field type");
+                                ImGui::Text("Unsupported field type (%s)",
+                                    std::string(ScriptUtils::ScriptFieldTypeToString(scriptField.Type)).c_str());
                             }
                         }
                     }
@@ -1528,6 +1550,18 @@ void HierarchyPanel::DrawComponents(const Entity entity)
                                 bool value = fieldInitializer.GetValue<bool>();
                                 if (ImGui::Checkbox(fieldName.c_str(), &value)) {
                                     fieldInitializer.SetValue<bool>(value);
+                                }
+                            }
+                            else if (scriptField.Type == ScriptFieldType::Char) {
+                                char value = fieldInitializer.GetValue<char>();
+                                if (ImGui::InputScalar(fieldName.c_str(), ImGuiDataType_S8, &value)) {
+                                    fieldInitializer.SetValue<char>(value);
+                                }
+                            }
+                            else if (scriptField.Type == ScriptFieldType::Byte) {
+                                uint8_t value = fieldInitializer.GetValue<uint8_t>();
+                                if (ImGui::InputScalar(fieldName.c_str(), ImGuiDataType_U8, &value)) {
+                                    fieldInitializer.SetValue<uint8_t>(value);
                                 }
                             }
                             else if (scriptField.Type == ScriptFieldType::String) {
@@ -1598,8 +1632,16 @@ void HierarchyPanel::DrawComponents(const Entity entity)
                                 fieldInitializer.SetValue(static_cast<uint64_t>(*newHandle));
                             }
                         }
+                        else if (scriptField.Type == ScriptFieldType::SoundRef) {
+                            const uint64_t value = fieldInitializer.GetValue<uint64_t>();
+                            if (const auto newHandle = DrawScriptAssetReferenceField(
+                                    fieldName.c_str(), value, AssetType::Sound, "Search audio...")) {
+                                fieldInitializer.SetValue(static_cast<uint64_t>(*newHandle));
+                            }
+                        }
                             else {
-                                ImGui::Text("Unsupported field type");
+                                ImGui::Text("Unsupported field type (%s)",
+                                    std::string(ScriptUtils::ScriptFieldTypeToString(scriptField.Type)).c_str());
                             }
                         }
                     }

@@ -1,6 +1,7 @@
 #include "VulkanContext.hpp"
 
 #include "Profiling/FrameMetrics.hpp"
+#include "Input/InputSystem.hpp"
 
 #include "Renderer/Textures/Texture.hpp"
 #include "Renderer/Renderer.hpp"
@@ -328,6 +329,13 @@ namespace Kerberos
 	{
 		ImGui_ImplVulkan_NewFrame();
 		ImGui_ImplGlfw_NewFrame();
+	    
+		ImGuiIO& io = ImGui::GetIO();
+		if (Input::IsCursorLocked())
+			io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
+		else
+			io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+
 		ImGui::NewFrame();
 
 		ImGuizmo::BeginFrame();

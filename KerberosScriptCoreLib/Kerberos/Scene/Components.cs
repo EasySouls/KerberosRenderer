@@ -523,6 +523,29 @@ namespace Kerberos.Scene
     {
     }
 
+    /// <summary>
+    /// Continuous or one-shot particle emitter. <see cref="Burst"/> emits an
+    /// immediate one-shot batch without enabling continuous spawning.
+    /// </summary>
+    public class ParticleEmitterComponent : Component
+    {
+        public bool IsActive
+        {
+            get => InternalCalls.ParticleEmitterComponent_GetActive(Entity.GetID());
+            set => InternalCalls.ParticleEmitterComponent_SetActive(Entity.GetID(), value);
+        }
+
+        public float SpawnRate
+        {
+            get => InternalCalls.ParticleEmitterComponent_GetSpawnRate(Entity.GetID());
+            set => InternalCalls.ParticleEmitterComponent_SetSpawnRate(Entity.GetID(), value);
+        }
+
+        /// <summary>Emits a one-shot burst of particles at the emitter position.</summary>
+        public void Burst(int count)
+            => InternalCalls.ParticleEmitterComponent_Burst(Entity.GetID(), count);
+    }
+
     // ----------------------------- AI -----------------------------
 
     public class AIBlackboardComponent : Component

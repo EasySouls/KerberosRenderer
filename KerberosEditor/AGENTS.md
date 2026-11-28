@@ -422,8 +422,14 @@ single `ClassName`/`ScriptFields` form. When script lifecycle, managed interop
 signatures, or the serialized script format changes, update this file and keep
 the native callback/bridge signatures synchronized.
 
-Script fields support `PrefabRef`, `TextureRef`, and `AssetHandle` reference
-types with asset-browser drag/drop. They also support `EntityRef`: a C# field
+Script fields support `PrefabRef`, `TextureRef`, `SoundRef`, and `AssetHandle`
+reference types with asset-browser drag/drop. `SoundRef` fields are played with
+`Kerberos.Core.Audio.Play(SoundRef, volume)`; an unassigned `SoundRef` is a
+no-op. Audio and cubemap assets are source-backed: their standalone importers
+register no cache payload, so `EditorAssetManager` treats a registered source
+file as valid and loads it directly, and the asset browser reports it as
+`Ready` and allows drag/drop. Packaged runtime projects still need cache
+payloads for these types. They also support `EntityRef`: a C# field
 declared as `Entity` (or a concrete `Entity`-derived script type) is stored and
 serialized as the target entity's UUID and edited by dragging an entity from
 the hierarchy onto the field; `0` means no entity assigned. The managed bridge
@@ -441,8 +447,12 @@ Script field initializers are reconciled against the current `ScriptClass`
 field list when a scene or authored prefab is deserialized and when the
 inspector draws a script component. Initializers for fields that no longer
 exist on the script are dropped (so stale serialized fields stop being shown
-and re-saved), newly added fields get zeroed defaults, and retyped fields are
-reset. `Entity.Instantiate(PrefabRef)` spawns a
+and re-saved), newly added and retyped fields are seeded from the field's
+declared C# default through the managed `GetDefaultFieldValue` bridge
+(`ScriptGlue` constructs a throwaway instance and reads the field), and fall
+back to a zeroed buffer when no managed default is available (assembly not
+loaded, no default constructor, null entity reference). Do not silently zero
+new gameplay tuning fields again. `Entity.Instantiate(PrefabRef)` spawns a
 prefab through `Scene::InstantiatePrefab`; while the scene is running, spawned
 scripted-prefab entities get script instances created and `OnCreate` invoked
 immediately. `Scene::UpdateScripts`/`OnRuntimeStart` snapshot the script entity
@@ -462,6 +472,34 @@ the scene level. `Scene::InstantiatePrefab` also has a
 `const Ref<Prefab>&` overload for engine code and tests that already hold the
 loaded asset. New prefab callbacks are appended to the positional
 `NativeCallbackTable` on both sides together.
+
+Play mode focuses the Viewport automatically (`EditorLayer` requests focus on
+`OnScenePlay`). Pause is split into two independent states:
+
+- Editor pause (`Scene::SetEditorPaused`/`IsEditorPaused`) is the viewport
+  toolbar pause used for debugging. It freezes Edit/Simulate preview and, in
+  Play, the runtime world; it runs no scripts at all (including
+  `OnPauseUpdate`) and is the only state the toolbar reads or writes. It is
+  exposed to automation as `scene.pause`.
+- Game pause (`Kerberos.Core.Game.Paused` →
+  `Scene::SetGamePaused`/`IsGamePaused`) is gameplay-owned. While it is set,
+  `Scene::OnUpdateRuntime` still updates the game UI and audio, runs
+  `OnPauseUpdate` on script instances, and skips normal `OnUpdate`/AI/physics,
+  which keeps a pause menu's Resume button responsive. It never changes the
+  editor toolbar. `Scene::IsPaused()` is the combined "world frozen" query used
+  by internal systems such as grass interactor velocity.
+
+The editor unlocks the cursor on Stop as a safety net. While the game has
+locked the cursor (`Input::IsCursorLocked()`), `VulkanContext::PrepareImGuiFrame`
+sets `ImGuiConfigFlags_NoMouse` for that frame so the hidden/virtual cursor
+does not hover editor panels, spawn tooltips, set `WantCaptureMouse`, or pick
+scene entities. Gameplay input (`Input::GetMouseDelta`, cursor-locked camera
+look) is unaffected, and the flag is cleared as soon as the game unlocks the
+cursor (for example when a pause menu opens).
+`ParticleEmitterComponent.Burst(count)` queues a
+transient one-shot burst that `ParticleSystem` consumes even when the emitter's
+continuous `IsActive` state is off; use a persistent emitter moved to the hit
+point for impact effects.
 
 Persistent AI trees are `.kbrai` assets bound with
 `AIStateMachineComponent.TreeAsset`; the dedicated AI editor window loads the
@@ -687,6 +725,13 @@ viewport sizes, gradient/border/radius rendering, MSDF text, Play-mode
 hover/press/click, text input focus and key repeat, `UI.InputCaptured`
 suppressing gameplay input, pause-menu interaction, scene save/load round-trip,
 and the Play/Stop transient reset.
+For pause changes, verify the editor toolbar pause freezes Play without setting
+`Game.Paused`, that Escape/game pause leaves the toolbar on "Pause", and that
+the pause menu stays interactive in game pause. For cursor-locked play,
+validate mouse look while locked and that editor panels/tooltips do not react
+to the hidden cursor. For source-backed audio, validate `SoundRef`
+dropdown/drag/drop selection, persistence after save/load, and playback through
+`Audio.Play`.
 Run shader compilation when the editor changes shader assets. Update this
 file whenever editor lifecycle, panel ownership, threading, UI conventions,
 project/scene integration, or validation procedures change.

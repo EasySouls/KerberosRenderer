@@ -67,6 +67,7 @@ namespace Kerberos
 	using ManagedClearInstancesFn = void(*)();
 	using ManagedInvokeOnCreateFn = int(*)(uint64_t entityID, const char* className);
 	using ManagedInvokeOnUpdateFn = int(*)(uint64_t entityID, const char* className, float deltaTime);
+	using ManagedInvokeOnPauseUpdateFn = int(*)(uint64_t entityID, const char* className, float deltaTime);
 	using ManagedInvokeOnCollisionEnterFn = int(*)(uint64_t entityID, const char* className, const ScriptCollisionPayload* payload);
 	using ManagedInvokeOnCollisionPersistFn = int(*)(uint64_t entityID, const char* className, const ScriptCollisionPayload* payload);
 	using ManagedInvokeOnCollisionExitFn = int(*)(uint64_t entityID, const char* className, const ScriptCollisionPayload* payload);
@@ -75,6 +76,7 @@ namespace Kerberos
 	using ManagedGetFieldsFn = int(*)(const char* className, void** fieldNames, void** fieldTypeNames, int maxFields, int bufferSize);
 	using ManagedGetFieldValueFn = int(*)(uint64_t entityID, const char* className, const char* fieldName, void* outValue, int bufferSize);
 	using ManagedSetFieldValueFn = int(*)(uint64_t entityID, const char* className, const char* fieldName, void* value, int valueSize);
+	using ManagedGetDefaultFieldValueFn = int(*)(const char* className, const char* fieldName, void* outValue, int bufferSize);
 	using ManagedGetEntityClassCountFn = int(*)();
 	using ManagedGetEntityClassNamesFn = int(*)(void** namesBuffer, int maxNames, int bufferSize);
 	using ManagedSetNativeCallbacksFn = void(*)(void* nativeCallbacks);
@@ -96,6 +98,7 @@ namespace Kerberos
 
 		static void OnCreateEntity(Entity entity);
 		static void OnUpdateEntity(Entity entity, float deltaTime);
+		static void OnPauseUpdateEntity(Entity entity, float deltaTime);
 
 		static void OnCollision(Entity entity, const CollisionEvent& event);
 		static void OnAnimationEvent(Entity entity, const DispatchedAnimationEvent& event);
@@ -118,12 +121,17 @@ namespace Kerberos
 		static void DestroyManagedInstance(uint64_t entityID, const std::string& className);
 		static bool InvokeManagedOnCreate(uint64_t entityID, const std::string& className);
 		static bool InvokeManagedOnUpdate(uint64_t entityID, const std::string& className, float deltaTime);
+		static bool InvokeManagedOnPauseUpdate(uint64_t entityID, const std::string& className, float deltaTime);
 		static bool InvokeManagedOnCollisionEnter(uint64_t entityID, const std::string& className, const CollisionEvent& event);
 		static bool InvokeManagedOnCollisionPersist(uint64_t entityID, const std::string& className, const CollisionEvent& event);
 		static bool InvokeManagedOnCollisionExit(uint64_t entityID, const std::string& className, const CollisionEvent& event);
 		static bool InvokeManagedOnAnimationEvent(uint64_t entityID, const std::string& className, const DispatchedAnimationEvent& event);
 		static bool GetManagedFieldValue(uint64_t entityID, const std::string& className, const std::string& fieldName, void* outValue, int bufferSize);
 		static bool SetManagedFieldValue(uint64_t entityID, const std::string& className, const std::string& fieldName, void* value, int valueSize);
+
+		/// Reads a script class field's declared C# default value. Used when a
+		/// newly added or retyped field needs an initializer value.
+		static bool GetManagedFieldDefaultValue(const std::string& className, const std::string& fieldName, void* outValue, int bufferSize);
 
 		/// Passes the native callback table to the managed side
 		static void SetManagedNativeCallbacks(void* callbackTable);

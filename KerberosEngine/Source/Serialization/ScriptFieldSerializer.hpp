@@ -64,6 +64,7 @@ namespace Kerberos::ScriptFieldSerializer
 		case ScriptFieldType::AssetHandle:
 		case ScriptFieldType::PrefabRef:
 		case ScriptFieldType::EntityRef:
+		case ScriptFieldType::SoundRef:
 			out << YAML::Key << "Data" << YAML::Value << field.GetValue<uint64_t>();
 			break;
 		}
@@ -125,6 +126,7 @@ namespace Kerberos::ScriptFieldSerializer
 		case ScriptFieldType::AssetHandle:
 		case ScriptFieldType::PrefabRef:
 		case ScriptFieldType::EntityRef:
+		case ScriptFieldType::SoundRef:
 			initializer.SetValue<uint64_t>(node["Data"].as<uint64_t>());
 			break;
 		}

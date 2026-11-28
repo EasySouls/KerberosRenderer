@@ -88,6 +88,7 @@ namespace Kerberos
         ManagedClearInstancesFn ManagedClearInstances = nullptr;
         ManagedInvokeOnCreateFn ManagedInvokeOnCreate = nullptr;
         ManagedInvokeOnUpdateFn ManagedInvokeOnUpdate = nullptr;
+        ManagedInvokeOnPauseUpdateFn ManagedInvokeOnPauseUpdate = nullptr;
         ManagedInvokeOnCollisionEnterFn ManagedInvokeOnCollisionEnter = nullptr;
         ManagedInvokeOnCollisionPersistFn ManagedInvokeOnCollisionPersist = nullptr;
         ManagedInvokeOnCollisionExitFn ManagedInvokeOnCollisionExit = nullptr;
@@ -96,6 +97,7 @@ namespace Kerberos
         ManagedGetFieldsFn ManagedGetFields = nullptr;
         ManagedGetFieldValueFn ManagedGetFieldValue = nullptr;
         ManagedSetFieldValueFn ManagedSetFieldValue = nullptr;
+        ManagedGetDefaultFieldValueFn ManagedGetDefaultFieldValue = nullptr;
         ManagedGetEntityClassCountFn ManagedGetEntityClassCount = nullptr;
         ManagedGetEntityClassNamesFn ManagedGetEntityClassNames = nullptr;
         ManagedSetNativeCallbacksFn ManagedSetNativeCallbacks = nullptr;
@@ -385,6 +387,26 @@ namespace Kerberos
 		}
 	}
 
+	void ScriptEngine::OnPauseUpdateEntity(const Entity entity, const float deltaTime)
+	{
+		KBR_TRACY_FUNCTION();
+
+		if (!entity.HasComponent<ScriptComponent>())
+			return;
+
+		const UUID entityID = entity.GetUUID();
+		const auto instancesIt = s_ScriptData->EntityInstances.find(entityID);
+		if (instancesIt == s_ScriptData->EntityInstances.end())
+			return;
+
+		for (const std::string& className : entity.GetComponent<ScriptComponent>().ClassNames)
+		{
+			const auto instanceIt = instancesIt->second.find(className);
+			if (instanceIt != instancesIt->second.end() && instanceIt->second)
+				instanceIt->second->InvokeOnPauseUpdate(deltaTime);
+		}
+	}
+
 	void ScriptEngine::OnCollision(const Entity entity, const CollisionEvent& event) 
 	{
 		KBR_TRACY_FUNCTION();
@@ -485,10 +507,39 @@ namespace Kerberos
 			const bool retyped = !inserted && fieldInitializer.Field.Type != field.Type;
 			fieldInitializer.Field = field;
 
-			/// Newly added (or retyped) fields should start from a zero value
-			/// instead of whatever bytes the initializer buffer happened to hold.
+			/// Newly added (or retyped) fields start from the declared C#
+			/// default so gameplay tuning authored in the script class is not
+			/// silently replaced by zeros. When the managed default is
+			/// unavailable (assembly not loaded, no default constructor, null
+			/// entity reference), keep the zeroed buffer.
 			if (inserted || retyped)
+			{
 				fieldInitializer.ResetValue();
+
+				bool seeded = false;
+
+				if (field.Type == ScriptFieldType::String)
+				{
+					char stringBuffer[stringFieldMaxSize]{};
+					if (GetManagedFieldDefaultValue(className, name, stringBuffer, sizeof(stringBuffer)))
+					{
+						fieldInitializer.SetValue<std::string>(std::string(stringBuffer));
+						seeded = true;
+					}
+				}
+				else
+				{
+					char buffer[maxFieldSize]{};
+					if (GetManagedFieldDefaultValue(className, name, buffer, sizeof(buffer)))
+					{
+						fieldInitializer.SetRawValue(buffer, sizeof(buffer));
+						seeded = true;
+					}
+				}
+
+				if (seeded)
+					Log::CoreInfo("Seeded script field {0}.{1} from its managed default", className, name);
+			}
 		}
 	}
 
@@ -595,6 +646,13 @@ namespace Kerberos
 		return s_ScriptData->ManagedInvokeOnUpdate(entityID, className.c_str(), deltaTime) != 0;
 	}
 
+	bool ScriptEngine::InvokeManagedOnPauseUpdate(const uint64_t entityID, const std::string& className, const float deltaTime)
+	{
+		KBRAssert(s_ScriptData->ManagedInvokeOnPauseUpdate != nullptr, "ManagedInvokeOnPauseUpdate function pointer is null!");
+
+		return s_ScriptData->ManagedInvokeOnPauseUpdate(entityID, className.c_str(), deltaTime) != 0;
+	}
+
 	bool ScriptEngine::InvokeManagedOnCollisionEnter(const uint64_t entityID, const std::string& className, const CollisionEvent& event)
 	{
 		KBRAssert(s_ScriptData->ManagedInvokeOnCollisionEnter != nullptr, "ManagedInvokeOnCollisionEnter function pointer is null!");
@@ -676,6 +734,14 @@ namespace Kerberos
 		KBRAssert(s_ScriptData->ManagedSetFieldValue != nullptr, "ManagedSetFieldValue function pointer is null!");
 
 		return s_ScriptData->ManagedSetFieldValue(entityID, className.c_str(), fieldName.c_str(), value, valueSize) != 0;
+	}
+
+	bool ScriptEngine::GetManagedFieldDefaultValue(const std::string& className, const std::string& fieldName, void* outValue, const int bufferSize)
+	{
+		if (s_ScriptData == nullptr || s_ScriptData->ManagedGetDefaultFieldValue == nullptr)
+			return false;
+
+		return s_ScriptData->ManagedGetDefaultFieldValue(className.c_str(), fieldName.c_str(), outValue, bufferSize) != 0;
 	}
 
 	void ScriptEngine::SetManagedNativeCallbacks(void* callbackTable)
@@ -886,6 +952,7 @@ namespace Kerberos
 		s_ScriptData->ManagedClearInstances = LoadManagedFunction<ManagedClearInstancesFn>(glueType, "ClearInstances");
 		s_ScriptData->ManagedInvokeOnCreate = LoadManagedFunction<ManagedInvokeOnCreateFn>(glueType, "InvokeOnCreate");
 		s_ScriptData->ManagedInvokeOnUpdate = LoadManagedFunction<ManagedInvokeOnUpdateFn>(glueType, "InvokeOnUpdate");
+		s_ScriptData->ManagedInvokeOnPauseUpdate = LoadManagedFunction<ManagedInvokeOnPauseUpdateFn>(glueType, "InvokeOnPauseUpdate");
 		s_ScriptData->ManagedInvokeOnCollisionEnter = LoadManagedFunction<ManagedInvokeOnCollisionEnterFn>(glueType, "InvokeOnCollisionEnter");
 		s_ScriptData->ManagedInvokeOnCollisionPersist = LoadManagedFunction<ManagedInvokeOnCollisionPersistFn>(glueType, "InvokeOnCollisionPersist");
 		s_ScriptData->ManagedInvokeOnCollisionExit = LoadManagedFunction<ManagedInvokeOnCollisionExitFn>(glueType, "InvokeOnCollisionExit");
@@ -894,6 +961,7 @@ namespace Kerberos
 		s_ScriptData->ManagedGetFields = LoadManagedFunction<ManagedGetFieldsFn>(glueType, "GetClassFields");
 		s_ScriptData->ManagedGetFieldValue = LoadManagedFunction<ManagedGetFieldValueFn>(glueType, "GetFieldValue");
 		s_ScriptData->ManagedSetFieldValue = LoadManagedFunction<ManagedSetFieldValueFn>(glueType, "SetFieldValue");
+		s_ScriptData->ManagedGetDefaultFieldValue = LoadManagedFunction<ManagedGetDefaultFieldValueFn>(glueType, "GetDefaultFieldValue");
 		s_ScriptData->ManagedGetEntityClassCount = LoadManagedFunction<ManagedGetEntityClassCountFn>(glueType, "GetEntityClassCount");
 		s_ScriptData->ManagedGetEntityClassNames = LoadManagedFunction<ManagedGetEntityClassNamesFn>(glueType, "GetEntityClassNames");
 		s_ScriptData->ManagedSetNativeCallbacks = LoadManagedFunction<ManagedSetNativeCallbacksFn>(callbacksType, "SetNativeCallbacks");
