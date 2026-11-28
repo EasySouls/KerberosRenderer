@@ -13,6 +13,7 @@ add_executable(KerberosEngineTests
     BuiltinAssetTests.cpp
     GLTFImportTests.cpp
     GrassBakerTests.cpp
+    InputStateTests.cpp
     MaterialAlphaTests.cpp
     PhysicsQueryTests.cpp
     PrefabHierarchyTests.cpp

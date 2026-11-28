@@ -443,7 +443,7 @@ namespace PROJECT_NAME
 
 		m_DoesImGuiWantInput = DoesImGuiWantInput();
 
-		if (Input::IsKeyPressed(Key::RightControl))
+		if (Input::IsKeyDown(Key::RightControl))
 		{
 			ImGui::DebugStartItemPicker();
 		}
@@ -1081,7 +1081,7 @@ namespace PROJECT_NAME
 			auto transform = tc.WorldTransform;
 
 			/// Snapping
-			const bool snap = Input::IsKeyPressed(Key::LeftControl);
+			const bool snap = Input::IsKeyDown(Key::LeftControl);
 			float snapValue = 0.5f;
 			if (m_GizmoType == GizmoType::Rotate)
 				snapValue = 45.0f;
@@ -1956,8 +1956,8 @@ namespace PROJECT_NAME
 		input.MouseInsideViewport = m_ViewportHovered && !m_ViewportOverlayHovered &&
 		                           local.x >= 0.0f && local.y >= 0.0f &&
 		                           local.x <= outputSize.x && local.y <= outputSize.y;
-		input.LeftDown = Input::IsMouseButtonPressed(Mouse::ButtonLeft);
-		input.RightDown = Input::IsMouseButtonPressed(Mouse::ButtonRight);
+		input.LeftDown = Input::IsMouseButtonDown(Mouse::ButtonLeft);
+		input.RightDown = Input::IsMouseButtonDown(Mouse::ButtonRight);
 
 		// Buffered edges so a press+release between two polls still clicks.
 		input.LeftPressed = m_UIInputLeftPressed;
@@ -2001,8 +2001,8 @@ namespace PROJECT_NAME
 		if (event.GetRepeatCount() > 0)
 			return false;
 
-		const bool ctrl = Input::IsKeyPressed(Key::LeftControl) || Input::IsKeyPressed(Key::RightControl);
-		const bool shift = Input::IsKeyPressed(Key::LeftShift) || Input::IsKeyPressed(Key::RightShift);
+		const bool ctrl = Input::IsKeyDown(Key::LeftControl) || Input::IsKeyDown(Key::RightControl);
+		const bool shift = Input::IsKeyDown(Key::LeftShift) || Input::IsKeyDown(Key::RightShift);
 
 		const bool isInputCaptured = ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive();
         const bool isInEditMode = m_SceneState == SceneState::Edit;
@@ -2123,7 +2123,7 @@ namespace PROJECT_NAME
 		/// Handle mouse picking
 		/// Only select the entity if we are not using the gizmos or the camera
 		/// TODO: Check if isViewportHovered is needed, Application::BlockEvents should prevent this from firing
-		if (event.GetButton() == Mouse::ButtonLeft && !ImGuizmo::IsOver() && !Input::IsKeyPressed(Key::LeftAlt) &&
+		if (event.GetButton() == Mouse::ButtonLeft && !ImGuizmo::IsOver() && !Input::IsKeyDown(Key::LeftAlt) &&
 			m_ViewportHovered && !m_ViewportOverlayHovered)
 		{
 			if (m_HoveredEntity && m_ActiveScene && m_ActiveScene->IsEntityValid(m_HoveredEntity))

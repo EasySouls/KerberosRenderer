@@ -8,46 +8,113 @@
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 
-namespace Kerberos
+namespace Kerberos {
+
+InputState Input::s_State{};
+
+void Input::BeginFrame() { s_State.BeginFrame(); }
+
+bool Input::IsKeyDown(const KeyCode keycode)
 {
+    return s_State.IsKeyDown(keycode);
+}
 
-	bool Input::IsKeyPressed(const KeyCode keycode)
-	{
-		const auto window = Application::Get().GetWindow();
-		const auto state = glfwGetKey(window, static_cast<int32_t>(keycode));
+bool Input::IsKeyPressed(const KeyCode keycode)
+{
+    return s_State.IsKeyPressed(keycode);
+}
 
-		return state == GLFW_PRESS || state == GLFW_REPEAT;
-	}
+bool Input::IsKeyReleased(const KeyCode keycode)
+{
+    return s_State.IsKeyReleased(keycode);
+}
 
-	bool Input::IsMouseButtonPressed(const MouseButtonCode button)
-	{
-		const auto window = Application::Get().GetWindow();
-		const auto state = glfwGetMouseButton(window, static_cast<int8_t>(button));
+bool Input::IsMouseButtonDown(const MouseButtonCode button)
+{
+    return s_State.IsMouseButtonDown(button);
+}
 
-		return state == GLFW_PRESS;
-	}
+bool Input::IsMouseButtonPressed(const MouseButtonCode button) 
+{ 
+    return s_State.IsMouseButtonPressed(button); 
+}
 
-	glm::vec2 Input::GetMousePosition()
-	{
-		const auto window = Application::Get().GetWindow();
-		double xPos, yPos;
-		glfwGetCursorPos(window, &xPos, &yPos);
+bool Input::IsMouseButtonReleased(const MouseButtonCode button) 
+{ 
+    return s_State.IsMouseButtonReleased(button); 
+}
 
-		float xPosF = static_cast<float>(xPos);
-		float yPosF = static_cast<float>(yPos);
+glm::vec2 Input::GetMousePosition()
+{
+    return s_State.GetMousePosition();
+}
 
-		return { xPosF, yPosF };
-	}
+glm::vec2 Input::GetMouseDelta()
+{
+    return s_State.GetMouseDelta();
+}
 
-	float Input::GetMouseX()
-	{
-		const auto pos = GetMousePosition();
-		return pos.x;
-	}
+glm::vec2 Input::GetMouseScrollDelta()
+{
+    return s_State.GetMouseScrollDelta();
+}
 
-	float Input::GetMouseY()
-	{
-		const auto pos = GetMousePosition();
-		return pos.y;
-	}
+float Input::GetMouseX()
+{
+    const auto pos = GetMousePosition();
+    return pos.x;
+}
+
+float Input::GetMouseY()
+{
+    const auto pos = GetMousePosition();
+    return pos.y;
+}
+
+void Input::SetCursorLocked(const bool locked)
+{
+    if (GLFWwindow* window = Application::Get().GetWindow())
+    {
+        glfwSetInputMode(window, GLFW_CURSOR,
+                         locked ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+    }
+
+    s_State.SetCursorLocked(locked);
+}
+
+bool Input::IsCursorLocked()
+{
+    return s_State.IsCursorLocked();
+}
+
+void Input::OnKey(const int key, const bool down)
+{
+    s_State.OnKey(key, down);
+}
+
+void Input::OnKeyRepeat(const int key)
+{
+    s_State.OnKeyRepeat(key);
+}
+
+void Input::OnMouseButton(const int button, const bool down)
+{
+    s_State.OnMouseButton(button, down);
+}
+
+void Input::OnMouseMoved(const double x, const double y)
+{
+    s_State.OnMouseMoved(x, y);
+}
+
+void Input::OnMouseScrolled(const float xOffset, const float yOffset)
+{
+    s_State.OnMouseScrolled(xOffset, yOffset);
+}
+
+void Input::OnFocusLost()
+{
+    s_State.OnFocusLost();
+}
+
 }

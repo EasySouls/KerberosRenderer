@@ -11,6 +11,7 @@
 #include "Events/WindowDropEvent.hpp"
 #include "Events/WindowClosedEvent.hpp"
 #include "Events/WindowResizedEvent.hpp"
+#include "Input/InputSystem.hpp"
 #include "Renderer/Renderer.hpp"
 #include "Scripting/ScriptEngine.hpp"
 #include "Profiling/Profilers.hpp"
@@ -45,7 +46,7 @@ namespace Kerberos
 
 	static void GLFWErrorCallback(const int error, const char* description)
 	{
-		// GLFW 65537 ("not initialized") is emitted by the ImGui platform-window
+		// GLFW 65537 ("not initialised") is emitted by the ImGui platform-window
 		// teardown after glfwTerminate, it is expected during shutdown.
 		if (s_ShuttingDown && error == 65537)
 			return;
@@ -157,6 +158,8 @@ namespace Kerberos
 			{
 				case GLFW_PRESS:
 				{
+				    Input::OnKey(key, true);
+				    
 					auto event = KeyPressedEvent(key, 0);
 					app.OnEvent(event);
 					break;
@@ -164,6 +167,8 @@ namespace Kerberos
 
 				case GLFW_RELEASE:
 				{
+				    Input::OnKey(key, false);
+				    
 					auto event = KeyReleasedEvent(key);
 					app.OnEvent(event);
 					break;
@@ -171,6 +176,8 @@ namespace Kerberos
 
 				case GLFW_REPEAT:
 				{
+				    Input::OnKeyRepeat(key);
+				    
 					auto event = KeyPressedEvent(key, 1);
 					app.OnEvent(event);
 					break;
@@ -196,12 +203,16 @@ namespace Kerberos
 			{
 				case GLFW_PRESS:
 				{
+					Input::OnMouseButton(button, true);
+				    
 					auto event = MouseButtonPressedEvent(button);
 					app.OnEvent(event);
 					break;
 				}
 				case GLFW_RELEASE:
 				{
+					Input::OnMouseButton(button, false);
+				    
 					auto event = MouseButtonReleasedEvent(button);
 					app.OnEvent(event);
 					break;
@@ -215,6 +226,8 @@ namespace Kerberos
 		{
 			auto& app = *static_cast<Application*>(glfwGetWindowUserPointer(window));
 
+		    Input::OnMouseScrolled(static_cast<float>(xOffset), static_cast<float>(yOffset));
+		    
 			auto event = MouseScrolledEvent(static_cast<float>(xOffset), static_cast<float>(yOffset));
 			app.OnEvent(event);
 		});
@@ -222,6 +235,8 @@ namespace Kerberos
 		glfwSetCursorPosCallback(m_Window, [](GLFWwindow* window, const double xPos, const double yPos)
 		{
 			auto& app = *static_cast<Application*>(glfwGetWindowUserPointer(window));
+		    
+		    Input::OnMouseMoved(xPos, yPos);
 
 			auto event = MouseMovedEvent(static_cast<float>(xPos), static_cast<float>(yPos));
 			app.OnEvent(event);
@@ -240,6 +255,12 @@ namespace Kerberos
 			auto event = WindowDropEvent(filepaths);
 			app.OnEvent(event);
 		});
+	    
+	    glfwSetWindowFocusCallback(m_Window, [](GLFWwindow*, const int focused)
+        {
+            if (focused == GLFW_FALSE)
+                Input::OnFocusLost();
+        });
 
 		m_VulkanContext = CreateOwner<VulkanContext>(m_Window, m_Specification.PresentModeOverride);
 
@@ -251,7 +272,7 @@ namespace Kerberos
 			m_AutomationServer = CreateOwner<Automation::RemoteControlServer>(
 				m_Specification.AutomationPort,
 				m_Specification.AutomationPortFile,
-				[this](std::function<void()> function)
+				[this](const std::function<void()>& function)
 				{
 					SubmitToMainThreadQueue(function);
 				});
@@ -314,6 +335,8 @@ namespace Kerberos
 
 			{
 				KBR_FRAME_SCOPE(Profiling::FrameScope::Update);
+			    
+			    Input::BeginFrame();
 				glfwPollEvents();
 
 				const float time = static_cast<float>(glfwGetTime());

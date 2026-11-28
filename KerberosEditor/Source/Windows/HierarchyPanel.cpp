@@ -903,9 +903,9 @@ bool HierarchyPanel::OnKeyPressed(const KeyPressedEvent& event)
     if (event.GetRepeatCount() > 0)
         return false;
 
-    const bool ctrl = Input::IsKeyPressed(Key::LeftControl) || Input::IsKeyPressed(Key::RightControl);
+    const bool ctrl = Input::IsKeyDown(Key::LeftControl) || Input::IsKeyDown(Key::RightControl);
     [[maybe_unused]]
-    const bool shift = Input::IsKeyPressed(Key::LeftShift) || Input::IsKeyPressed(Key::RightShift);
+    const bool shift = Input::IsKeyDown(Key::LeftShift) || Input::IsKeyDown(Key::RightShift);
 
     switch (event.GetKeyCode()) {
     case Key::Delete:

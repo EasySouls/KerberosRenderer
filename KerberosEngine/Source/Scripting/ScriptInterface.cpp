@@ -72,7 +72,16 @@ namespace Kerberos
 		void* TextComponent_GetFontPath;
 
 		void* Input_IsKeyDown;
+	    void* Input_IsKeyPressed;
+	    void* Input_IsKeyReleased;
 		void* Input_IsMouseButtonDown;
+	    void* Input_IsMouseButtonPressed;
+	    void* Input_IsMouseButtonReleased;
+	    void* Input_GetMousePosition;
+	    void* Input_GetMouseDelta;
+	    void* Input_GetMouseScrollDelta;
+	    void* Input_SetCursorLocked;
+	    void* Input_IsCursorLocked;
 
 		void* AudioSource2DComponent_Play;
 		void* AudioSource2DComponent_Stop;
@@ -2158,12 +2167,60 @@ namespace Kerberos
 
 	static uint8_t Input_IsKeyDown(const int key)
 	{
-		return Input::IsKeyPressed(static_cast<KeyCode>(key)) ? 1 : 0;
+		return Input::IsKeyDown(static_cast<KeyCode>(key)) ? 1 : 0;
 	}
 
-	static uint8_t Input_IsMouseButtonDown(const int button)
+    static uint8_t Input_IsKeyPressed(const int key)
 	{
-		return Input::IsMouseButtonPressed(static_cast<MouseButtonCode>(button)) ? 1 : 0;
+	    return Input::IsKeyPressed(static_cast<KeyCode>(key)) ? 1 : 0;
+	}
+
+    static uint8_t Input_IsKeyReleased(const int key)
+	{
+	    return Input::IsKeyReleased(static_cast<KeyCode>(key)) ? 1 : 0;
+	}
+
+    static uint8_t Input_IsMouseButtonDown(const int button)
+	{
+	    return Input::IsMouseButtonDown(static_cast<MouseButtonCode>(button)) ? 1 : 0;
+	}
+
+    static uint8_t Input_IsMouseButtonPressed(const int button)
+	{
+	    return Input::IsMouseButtonPressed(static_cast<MouseButtonCode>(button)) ? 1 : 0;
+	}
+
+    static uint8_t Input_IsMouseButtonReleased(const int button)
+	{
+	    return Input::IsMouseButtonReleased(static_cast<MouseButtonCode>(button)) ? 1 : 0;
+	}
+
+    static void Input_GetMousePosition(glm::vec2* outPosition)
+	{
+	    if (outPosition)
+	        *outPosition = Input::GetMousePosition();
+	}
+
+    static void Input_GetMouseDelta(glm::vec2* outDelta)
+	{
+	    if (outDelta)
+	        *outDelta = Input::GetMouseDelta();
+	}
+
+    static void Input_GetMouseScrollDelta(glm::vec2* outDelta)
+	{
+	    if (outDelta)
+	        *outDelta = Input::GetMouseScrollDelta();
+	}
+
+    static void Input_SetCursorLocked(const uint8_t locked)
+	{
+	    Input::SetCursorLocked(locked != 0);
+	}
+
+    static uint8_t Input_IsCursorLocked()
+	{
+	    return Input::IsCursorLocked() ? 1 : 0;
 	}
 
 	// ====================================================================
@@ -2823,7 +2880,16 @@ namespace Kerberos
 		callbackTable.TextComponent_GetFontPath = reinterpret_cast<void*>(&TextComponent_GetFontPath);
 
 		callbackTable.Input_IsKeyDown = reinterpret_cast<void*>(&Input_IsKeyDown);
+	    callbackTable.Input_IsKeyPressed = reinterpret_cast<void*>(&Input_IsKeyPressed);
+	    callbackTable.Input_IsKeyReleased = reinterpret_cast<void*>(&Input_IsKeyReleased);
 		callbackTable.Input_IsMouseButtonDown = reinterpret_cast<void*>(&Input_IsMouseButtonDown);
+	    callbackTable.Input_IsMouseButtonPressed = reinterpret_cast<void*>(&Input_IsMouseButtonPressed);
+	    callbackTable.Input_IsMouseButtonReleased = reinterpret_cast<void*>(&Input_IsMouseButtonReleased);
+	    callbackTable.Input_GetMousePosition = reinterpret_cast<void*>(&Input_GetMousePosition);
+	    callbackTable.Input_GetMouseDelta = reinterpret_cast<void*>(&Input_GetMouseDelta);
+	    callbackTable.Input_GetMouseScrollDelta = reinterpret_cast<void*>(&Input_GetMouseScrollDelta);
+	    callbackTable.Input_SetCursorLocked = reinterpret_cast<void*>(&Input_SetCursorLocked);
+	    callbackTable.Input_IsCursorLocked = reinterpret_cast<void*>(&Input_IsCursorLocked);
 
 		callbackTable.AudioSource2DComponent_Play = reinterpret_cast<void*>(&AudioSource2DComponent_Play);
 		callbackTable.AudioSource2DComponent_Stop = reinterpret_cast<void*>(&AudioSource2DComponent_Stop);

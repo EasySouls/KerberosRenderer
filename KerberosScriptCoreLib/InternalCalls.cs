@@ -93,12 +93,35 @@ namespace Kerberos
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate float GetFloatFn(ulong entityID);
+        
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate byte IsKeyDownFn(int keyCode);
+        
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate byte IsKeyPressedFn(int keyCode);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate byte IsKeyReleasedFn(int keyCode);
+        
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate byte IsMouseButtonDownFn(int mouseCode);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate byte IsMouseButtonPressedFn(int mouseCode);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate byte IsMouseButtonReleasedFn(int mouseCode);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate void GetVec2Fn(out Vector2 value);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate void SetCursorLockedFn(byte locked);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate byte IsCursorLockedFn();
+        
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate void EntityActionFn(ulong entityID);
@@ -262,7 +285,16 @@ namespace Kerberos
         private static GetStringFn? s_TextComponentGetFontPath;
 
         private static IsKeyDownFn? s_InputIsKeyDown;
+        private static IsKeyPressedFn? s_InputIsKeyPressed;
+        private static IsKeyReleasedFn? s_InputIsKeyReleased;
         private static IsMouseButtonDownFn? s_InputIsMouseButtonDown;
+        private static IsMouseButtonPressedFn? s_InputIsMouseButtonPressed;
+        private static IsMouseButtonReleasedFn? s_InputIsMouseButtonReleased;
+        private static GetVec2Fn? s_InputGetMousePosition;
+        private static GetVec2Fn? s_InputGetMouseDelta;
+        private static GetVec2Fn? s_InputGetMouseScrollDelta;
+        private static SetCursorLockedFn? s_InputSetCursorLocked;
+        private static IsCursorLockedFn? s_InputIsCursorLocked;
 
         private static EntityActionFn? s_AudioSource2DPlay;
         private static EntityActionFn? s_AudioSource2DStop;
@@ -519,7 +551,16 @@ namespace Kerberos
             s_TextComponentGetFontPath = Marshal.GetDelegateForFunctionPointer<GetStringFn>(ReadNext());
 
             s_InputIsKeyDown = Marshal.GetDelegateForFunctionPointer<IsKeyDownFn>(ReadNext());
+            s_InputIsKeyPressed = Marshal.GetDelegateForFunctionPointer<IsKeyPressedFn>(ReadNext());
+            s_InputIsKeyReleased = Marshal.GetDelegateForFunctionPointer<IsKeyReleasedFn>(ReadNext());
             s_InputIsMouseButtonDown = Marshal.GetDelegateForFunctionPointer<IsMouseButtonDownFn>(ReadNext());
+            s_InputIsMouseButtonPressed = Marshal.GetDelegateForFunctionPointer<IsMouseButtonPressedFn>(ReadNext());
+            s_InputIsMouseButtonReleased = Marshal.GetDelegateForFunctionPointer<IsMouseButtonReleasedFn>(ReadNext());
+            s_InputGetMousePosition = Marshal.GetDelegateForFunctionPointer<GetVec2Fn>(ReadNext());
+            s_InputGetMouseDelta = Marshal.GetDelegateForFunctionPointer<GetVec2Fn>(ReadNext());
+            s_InputGetMouseScrollDelta = Marshal.GetDelegateForFunctionPointer<GetVec2Fn>(ReadNext());
+            s_InputSetCursorLocked = Marshal.GetDelegateForFunctionPointer<SetCursorLockedFn>(ReadNext());
+            s_InputIsCursorLocked = Marshal.GetDelegateForFunctionPointer<IsCursorLockedFn>(ReadNext());
 
             s_AudioSource2DPlay = Marshal.GetDelegateForFunctionPointer<EntityActionFn>(ReadNext());
             s_AudioSource2DStop = Marshal.GetDelegateForFunctionPointer<EntityActionFn>(ReadNext());
@@ -1043,11 +1084,49 @@ namespace Kerberos
         {
             return s_InputIsKeyDown?.Invoke((int)key) != 0;
         }
+        
+        internal static bool Input_IsKeyPressed(KeyCode key)
+            => s_InputIsKeyPressed?.Invoke((int)key) != 0;
 
+        internal static bool Input_IsKeyReleased(KeyCode key)
+            => s_InputIsKeyReleased?.Invoke((int)key) != 0;
+        
         internal static bool Input_IsMouseButtonDown(MouseButton mouseCode)
         {
             return s_InputIsMouseButtonDown?.Invoke((int)mouseCode) != 0;
         }
+
+        internal static bool Input_IsMouseButtonPressed(MouseButton button)
+            => s_InputIsMouseButtonPressed?.Invoke((int)button) != 0;
+
+        internal static bool Input_IsMouseButtonReleased(MouseButton button) => s_InputIsMouseButtonReleased?.Invoke((int)button) != 0;
+
+        internal static Vector2 Input_GetMousePosition()
+        {
+            Vector2 value = default;
+            s_InputGetMousePosition?.Invoke(out value);
+            return value;
+        }
+
+        internal static Vector2 Input_GetMouseDelta()
+        {
+            Vector2 value = default;
+            s_InputGetMouseDelta?.Invoke(out value);
+            return value;
+        }
+
+        internal static Vector2 Input_GetMouseScrollDelta()
+        {
+            Vector2 value = default;
+            s_InputGetMouseScrollDelta?.Invoke(out value);
+            return value;
+        }
+
+        internal static void Input_SetCursorLocked(bool locked) 
+            => s_InputSetCursorLocked?.Invoke(locked ? (byte)1 : (byte)0);
+
+        internal static bool Input_IsCursorLocked() 
+            => s_InputIsCursorLocked?.Invoke() != 0;
 
         // ------------------------- AudioSource2DComponent --------------------------
 

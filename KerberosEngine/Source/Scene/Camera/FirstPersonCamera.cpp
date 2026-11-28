@@ -25,10 +25,10 @@ namespace Kerberos
 
 		if (!IsInputBlocked())
 		{
-			const bool forward = Input::IsKeyPressed(Key::W);
-			const bool backward = Input::IsKeyPressed(Key::S);
-			const bool left = Input::IsKeyPressed(Key::A);
-			const bool right = Input::IsKeyPressed(Key::D);
+			const bool forward = Input::IsKeyDown(Key::W);
+			const bool backward = Input::IsKeyDown(Key::S);
+			const bool left = Input::IsKeyDown(Key::A);
+			const bool right = Input::IsKeyDown(Key::D);
 
 			if (forward || backward || left || right)
 			{
@@ -292,7 +292,7 @@ namespace Kerberos
 
 		if (event.GetButton() == Mouse::Button1)
 		{
-			//Input::SetCursorMode(CursorMode::Locked);
+			Input::SetCursorLocked(true);
 			m_CanLookAround = true;
 			return true;
 		}
@@ -307,7 +307,7 @@ namespace Kerberos
 
 		if (event.GetButton() == Mouse::Button1)
 		{
-			//Input::SetCursorMode(CursorMode::Normal);
+			Input::SetCursorLocked(false);
 			m_CanLookAround = false;
 			return true;
 		}
