@@ -1,0 +1,64 @@
+{
+    "schema": 1,
+    "name": "forward-plus-stress",
+    "project": "KerberosEditor/TestProject.kbrproj",
+    "executable": "out/build/vs2026/KerberosEditor/Release/KerberosEditor.exe",
+    "mode": "edit",
+    "resolution": [1920, 1080],
+    "warmupFrames": 120,
+    "sampleFrames": 600,
+    "settleFrames": 8,
+    "repeats": 3,
+    "reloadScene": true,
+    "presentMode": "immediate",
+    "variants": [
+        {
+            "name": "clustered-on",
+            "settings": {
+                "renderer.clustered_lighting": true,
+                "renderer.point_shadows.enabled": false,
+                "renderer.gtao.enabled": false,
+                "renderer.ray_query_shadows": false,
+                "renderer.ray_query_ao": false,
+                "renderer.upscaling.mode": "native",
+                "renderer.aa_mode": "none",
+                "renderer.tonemapping": "aces_fitted",
+                "renderer.exposure.ev100": 15,
+                "renderer.exposure.compensation": 0,
+                "renderer.bloom.intensity": 0,
+                "renderer.debug.skybox": false,
+                "renderer.frustum_culling": true
+            }
+        },
+        {
+            "name": "clustered-off",
+            "settings": {
+                "renderer.clustered_lighting": false,
+                "renderer.point_shadows.enabled": false,
+                "renderer.gtao.enabled": false,
+                "renderer.ray_query_shadows": false,
+                "renderer.ray_query_ao": false,
+                "renderer.upscaling.mode": "native",
+                "renderer.aa_mode": "none",
+                "renderer.tonemapping": "aces_fitted",
+                "renderer.exposure.ev100": 15,
+                "renderer.exposure.compensation": 0,
+                "renderer.bloom.intensity": 0,
+                "renderer.debug.skybox": false,
+                "renderer.frustum_culling": true
+            }
+        }
+    ],
+    "scenes": [
+        {
+            "name": "forward-plus-stress",
+            "path": "Scenes/ForwardPlusStress.kerberos",
+            "camera": {
+                "position": [0.0, 3.4, 21.0],
+                "target": [0.0, 2.4, -14.0],
+                "fov": 60.0
+            }
+        }
+    ]
+}
+
