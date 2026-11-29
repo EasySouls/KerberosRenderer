@@ -1354,8 +1354,6 @@ Entity Scene::InstantiatePrefab(const Ref<Prefab>& prefab, const AssetHandle pre
 	{
 		KBR_TRACY_FUNCTION();
 
-		KBR_TRACY_SCOPE("Scene::UpdatePausedScripts - C# pause scripts update");
-
 		/// Snapshot first so pause scripts can still mutate the script storage
 		/// (for example by spawning UI or toggling canvases) safely.
 		std::vector<Entity> scriptEntities;

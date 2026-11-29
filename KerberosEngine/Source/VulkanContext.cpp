@@ -23,12 +23,11 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstring>
 #include <stacktrace>
 #include <sstream>
 #include <string_view>
 #include <limits>
-#include <iostream>
+#include <cstdlib>
 
 import Kerberos;
 
@@ -266,8 +265,10 @@ static VKAPI_ATTR vk::Bool32 VKAPI_CALL DebugCallback(
 namespace {
 
 #ifdef KBR_ENABLE_TRACY
-// TODO: Should not be static, and should be one per queue
-TracyVkCtx tracyContext = nullptr;
+
+std::array<TracyVkCtx, Kerberos::QueueRoleCount> s_TracyContexts{};
+std::array<std::optional<vk::raii::CommandBuffer>, Kerberos::QueueRoleCount> s_TracyCalibrationBuffers{};
+
 #endif
 
 }
@@ -275,9 +276,9 @@ TracyVkCtx tracyContext = nullptr;
 namespace Kerberos
 {
 #if defined(KBR_ENABLE_TRACY)
-	TracyVkCtx GetTracyContext()
+	TracyVkCtx GetTracyContext(const QueueRole role)
 	{
-		return tracyContext;
+	    return s_TracyContexts[static_cast<std::size_t>(role)];
 	}
 #endif
 
@@ -354,11 +355,8 @@ namespace Kerberos
 
 		{
 			KBR_FRAME_SCOPE(Profiling::FrameScope::VkWaitFences);
-			const vk::Result fenceResult = m_Device.waitForFences(*m_InFlightFences[m_FrameIndex], vk::True, std::numeric_limits<uint64_t>::max());
-			if (fenceResult != vk::Result::eSuccess)
-			{
-				throw std::runtime_error("failed to wait for fence!");
-			}
+			
+		    m_GraphicsQueue.WaitFor(m_FramePendingValues[m_FrameIndex]);
 		}
 
 		uint32_t imageIndex = 0;
@@ -375,53 +373,53 @@ namespace Kerberos
 			imageIndex = acquiredImageIndex;
 		}
 		m_CurrentImageIndex = imageIndex;
-
-		m_Device.resetFences(*m_InFlightFences[m_FrameIndex]);
-
+	    
 		{
 			KBR_FRAME_SCOPE(Profiling::FrameScope::VkRecord);
 			m_CommandBuffers[m_FrameIndex].reset();
 			SetObjectDebugName(m_CommandBuffers[m_FrameIndex], "Render CommandBuffer " + std::to_string(m_FrameIndex));
 			RecordCommandBuffer(m_CurrentImageIndex);
 		}
-
-		vk::PipelineStageFlags waitDestinationStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput);
-
-		std::array<vk::Semaphore, 2> signalSemaphores = {
-			*m_RenderFinishedSemaphores[imageIndex],
-			VK_NULL_HANDLE
-		};
-		std::array<uint64_t, 2> signalSemaphoreValues = { 0, 0 };
-		uint32_t signalSemaphoreCount = 1;
-
-		vk::Semaphore rendererTimelineSemaphore = VK_NULL_HANDLE;
-		uint64_t rendererTimelineSignalValue = 0;
-		if (Renderer::ConsumePendingMousePickingTimelineSignal(rendererTimelineSemaphore, rendererTimelineSignalValue))
-		{
-			signalSemaphores[1] = rendererTimelineSemaphore;
-			signalSemaphoreValues[1] = rendererTimelineSignalValue;
-			signalSemaphoreCount = 2;
-		}
-
-		vk::TimelineSemaphoreSubmitInfo timelineSubmitInfo{
-			.signalSemaphoreValueCount = signalSemaphoreCount,
-			.pSignalSemaphoreValues = signalSemaphoreValues.data()
-		};
-
-		const vk::SubmitInfo submitInfo{
-			.pNext = signalSemaphoreCount > 1 ? &timelineSubmitInfo : nullptr,
-			.waitSemaphoreCount = 1,
-			.pWaitSemaphores = &*m_PresentCompleteSemaphores[m_FrameIndex],
-			.pWaitDstStageMask = &waitDestinationStageMask,
-			.commandBufferCount = 1,
-			.pCommandBuffers = &*m_CommandBuffers[m_FrameIndex],
-			.signalSemaphoreCount = signalSemaphoreCount,
-			.pSignalSemaphores = signalSemaphores.data()
-		};
+	    
+	    std::array<vk::SemaphoreSubmitInfo, 2> additionalSignals{};
+	    uint32_t additionalSignalCount = 0;
+	    
+	    additionalSignals[additionalSignalCount++] = vk::SemaphoreSubmitInfo{
+            .semaphore = *m_RenderFinishedSemaphores[imageIndex],
+            .value = 0,
+            .stageMask = vk::PipelineStageFlagBits2::eAllCommands
+	    };
+	    
+	    vk::Semaphore mousePickingSemaphore = nullptr;
+	    uint64_t mousePickingValue = 0;
+	    if (Renderer::ConsumePendingMousePickingTimelineSignal(mousePickingSemaphore, mousePickingValue))
+	    {
+	        additionalSignals[additionalSignalCount++] = vk::SemaphoreSubmitInfo{
+	            .semaphore = mousePickingSemaphore,
+                .value = mousePickingValue,
+                .stageMask = vk::PipelineStageFlagBits2::eAllCommands
+            };
+	    }
+	    
+	    const std::array<vk::SemaphoreSubmitInfo, 1> waits{
+	        vk::SemaphoreSubmitInfo{
+	            .semaphore = *m_PresentCompleteSemaphores[m_FrameIndex],
+                .value = 0,
+                .stageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput
+            }
+	    };
+	    
+	    const std::array<vk::CommandBufferSubmitInfo, 1> commands{
+	        vk::CommandBufferSubmitInfo{ .commandBuffer = *m_CommandBuffers[m_FrameIndex] }
+	    };
 
 		{
 			KBR_FRAME_SCOPE(Profiling::FrameScope::VkSubmit);
-			m_GraphicsQueue.submit(submitInfo, *m_InFlightFences[m_FrameIndex]);
+		    
+		    m_FramePendingValues[m_FrameIndex] = m_GraphicsQueue.Submit(
+                commands,
+                waits,
+                std::span{ additionalSignals }.first(additionalSignalCount));
 		}
 
 		// Refrech the memory budget info
@@ -453,7 +451,7 @@ namespace Kerberos
 
 		try 
 		{
-			const auto result = m_PresentQueue.presentKHR(presentInfoKHR);
+			const auto result = m_PresentQueue.GetHandle().presentKHR(presentInfoKHR);
 			if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR || m_FramebufferResized) {
 				m_FramebufferResized = false;
 				RecreateSwapchain();
@@ -496,155 +494,110 @@ namespace Kerberos
 
 		commandBuffer.end();
 
-		vk::TimelineSemaphoreSubmitInfo timelineSemaphoreSubmitInfo;
-		vk::SubmitInfo submitInfo{
-			.commandBufferCount = 1,
-			.pCommandBuffers = &*commandBuffer
-		};
+	    std::array<vk::SemaphoreSubmitInfo, 1> additionalSignals{};
+	    std::span<const vk::SemaphoreSubmitInfo> signalSpan{};
+	    if (signalTimelineSemaphore != nullptr)
+	    {
+	        additionalSignals[0] = vk::SemaphoreSubmitInfo{
+	            .semaphore = **signalTimelineSemaphore,
+                .value = signalTimelineValue,
+                .stageMask = vk::PipelineStageFlagBits2::eAllCommands
+            };
+	        signalSpan = additionalSignals;
+	    }
 
-		if (signalTimelineSemaphore != nullptr)
-		{
-			timelineSemaphoreSubmitInfo = vk::TimelineSemaphoreSubmitInfo{
-				.signalSemaphoreValueCount = 1,
-				.pSignalSemaphoreValues = &signalTimelineValue
-			};
-
-			submitInfo.signalSemaphoreCount = 1;
-			submitInfo.pSignalSemaphores = &**signalTimelineSemaphore;
-			submitInfo.pNext = &timelineSemaphoreSubmitInfo;
-		}
-
-		m_GraphicsQueue.submit(submitInfo, nullptr);
-		m_GraphicsQueue.waitIdle();
+	    const std::array<vk::CommandBufferSubmitInfo, 1> commands{
+	        vk::CommandBufferSubmitInfo{ .commandBuffer = *commandBuffer }
+	    };
+	    m_GraphicsQueue.WaitFor(m_GraphicsQueue.Submit(commands, {}, signalSpan));
 	}
 
 	void VulkanContext::Submit(const OperationType type, const std::function<void(const vk::raii::CommandBuffer&)>& cmd) const 
 	{
 		KBR_TRACY_FUNCTION();
+	    
+	    const QueueRole role = ToQueueRole(type);
+	    VulkanQueue& queue = GetQueue(role);
 
-		vk::CommandPool commandPool;
-		vk::Queue queue;
-		if (type == OperationType::Graphics)
-		{
-			commandPool = *m_GraphicsCommandPool;
-			queue = *m_GraphicsQueue;
-		}
-		else if (type == OperationType::Compute) 
-		{
-			commandPool = *m_ComputeCommandPool;
-			queue = *m_ComputeQueue;
-		}
-		else if (type == OperationType::Transfer) 
-		{
-			commandPool = *m_TransferCommandPool;
-			queue = *m_TransferQueue;
-		}
-		else 
-		{
-			KBRAssert(false, "Unsupported operation type!");
-			throw std::invalid_argument("unsupported operation type!");
-		}
+	    const vk::CommandBufferAllocateInfo allocInfo{
+	        .commandPool = GetCommandPool(role),
+            .level = vk::CommandBufferLevel::ePrimary,
+            .commandBufferCount = 1
+        };
+	    const vk::raii::CommandBuffer commandBuffer =
+            std::move(vk::raii::CommandBuffers(m_Device, allocInfo).front());
 
-		constexpr vk::FenceCreateInfo oneTimeFenceCreateInfo{};
-		const vk::raii::Fence oneTimeFence = vk::raii::Fence(m_Device, oneTimeFenceCreateInfo);
+	    constexpr vk::CommandBufferBeginInfo beginInfo{
+	        .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit
+        };
+	    commandBuffer.begin(beginInfo);
+	    cmd(commandBuffer);
+	    commandBuffer.end();
 
-		const vk::CommandBufferAllocateInfo allocInfo{
-			.commandPool = commandPool,
-			.level = vk::CommandBufferLevel::ePrimary,
-			.commandBufferCount = 1
-		};
-		const vk::raii::CommandBuffer commandBuffer = std::move(vk::raii::CommandBuffers(m_Device, allocInfo).front());
+	    const std::array<vk::CommandBufferSubmitInfo, 1> commands{
+	        vk::CommandBufferSubmitInfo{ .commandBuffer = *commandBuffer }
+	    };
 
-		constexpr vk::CommandBufferBeginInfo beginInfo{
-			.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit
-		};
-		commandBuffer.begin(beginInfo);
-
-		cmd(commandBuffer);
-		
-		commandBuffer.end();
-
-		const vk::SubmitInfo submitInfo{
-			.commandBufferCount = 1,
-			.pCommandBuffers = &*commandBuffer
-		};
-		queue.submit(submitInfo, *oneTimeFence);
-		const vk::Result result = m_Device.waitForFences(*oneTimeFence, vk::True, std::numeric_limits<uint64_t>::max());
-		KBRAssert(result == vk::Result::eSuccess, "Failed to wait for fence!");
+	    queue.WaitFor(queue.Submit(commands));
 	}
 
-	vk::raii::CommandBuffer VulkanContext::BeginSingleTimeCommands(OperationType type) const 
+    QueueRole VulkanContext::ToQueueRole(const OperationType type)
+    {
+	    switch (type)
+	    {
+	    case OperationType::Graphics: return QueueRole::Graphics;
+	    case OperationType::Compute:  return QueueRole::Compute;
+	    case OperationType::Transfer: return QueueRole::Transfer;
+	    }
+	    KBRAssert(false, "Unsupported operation type");
+	    return QueueRole::Graphics;
+    }
+
+    vk::CommandPool VulkanContext::GetCommandPool(const QueueRole role) const
+	{
+	    switch (role)
+	    {
+	    case QueueRole::Graphics:
+	    case QueueRole::Present:  return *m_GraphicsCommandPool;
+	    case QueueRole::Compute:  return *m_ComputeCommandPool;
+	    case QueueRole::Transfer: return *m_TransferCommandPool;
+	    default:                  return *m_GraphicsCommandPool;
+	    }
+	}
+
+    vk::raii::CommandBuffer VulkanContext::BeginSingleTimeCommands(const OperationType type) const 
 	{
 		KBR_TRACY_FUNCTION();
 
-		vk::CommandPool commandPool;
-		if (type == OperationType::Graphics)
-		{
-			commandPool = *m_GraphicsCommandPool;
-		}
-		else if (type == OperationType::Compute)
-		{
-			commandPool = *m_ComputeCommandPool;
-		}
-		else if (type == OperationType::Transfer)
-		{
-			commandPool = *m_TransferCommandPool;
-		}
-		else
-		{
-			KBRAssert(false, "Unsupported operation type!");
-			throw std::invalid_argument("unsupported operation type!");
-		}
+	    const QueueRole role = ToQueueRole(type);
 
-		const vk::CommandBufferAllocateInfo allocInfo{
-			.commandPool = commandPool,
-			.level = vk::CommandBufferLevel::ePrimary,
-			.commandBufferCount = 1
-		};
-		vk::raii::CommandBuffer commandBuffer = std::move(vk::raii::CommandBuffers(m_Device, allocInfo).front());
+	    const vk::CommandBufferAllocateInfo allocInfo{
+	        .commandPool = GetCommandPool(role),
+            .level = vk::CommandBufferLevel::ePrimary,
+            .commandBufferCount = 1
+        };
+	    vk::raii::CommandBuffer commandBuffer =
+            std::move(vk::raii::CommandBuffers(m_Device, allocInfo).front());
 
-		constexpr vk::CommandBufferBeginInfo beginInfo{
-			.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit
-		};
-		commandBuffer.begin(beginInfo);
-		return commandBuffer;
+	    constexpr vk::CommandBufferBeginInfo beginInfo{
+	        .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit
+        };
+	    commandBuffer.begin(beginInfo);
+	    return commandBuffer;
 	}
 
 	void VulkanContext::EndSingleTimeCommands(const vk::raii::CommandBuffer& commandBuffer, const OperationType type) const 
 	{
 		KBR_TRACY_FUNCTION();
 
-		vk::Queue queue;
-		if (type == OperationType::Graphics)
-		{
-			queue = *m_GraphicsQueue;
-		}
-		else if (type == OperationType::Compute)
-		{
-			queue = *m_ComputeQueue;
-		}
-		else if (type == OperationType::Transfer)
-		{
-			queue = *m_TransferQueue;
-		}
-		else
-		{
-			KBRAssert(false, "Unsupported operation type!");
-			throw std::invalid_argument("unsupported operation type!");
-		}
+	    commandBuffer.end();
 
-		constexpr vk::FenceCreateInfo oneTimeFenceCreateInfo{};
-		const vk::raii::Fence oneTimeFence = vk::raii::Fence(m_Device, oneTimeFenceCreateInfo);
+	    std::array<vk::CommandBufferSubmitInfo, 1> commands{
+	        vk::CommandBufferSubmitInfo{ .commandBuffer = *commandBuffer }
+	    };
 
-		commandBuffer.end();
-
-		const vk::SubmitInfo submitInfo{
-			.commandBufferCount = 1,
-			.pCommandBuffers = &*commandBuffer
-		};
-		queue.submit(submitInfo, *oneTimeFence);
-		const vk::Result result = m_Device.waitForFences(*oneTimeFence, vk::True, std::numeric_limits<uint64_t>::max());
-		KBRAssert(result == vk::Result::eSuccess, "Failed to wait for fence!");
+	    VulkanQueue& queue = GetQueue(ToQueueRole(type));
+	    queue.WaitFor(queue.Submit(commands));
 	}
 
 	void VulkanContext::CopyBuffer(
@@ -657,31 +610,51 @@ namespace Kerberos
 	{
 		KBR_TRACY_FUNCTION();
 
-		const vk::CommandPool cmdPool = m_QueueFamilyInfo.HasSeparateTransferQueue() ? *m_TransferCommandPool : *m_GraphicsCommandPool;
-		const vk::CommandBufferAllocateInfo allocInfo{
-			.commandPool = cmdPool,
-			.level = vk::CommandBufferLevel::ePrimary,
-			.commandBufferCount = 1
-		};
-		const vk::raii::CommandBuffer copyCmdBuffer = std::move(m_Device.allocateCommandBuffers(allocInfo).front());
+	    const QueueRole role = m_QueueSelection.SeparateTransfer
+            ? QueueRole::Transfer
+            : QueueRole::Graphics;
+	    VulkanQueue& queue = GetQueue(role);
 
-		constexpr vk::CommandBufferBeginInfo beginInfo{
-			.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit
-		};
-		copyCmdBuffer.begin(beginInfo);
-		copyCmdBuffer.copyBuffer(*srcBuffer, *dstBuffer, vk::BufferCopy{ .size = size });
-		copyCmdBuffer.end();
+	    const vk::CommandBufferAllocateInfo allocInfo{
+	        .commandPool = GetCommandPool(role),
+            .level = vk::CommandBufferLevel::ePrimary,
+            .commandBufferCount = 1
+        };
+	    const vk::raii::CommandBuffer copyCmd =
+            std::move(m_Device.allocateCommandBuffers(allocInfo).front());
 
-		const vk::SubmitInfo submitInfo{
-			.waitSemaphoreCount = waitSemaphore ? 1u : 0u,
-			.pWaitSemaphores = waitSemaphore ? reinterpret_cast<const vk::Semaphore*>(waitSemaphore) : nullptr,
-			.commandBufferCount = 1u,
-			.pCommandBuffers = &*copyCmdBuffer,
-			.signalSemaphoreCount = signalSemaphore ? 1u : 0u,
-			.pSignalSemaphores = signalSemaphore ? reinterpret_cast<const vk::Semaphore*>(signalSemaphore) : nullptr,
-		};
-		m_TransferQueue.submit(submitInfo, nullptr);
-		m_TransferQueue.waitIdle();
+	    copyCmd.begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
+	    copyCmd.copyBuffer(*srcBuffer, *dstBuffer, vk::BufferCopy{ .size = size });
+	    copyCmd.end();
+
+	    std::array<vk::SemaphoreSubmitInfo, 1> waits{};
+	    std::span<const vk::SemaphoreSubmitInfo> waitSpan{};
+	    if (waitSemaphore != nullptr)
+	    {
+	        waits[0] = vk::SemaphoreSubmitInfo{
+	            .semaphore = **waitSemaphore,
+                .value = 0,
+                .stageMask = vk::PipelineStageFlagBits2::eTransfer
+            };
+	        waitSpan = waits;
+	    }
+
+	    std::array<vk::SemaphoreSubmitInfo, 1> signals{};
+	    std::span<const vk::SemaphoreSubmitInfo> signalSpan{};
+	    if (signalSemaphore != nullptr)
+	    {
+	        signals[0] = vk::SemaphoreSubmitInfo{
+	            .semaphore = **signalSemaphore,
+                .value = 0,
+                .stageMask = vk::PipelineStageFlagBits2::eAllCommands
+            };
+	        signalSpan = signals;
+	    }
+
+	    const std::array<vk::CommandBufferSubmitInfo, 1> commands{
+	        vk::CommandBufferSubmitInfo{ .commandBuffer = *copyCmd }
+	    };
+	    queue.WaitFor(queue.Submit(commands, waitSpan, signalSpan));
 	}
 
 	void VulkanContext::TransitionImageLayout(const vk::raii::Image& image, const vk::ImageLayout oldLayout, const vk::ImageLayout newLayout, const uint32_t mipLevels) const
@@ -734,10 +707,14 @@ namespace Kerberos
 		EndSingleTimeCommands(commandBuffer);
 	}
 
-	void VulkanContext::TransitionImageLayout(const vk::raii::CommandBuffer& copyCmd, const vk::raii::Image& image,
-	                                          vk::ImageLayout oldLayout, vk::ImageLayout newLayout, const vk::ImageSubresourceRange& subresourceRange,
-	                                          vk::PipelineStageFlags2 srcStageMask, vk::PipelineStageFlags2 dstStageMask) const
-	{
+	void VulkanContext::TransitionImageLayout(const vk::raii::CommandBuffer& copyCmd,
+	                                          const vk::raii::Image& image,
+	                                          const vk::ImageLayout oldLayout, 
+	                                          const vk::ImageLayout newLayout, 
+	                                          const vk::ImageSubresourceRange& subresourceRange,
+	                                          const vk::PipelineStageFlags2 srcStageMask, 
+	                                          const vk::PipelineStageFlags2 dstStageMask)
+    {
 		KBR_TRACY_FUNCTION();
 
 		vk::ImageMemoryBarrier2 barrier = {
@@ -876,7 +853,9 @@ namespace Kerberos
 	{
 		KBR_TRACY_FUNCTION();
 
-		m_Device.waitIdle();
+	    m_GraphicsQueue.WaitFor(m_GraphicsQueue.LastSubmittedValue());
+	    m_ComputeQueue.WaitFor(m_ComputeQueue.LastSubmittedValue());
+	    m_TransferQueue.WaitFor(m_TransferQueue.LastSubmittedValue());
 	}
 
 	void VulkanContext::SetObjectDebugName(const uint64_t objectHandle, const vk::ObjectType objectType,
@@ -947,7 +926,22 @@ namespace Kerberos
 		return m_PhysicalDevice.getProperties2().properties.limits.maxSamplerAnisotropy;
 	}
 
-	void VulkanContext::FramebufferResized(uint32_t /*width*/, uint32_t /*height*/)
+    const VulkanContext::QueueSelection& VulkanContext::GetQueueSelection() const
+    {
+        return m_QueueSelection;
+    }
+
+    bool VulkanContext::HasAsyncComputeQueue() const
+    {
+        return m_QueueSelection.AsyncCompute;
+    }
+
+    bool VulkanContext::HasDedicatedTransferQueue() const
+    {
+        return m_QueueSelection.DedicatedTransfer;
+    }
+
+    void VulkanContext::FramebufferResized(uint32_t /*width*/, uint32_t /*height*/)
 	{
 		m_FramebufferResized = true;
 	}
@@ -1066,7 +1060,7 @@ namespace Kerberos
 		);
 	    
 #if defined(KBR_ENABLE_TRACY)
-	    KBR_TRACY_GPU_COLLECT(tracyContext, *m_CommandBuffers[m_FrameIndex]);
+	    KBR_TRACY_GPU_COLLECT(GetTracyContext(QueueRole::Graphics), *m_CommandBuffers[m_FrameIndex]);
 #endif
 
 		m_CommandBuffers[m_FrameIndex].end();
@@ -1293,7 +1287,192 @@ namespace Kerberos
 		return extensions;
 	}
 
-	bool VulkanContext::IsExtensionActive(const char* extensionName) const
+    VulkanContext::QueueSelection VulkanContext::SelectQueues(
+        const vk::raii::PhysicalDevice& physicalDevice,
+        const vk::raii::SurfaceKHR& surface)
+    {
+        std::vector<vk::QueueFamilyProperties> families;
+	    for (const auto& properties : physicalDevice.getQueueFamilyProperties2())
+	    {
+	        families.push_back(properties.queueFamilyProperties);
+	    }
+	    
+	    const auto supports = [&families](const uint32_t index, const vk::QueueFlagBits bit) 
+	    {
+	        return index < families.size() &&
+	            (families[index].queueFlags & bit) == bit;
+	    };
+	    
+	    QueueSelection selection{};
+	    
+	    // --- Graphics -------------------------------------------------------
+		for (std::uint32_t i = 0; i < families.size(); ++i)
+		{
+			if (supports(i, vk::QueueFlagBits::eGraphics))
+			{
+				selection.Graphics.FamilyIndex = i;
+				break;
+			}
+		}
+		if (!selection.Graphics.IsValid())
+		{
+			throw std::runtime_error("Could not find a graphics queue family");
+		}
+
+		// --- Present --------------------------------------------------------
+		// Prefer the graphics family so present does not add a cross-family hop.
+		if (physicalDevice.getSurfaceSupportKHR(selection.Graphics.FamilyIndex, *surface))
+		{
+			selection.Present.FamilyIndex = selection.Graphics.FamilyIndex;
+		}
+		else
+		{
+			for (std::uint32_t i = 0; i < families.size(); ++i)
+			{
+				if (physicalDevice.getSurfaceSupportKHR(i, *surface))
+				{
+					selection.Present.FamilyIndex = i;
+					break;
+				}
+			}
+		}
+		if (!selection.Present.IsValid())
+		{
+			throw std::runtime_error("Could not find a present queue family");
+		}
+
+		// --- Compute --------------------------------------------------------
+		// Tier 1: a family that cannot rasterise. That is the only configuration
+		// where compute can run on the GPU at the same time as graphics.
+		// Tier 2: a graphics-capable family that is not the graphics family.
+		// Tier 3: the graphics family itself (no overlap, still correct).
+		std::optional<std::uint32_t> asyncComputeFamily;
+		std::optional<std::uint32_t> separateComputeFamily;
+		for (std::uint32_t i = 0; i < families.size(); ++i)
+		{
+			if (!supports(i, vk::QueueFlagBits::eCompute) ||
+			    i == selection.Graphics.FamilyIndex)
+			{
+				continue;
+			}
+
+			if (!supports(i, vk::QueueFlagBits::eGraphics))
+			{
+				if (!asyncComputeFamily) asyncComputeFamily = i;
+			}
+			else if (!separateComputeFamily)
+			{
+				separateComputeFamily = i;
+			}
+		}
+
+		selection.Compute.FamilyIndex = asyncComputeFamily
+			? *asyncComputeFamily
+			: separateComputeFamily ? *separateComputeFamily : selection.Graphics.FamilyIndex;
+
+		// --- Transfer -------------------------------------------------------
+		// Tier 1: transfer-only family.
+		// Tier 2: a transfer family that is not the graphics family.
+		// Tier 3: graphics family (transfer is implicitly supported there).
+		std::optional<std::uint32_t> dedicatedTransferFamily;
+		std::optional<std::uint32_t> separateTransferFamily;
+		for (std::uint32_t i = 0; i < families.size(); ++i)
+		{
+			if (!supports(i, vk::QueueFlagBits::eTransfer) ||
+			    i == selection.Graphics.FamilyIndex)
+			{
+				continue;
+			}
+
+			const bool graphics = supports(i, vk::QueueFlagBits::eGraphics);
+			const bool compute = supports(i, vk::QueueFlagBits::eCompute);
+
+			if (!graphics && !compute && !dedicatedTransferFamily)
+			{
+				dedicatedTransferFamily = i;
+			}
+			if (!separateTransferFamily)
+			{
+				separateTransferFamily = i;
+			}
+		}
+
+		selection.Transfer.FamilyIndex = dedicatedTransferFamily
+			? *dedicatedTransferFamily
+			: separateTransferFamily ? *separateTransferFamily : selection.Graphics.FamilyIndex;
+
+		// --- Queue indices --------------------------------------------------
+		// Roles sharing a family get distinct queues when the family has more
+		// than one. Graphics and present deliberately share index 0.
+		std::array<std::uint32_t, 32> nextIndex{};
+		const auto takeQueue = [&families, &nextIndex](QueueSelection::QueueSlot& slot,
+		                                               const std::uint32_t family)
+		{
+			slot.FamilyIndex = family;
+			const std::uint32_t available = families[family].queueCount;
+			const std::uint32_t candidate = nextIndex[family];
+			slot.QueueIndex = candidate < available ? candidate : 0;
+			nextIndex[family] = (std::max)(nextIndex[family], slot.QueueIndex + 1);
+		};
+
+		selection.Graphics.QueueIndex = 0;
+		nextIndex[selection.Graphics.FamilyIndex] = 1;
+
+		if (selection.Present.FamilyIndex == selection.Graphics.FamilyIndex)
+		{
+			selection.Present.QueueIndex = 0;
+		}
+		else
+		{
+			takeQueue(selection.Present, selection.Present.FamilyIndex);
+		}
+
+		takeQueue(selection.Compute, selection.Compute.FamilyIndex);
+		takeQueue(selection.Transfer, selection.Transfer.FamilyIndex);
+
+		selection.AsyncCompute = asyncComputeFamily.has_value();
+		selection.SeparateCompute = !selection.Compute.SameQueue(selection.Graphics);
+		selection.SeparateTransfer = !selection.Transfer.SameQueue(selection.Graphics);
+		selection.DedicatedTransfer = dedicatedTransferFamily.has_value();
+
+		// --- Debug override -------------------------------------------------
+		// KBR_FORCE_QUEUE_MODEL=single  -> everything on the graphics queue.
+		// KBR_FORCE_QUEUE_MODEL=split   -> select the best split model (default),
+		//                                  used to verify the override wiring.
+		if (const char* requested = std::getenv("KBR_FORCE_QUEUE_MODEL");
+			requested != nullptr && std::string_view{ requested } == "single")
+		{
+			selection.Compute = selection.Graphics;
+			selection.Transfer = selection.Graphics;
+			selection.AsyncCompute = false;
+			selection.SeparateCompute = false;
+			selection.SeparateTransfer = false;
+			selection.DedicatedTransfer = false;
+		}
+
+		return selection;
+    }
+
+    VulkanQueue& VulkanContext::GetQueue(const QueueRole role) const
+    {
+        
+        switch (role)
+        {
+        case QueueRole::Graphics:
+            return m_GraphicsQueue;
+        case QueueRole::Present:
+            return m_PresentQueue;
+        case QueueRole::Compute:
+            return m_ComputeQueue;
+        case QueueRole::Transfer:
+            return m_TransferQueue;
+        default:
+            KBRAssert("Invalid queue role");
+            return m_GraphicsQueue;
+        }
+    }
+
+    bool VulkanContext::IsExtensionActive(const char* extensionName) const
 	{
 		return std::ranges::find(m_ActiveDeviceExtensions, extensionName) != m_ActiveDeviceExtensions.end();
 	}
@@ -1332,141 +1511,75 @@ namespace Kerberos
         return m_SupportedFeatures.get<vk::PhysicalDeviceFeatures2>().features.imageCubeArray;
     }
 
-    VulkanContext::QueueFamilyInfo VulkanContext::FindQueueFamilies(const vk::raii::PhysicalDevice& physicalDevice, const vk::raii::SurfaceKHR& surface)
-	{
-		QueueFamilyInfo queueFamilyInfo{};
-
-		auto queueFamilyProperties = physicalDevice.getQueueFamilyProperties2()
-			| std::views::transform([](const vk::QueueFamilyProperties2& qfp2) { return qfp2.queueFamilyProperties; });
-		
-		std::optional<uint32_t> presentCandidate;
-		std::optional<uint32_t> dedicatedComputeCandidate;
-		std::optional<uint32_t> computeCandidate;
-		std::optional<uint32_t> dedicatedTransferCandidate;
-		std::optional<uint32_t> transferNoGraphicsCandidate;
-		std::optional<uint32_t> transferCandidate;
-
-		for (uint32_t i = 0; i < queueFamilyProperties.size(); ++i)
-		{
-			const auto& queueFamilyProperty = queueFamilyProperties[i];
-			const bool supportsGraphics = (queueFamilyProperty.queueFlags & vk::QueueFlagBits::eGraphics) != static_cast<vk::QueueFlags>(0);
-			const bool supportsCompute = (queueFamilyProperty.queueFlags & vk::QueueFlagBits::eCompute) != static_cast<vk::QueueFlags>(0);
-			const bool supportsTransfer = (queueFamilyProperty.queueFlags & vk::QueueFlagBits::eTransfer) != static_cast<vk::QueueFlags>(0);
-
-           if (queueFamilyInfo.graphics == (std::numeric_limits<uint32_t>::max)() && supportsGraphics)
-			{
-				queueFamilyInfo.graphics = i;
-			}
-
-			if (!presentCandidate.has_value() && physicalDevice.getSurfaceSupportKHR(i, *surface))
-			{
-				presentCandidate = i;
-			}
-
-			if (supportsCompute)
-			{
-				if (!computeCandidate.has_value())
-				{
-					computeCandidate = i;
-				}
-
-				if (!supportsGraphics && !dedicatedComputeCandidate.has_value())
-				{
-					dedicatedComputeCandidate = i;
-				}
-			}
-
-			if (supportsTransfer)
-			{
-				if (!transferCandidate.has_value())
-				{
-					transferCandidate = i;
-				}
-
-				if (!supportsGraphics && !transferNoGraphicsCandidate.has_value())
-				{
-					transferNoGraphicsCandidate = i;
-				}
-
-				if (!supportsGraphics && !supportsCompute && !dedicatedTransferCandidate.has_value())
-				{
-					dedicatedTransferCandidate = i;
-				}
-			}
-		}
-
-       if (queueFamilyInfo.graphics == std::numeric_limits<uint32_t>::max())
-		{
-			throw std::runtime_error("Could not find a graphics queue family -> terminating");
-		}
-
-		if (physicalDevice.getSurfaceSupportKHR(queueFamilyInfo.graphics, *surface))
-		{
-			queueFamilyInfo.present = queueFamilyInfo.graphics;
-		}
-		else if (presentCandidate.has_value())
-		{
-			queueFamilyInfo.present = presentCandidate.value();
-		}
-		else
-		{
-			throw std::runtime_error("Could not find a present queue family -> terminating");
-		}
-
-		if (dedicatedComputeCandidate.has_value())
-		{
-			queueFamilyInfo.compute = dedicatedComputeCandidate;
-		}
-		else if (computeCandidate.has_value())
-		{
-			queueFamilyInfo.compute = computeCandidate;
-		}
-
-		if (dedicatedTransferCandidate.has_value())
-		{
-			queueFamilyInfo.transfer = dedicatedTransferCandidate;
-		}
-		else if (transferNoGraphicsCandidate.has_value())
-		{
-			queueFamilyInfo.transfer = transferNoGraphicsCandidate;
-		}
-		else if (transferCandidate.has_value())
-		{
-			queueFamilyInfo.transfer = transferCandidate;
-		}
-
-		return queueFamilyInfo;
-	}
-
 	 void VulkanContext::CreateLogicalDevice()
 	 {
-		 m_QueueFamilyInfo = FindQueueFamilies(m_PhysicalDevice, m_Surface);
-	
-		 constexpr float queuePriority = 0.5f;
-		 std::vector<uint32_t> uniqueQueueFamilies = { m_QueueFamilyInfo.graphics, m_QueueFamilyInfo.present };
-	
-		 if (m_QueueFamilyInfo.compute.has_value())
-		 {
-			 uniqueQueueFamilies.push_back(m_QueueFamilyInfo.compute.value());
-		 }
-		 if (m_QueueFamilyInfo.transfer.has_value())
-		 {
-			 uniqueQueueFamilies.push_back(m_QueueFamilyInfo.transfer.value());
-		 }
-	
-		 std::ranges::sort(uniqueQueueFamilies);
-		 uniqueQueueFamilies.erase(std::ranges::unique(uniqueQueueFamilies).begin(), uniqueQueueFamilies.end());
-	
-		 std::vector<vk::DeviceQueueCreateInfo> queueCreateInfos;
-		 queueCreateInfos.reserve(uniqueQueueFamilies.size());
-		 for (const uint32_t queueFamilyIndex : uniqueQueueFamilies)
-		 {
-			 queueCreateInfos.emplace_back(vk::DeviceQueueCreateInfo{
-				 .queueFamilyIndex = queueFamilyIndex,
-				 .queueCount = 1,
-				 .pQueuePriorities = &queuePriority
-			 });
-		 }
+	     m_QueueSelection = SelectQueues(m_PhysicalDevice, m_Surface);
+	    
+	     struct FamilyRequest
+	     {
+	         std::uint32_t Family = InvalidQueueFamilyIndex;
+	         std::uint32_t Count = 0;
+	         float Priority = 1.0f;
+	     };
+	     
+	     std::vector<FamilyRequest> requests;
+	     const auto requestFamily = [&requests](const uint32_t family, const float priority)
+	     {
+	         const auto it = std::ranges::find_if(requests, [family](const FamilyRequest& request)
+             {
+                 return request.Family == family;
+             });
+	         if (it == requests.end())
+	         {
+	             requests.push_back(FamilyRequest{ .Family = family, .Priority = priority });
+	             return;
+	         }
+	         it->Priority = std::max(it->Priority, priority);
+	     };
+	     
+	     // Transfer is deliberately given a lower priority so it cannot starve graphics and compute.
+	     const auto rolePriority = [this](const QueueRole role)
+	     {
+	         return role == QueueRole::Transfer &&
+                    m_QueueSelection.Transfer.FamilyIndex != m_QueueSelection.Graphics.FamilyIndex
+                 ? 0.5f : 1.0f;
+	     };
+	    
+	     for (const QueueRole role : { QueueRole::Graphics, QueueRole::Present,
+                                      QueueRole::Compute, QueueRole::Transfer })
+	     {
+	         const auto& [FamilyIndex, QueueIndex] = m_QueueSelection.Get(role);
+	         requestFamily(FamilyIndex, rolePriority(role));
+	     }
+
+	     // queueCount must cover the highest queue index used per family. Without
+	     // this, every VkDeviceQueueCreateInfo would carry queueCount == 0, which
+	     // is invalid.
+	     for (const QueueRole role : { QueueRole::Graphics, QueueRole::Present,
+                                      QueueRole::Compute, QueueRole::Transfer })
+	     {
+	         const auto& [FamilyIndex, QueueIndex] = m_QueueSelection.Get(role);
+	         const auto it = std::ranges::find_if(requests, [FamilyIndex](const FamilyRequest& request)
+	         {
+	             return request.Family == FamilyIndex;
+	         });
+	         it->Count = std::max(it->Count, QueueIndex + 1);
+	     }
+	    
+	     std::vector<vk::DeviceQueueCreateInfo> queueCreateInfos;
+	     std::vector<std::vector<float>> priorityStorage;
+	     queueCreateInfos.reserve(requests.size());
+	     priorityStorage.reserve(requests.size());
+         
+	     for (const auto& [Family, Count, Priority] : requests)
+	     {
+	         priorityStorage.emplace_back(Count, Priority);
+	         queueCreateInfos.push_back(vk::DeviceQueueCreateInfo{
+                 .queueFamilyIndex = Family,
+                 .queueCount = Count,
+                 .pQueuePriorities = priorityStorage.back().data()
+             });
+	     }
 	
 		 // Start with the supported features from the physical device
 		 auto featureChain = m_SupportedFeatures;
@@ -1549,38 +1662,44 @@ namespace Kerberos
 	
 		 m_Device = vk::raii::Device{ m_PhysicalDevice, deviceCreateInfo };
 	
-		 m_GraphicsQueue = m_Device.getQueue(m_QueueFamilyInfo.graphics, 0);
-		 m_PresentQueue = m_Device.getQueue(m_QueueFamilyInfo.present, 0);
-		 m_ComputeQueue = m_QueueFamilyInfo.compute.has_value()
-			 ? m_Device.getQueue(m_QueueFamilyInfo.compute.value(), 0)
-			 : m_GraphicsQueue;
-		 m_TransferQueue = m_QueueFamilyInfo.transfer.has_value()
-			 ? m_Device.getQueue(m_QueueFamilyInfo.transfer.value(), 0)
-			 : m_GraphicsQueue;
-	
-		 Log::CoreInfo(
-			 "Queue families selected \n\tgraphics: {}, \n\tpresent: {}, \n\tcompute: {}, \n\ttransfer: {}, \n\tseparateCompute: {}, \n\tseparateTransfer: {}, \n\tdedicatedTransfer: {}",
-			 m_QueueFamilyInfo.graphics,
-			 m_QueueFamilyInfo.present,
-			 m_QueueFamilyInfo.compute.has_value() ? std::to_string(m_QueueFamilyInfo.compute.value()) : std::string("None"),
-			 m_QueueFamilyInfo.transfer.has_value() ? std::to_string(m_QueueFamilyInfo.transfer.value()) : std::string("None"),
-			 m_QueueFamilyInfo.HasSeparateComputeQueue(),
-			 m_QueueFamilyInfo.HasSeparateTransferQueue(),
-			 m_QueueFamilyInfo.HasDedicatedTransferQueue());
-	
-		 SetObjectDebugName(m_GraphicsQueue, "Graphics Queue");
-		 if (m_QueueFamilyInfo.present != m_QueueFamilyInfo.graphics)
-		 {
-			 SetObjectDebugName(m_PresentQueue, "Present Queue");
-		 }
-		 if (m_QueueFamilyInfo.HasSeparateComputeQueue())
-		 {
-			 SetObjectDebugName(m_ComputeQueue, "Compute Queue");
-		 }
-		 if (m_QueueFamilyInfo.HasSeparateTransferQueue())
-		 {
-			 SetObjectDebugName(m_TransferQueue, "Transfer Queue");
-		 }
+	     m_GraphicsQueue.Initialize(m_Device, m_QueueSelection.Graphics.FamilyIndex,
+                                   m_QueueSelection.Graphics.QueueIndex, QueueRole::Graphics);
+	     m_PresentQueue.Initialize(m_Device, m_QueueSelection.Present.FamilyIndex,
+                                   m_QueueSelection.Present.QueueIndex, QueueRole::Present);
+	     m_ComputeQueue.Initialize(m_Device, m_QueueSelection.Compute.FamilyIndex,
+                                   m_QueueSelection.Compute.QueueIndex, QueueRole::Compute);
+	     m_TransferQueue.Initialize(m_Device, m_QueueSelection.Transfer.FamilyIndex,
+                                   m_QueueSelection.Transfer.QueueIndex, QueueRole::Transfer);
+	    
+	     SetObjectDebugName(m_GraphicsQueue.GetHandle(), "Graphics Queue");
+	     SetObjectDebugName(m_GraphicsQueue.GetTimelineSemaphore(), "Graphics Timeline");
+	     if (m_QueueSelection.SeparateCompute)
+	     {
+	         SetObjectDebugName(m_ComputeQueue.GetHandle(), "Compute Queue");
+	         SetObjectDebugName(m_ComputeQueue.GetTimelineSemaphore(), "Compute Timeline");
+	     }
+	     if (m_QueueSelection.SeparateTransfer)
+	     {
+	         SetObjectDebugName(m_TransferQueue.GetHandle(), "Transfer Queue");
+	         SetObjectDebugName(m_TransferQueue.GetTimelineSemaphore(), "Transfer Timeline");
+	     }
+	     if (!m_QueueSelection.Present.SameQueue(m_QueueSelection.Graphics))
+	     {
+	         Log::CoreWarn("Present queue is a distinct queue (family {})", m_QueueSelection.Present.FamilyIndex);
+	     }
+
+	     Log::CoreInfo(
+             "Queue model\n"
+             "\tgraphics {}:{}\n"
+             "\tpresent  {}:{}\n"
+             "\tcompute  {}:{}  async={} separate={}\n"
+             "\ttransfer {}:{}  separate={} dedicated={}",
+             m_QueueSelection.Graphics.FamilyIndex, m_QueueSelection.Graphics.QueueIndex,
+             m_QueueSelection.Present.FamilyIndex, m_QueueSelection.Present.QueueIndex,
+             m_QueueSelection.Compute.FamilyIndex, m_QueueSelection.Compute.QueueIndex,
+             m_QueueSelection.AsyncCompute, m_QueueSelection.SeparateCompute,
+             m_QueueSelection.Transfer.FamilyIndex, m_QueueSelection.Transfer.QueueIndex,
+             m_QueueSelection.SeparateTransfer, m_QueueSelection.DedicatedTransfer);
 	 }
 
 	void VulkanContext::CreateAllocator()
@@ -1720,30 +1839,18 @@ namespace Kerberos
 
 	void VulkanContext::CreateCommandPools()
 	{
-		const vk::CommandPoolCreateInfo graphicsPoolInfo{
-			.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
-		    .queueFamilyIndex = m_QueueFamilyInfo.graphics
-		};
-		m_GraphicsCommandPool = vk::raii::CommandPool(m_Device, graphicsPoolInfo);
-
-		if (m_QueueFamilyInfo.HasSeparateComputeQueue())
-		{
-			const vk::CommandPoolCreateInfo computePoolInfo{
-				.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
-				.queueFamilyIndex = m_QueueFamilyInfo.compute.value()
-			};
-			m_ComputeCommandPool = vk::raii::CommandPool(m_Device, computePoolInfo);
-		}
-
-		if (m_QueueFamilyInfo.HasSeparateTransferQueue())
-		{
-			const vk::CommandPoolCreateInfo transferPoolInfo{
-				.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
-				.queueFamilyIndex = m_QueueFamilyInfo.transfer.value()
-			};
-
-			m_TransferCommandPool = vk::raii::CommandPool(m_Device, transferPoolInfo);
-		}
+	    const auto createPool = [this](const QueueRole role)
+	    {
+	        const auto& [FamilyIndex, QueueIndex] = m_QueueSelection.Get(role);
+	        return vk::raii::CommandPool(m_Device, vk::CommandPoolCreateInfo{
+                .flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
+                .queueFamilyIndex = FamilyIndex
+            });
+	    };
+		
+	    m_GraphicsCommandPool = createPool(QueueRole::Graphics);
+	    m_ComputeCommandPool = createPool(QueueRole::Compute);
+	    m_TransferCommandPool = createPool(QueueRole::Transfer);
 	}
 
 	void VulkanContext::CreateCommandBuffers()
@@ -1759,7 +1866,7 @@ namespace Kerberos
 
 	void VulkanContext::CreateSyncObjects()
 	{
-		KBRAssert(m_PresentCompleteSemaphores.empty() && m_RenderFinishedSemaphores.empty() && m_InFlightFences.empty(), "Sync objects are not empty!");
+		KBRAssert(m_PresentCompleteSemaphores.empty() && m_RenderFinishedSemaphores.empty(), "Sync objects are not empty!");
 
 		for (size_t i = 0; i < m_SwapChainImages.size(); i++)
 		{
@@ -1769,8 +1876,9 @@ namespace Kerberos
 		for (size_t i = 0; i < VulkanContext::MaxFramesInFlight; i++)
 		{
 			m_PresentCompleteSemaphores.emplace_back(m_Device, vk::SemaphoreCreateInfo());
-			m_InFlightFences.emplace_back(m_Device, vk::FenceCreateInfo{ .flags = vk::FenceCreateFlagBits::eSignaled });
 		}
+	    
+	    m_FramePendingValues.fill(0);
 	}
 
 	vk::Format VulkanContext::FindDepthFormat() const
@@ -1848,6 +1956,17 @@ namespace Kerberos
 
 		CreateSwapChain();
 		CreateSwapChainImageViews();
+	    
+		if (m_RenderFinishedSemaphores.size() != m_SwapChainImages.size())
+		{
+			m_RenderFinishedSemaphores.clear();
+			m_RenderFinishedSemaphores.reserve(m_SwapChainImages.size());
+			for (size_t i = 0; i < m_SwapChainImages.size(); ++i)
+			{
+				m_RenderFinishedSemaphores.emplace_back(m_Device, vk::SemaphoreCreateInfo());
+			}
+		}
+
 		CreateColorResources();
 		CreateDepthResources();
 	}
@@ -1920,11 +2039,11 @@ namespace Kerberos
 		m_Device.waitIdle();
 
 #if defined(KBR_ENABLE_TRACY)
-		if (tracyContext != nullptr)
-		{
-			TracyVkDestroy(tracyContext);
-			tracyContext = nullptr;
-		}
+		for (int i = 0; i < s_TracyContexts.size(); i++)
+        {
+            delete s_TracyContexts[i];
+		    s_TracyContexts[i] = nullptr;
+        }
 #endif
 
 		ImGui_ImplVulkan_Shutdown();
@@ -1942,6 +2061,7 @@ namespace Kerberos
 			vk::DescriptorPoolSize{
 				.type = vk::DescriptorType::eCombinedImageSampler,
 				.descriptorCount = 1000
+			    
 			},
 			vk::DescriptorPoolSize{
 				.type = vk::DescriptorType::eSampledImage,
@@ -2070,8 +2190,8 @@ namespace Kerberos
 		initInfo.Instance = *m_Instance;
 		initInfo.PhysicalDevice = *m_PhysicalDevice;
 		initInfo.Device = *m_Device;
-		initInfo.QueueFamily = m_QueueFamilyInfo.graphics;
-		initInfo.Queue = *m_GraphicsQueue;
+		initInfo.QueueFamily = m_QueueSelection.Graphics.FamilyIndex;
+		initInfo.Queue = m_GraphicsQueue.GetHandle();
 		initInfo.PipelineCache = nullptr;
 		initInfo.DescriptorPool = *m_ImGuiDescriptorPool;
 		initInfo.MinImageCount = static_cast<uint32_t>(m_SwapChainImages.size());
@@ -2105,46 +2225,89 @@ namespace Kerberos
     void VulkanContext::SetupTracyGPUProfiling() const
     {
 #if defined(KBR_ENABLE_TRACY)
-	    const std::vector<vk::QueueFamilyProperties> queueFamilyProperties = m_PhysicalDevice.getQueueFamilyProperties();
-	    const bool supportsTimestampQueries =
-	        m_QueueFamilyInfo.graphics < queueFamilyProperties.size() &&
-	        queueFamilyProperties[m_QueueFamilyInfo.graphics].timestampValidBits > 0;
+	    if (!IsExtensionActive(vk::EXTCalibratedTimestampsExtensionName))
+		{
+			Log::CoreWarn("Tracy GPU profiling disabled: VK_EXT_calibrated_timestamps is unavailable.");
+			return;
+		}
 
-	    if (IsExtensionActive(vk::EXTCalibratedTimestampsExtensionName) && supportsTimestampQueries)
-	    {
-	        // Extension entry points are not exported by the Windows Vulkan import
-	        // library, so resolve them through the loader.
-	        const auto* dispatcher = m_Instance.getDispatcher();
-	        const auto getDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
-	            dispatcher->vkGetInstanceProcAddr(static_cast<VkInstance>(*m_Instance), "vkGetDeviceProcAddr"));
-	        const auto getTimeDomains = reinterpret_cast<PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT>(
-	            dispatcher->vkGetInstanceProcAddr(static_cast<VkInstance>(*m_Instance),
-	                                              "vkGetPhysicalDeviceCalibrateableTimeDomainsEXT"));
-	        const auto getCalibratedTimestamps = getDeviceProcAddr != nullptr
-	            ? reinterpret_cast<PFN_vkGetCalibratedTimestampsEXT>(
-	                  getDeviceProcAddr(static_cast<VkDevice>(*m_Device), "vkGetCalibratedTimestampsEXT"))
-	            : nullptr;
+		const auto* dispatcher = m_Instance.getDispatcher();
+		const auto getDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+			dispatcher->vkGetInstanceProcAddr(static_cast<VkInstance>(*m_Instance), "vkGetDeviceProcAddr"));
+		const auto getTimeDomains = reinterpret_cast<PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT>(
+			dispatcher->vkGetInstanceProcAddr(static_cast<VkInstance>(*m_Instance),
+			                                  "vkGetPhysicalDeviceCalibrateableTimeDomainsEXT"));
+		const auto getCalibratedTimestamps = getDeviceProcAddr != nullptr
+			? reinterpret_cast<PFN_vkGetCalibratedTimestampsEXT>(
+			      getDeviceProcAddr(static_cast<VkDevice>(*m_Device), "vkGetCalibratedTimestampsEXT"))
+			: nullptr;
 
-	        if (getTimeDomains != nullptr && getCalibratedTimestamps != nullptr)
-	        {
-	            tracyContext = TracyVkContextCalibrated(
-	                *m_PhysicalDevice,
-	                *m_Device,
-	                *m_GraphicsQueue,
-	                *m_CommandBuffers[0],
-	                getTimeDomains, getCalibratedTimestamps
-	            );
-	            TracyVkContextName(tracyContext, "Graphics", 8);
-	        }
-	        else
-	        {
-	            Log::CoreWarn("Tracy GPU profiling disabled: calibrated timestamp entry points could not be resolved.");
-	        }
-	    }
-	    else
-	    {
-	        Log::CoreWarn("Tracy GPU profiling disabled: VK_EXT_calibrated_timestamps or graphics queue timestamp support is unavailable.");
-	    }
+		if (getTimeDomains == nullptr || getCalibratedTimestamps == nullptr)
+		{
+			Log::CoreWarn("Tracy GPU profiling disabled: calibrated timestamp entry points could not be resolved.");
+			return;
+		}
+
+		const auto families = m_PhysicalDevice.getQueueFamilyProperties();
+
+		struct ProfiledQueue
+		{
+			std::uint32_t Family;
+			std::uint32_t Index;
+		};
+		std::vector<ProfiledQueue> profiledQueues;
+
+		for (const QueueRole role : { QueueRole::Graphics, QueueRole::Compute, QueueRole::Transfer })
+		{
+			const auto& slot = m_QueueSelection.Get(role);
+			const auto index = static_cast<std::size_t>(role);
+
+			if (slot.FamilyIndex >= families.size() || families[slot.FamilyIndex].timestampValidBits == 0)
+			{
+				Log::CoreWarn("Tracy GPU profiling skipped for the {} queue: timestampValidBits == 0.",
+				              ToString(role));
+				continue;
+			}
+
+			const bool alreadyProfiled = std::ranges::any_of(profiledQueues,
+				[&slot](const ProfiledQueue& candidate)
+				{
+					return candidate.Family == slot.FamilyIndex && candidate.Index == slot.QueueIndex;
+				});
+
+			if (!alreadyProfiled)
+			{
+				profiledQueues.push_back(ProfiledQueue{ .Family = slot.FamilyIndex, .Index = slot.QueueIndex });
+
+				// Tracy keeps and submits this command buffer for calibration, so it
+				// must live as long as the context and come from the same family.
+				s_TracyCalibrationBuffers[index] = std::move(
+					vk::raii::CommandBuffers(m_Device, vk::CommandBufferAllocateInfo{
+						.commandPool = GetCommandPool(role),
+						.level = vk::CommandBufferLevel::ePrimary,
+						.commandBufferCount = 1
+					}).front());
+
+				s_TracyContexts[index] = TracyVkContextCalibrated(
+					*m_PhysicalDevice, *m_Device, GetQueue(role).GetHandle(),
+					*s_TracyCalibrationBuffers[index].value(),
+					getTimeDomains, getCalibratedTimestamps);
+
+				TracyVkContextName(s_TracyContexts[index], ToString(role).data(), 8);
+			}
+
+			// Roles can alias one physical queue (single-family devices, or a
+			// compute+transfer family). Share the context so their zones are not
+			// silently dropped.
+			for (const QueueRole other : { QueueRole::Graphics, QueueRole::Compute, QueueRole::Transfer })
+			{
+				const auto& otherSlot = m_QueueSelection.Get(other);
+				if (otherSlot.FamilyIndex == slot.FamilyIndex && otherSlot.QueueIndex == slot.QueueIndex)
+				{
+					s_TracyContexts[static_cast<std::size_t>(other)] = s_TracyContexts[index];
+				}
+			}
+		}
 #endif
     }
 

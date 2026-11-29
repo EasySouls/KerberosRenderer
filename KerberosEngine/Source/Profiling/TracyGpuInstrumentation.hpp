@@ -8,11 +8,14 @@
 #include <vulkan/vulkan.h>
 #include <tracy/TracyVulkan.hpp>
 
+#include "Renderer/VulkanQueue.hpp"
+
 namespace Kerberos {
 
-// Vulkan Tracy context owned by VulkanContext (one per graphics queue for now).
-// Only valid while the Vulkan context is alive.
-TracyVkCtx GetTracyContext();
+/// Vulkan Tracy contexts owned by VulkanContext, one per physical queue.
+/// A role returns nullptr when the queue cannot be profiled (no calibrated
+/// timestamps, or timestampValidBits == 0 on that family).
+TracyVkCtx GetTracyContext(QueueRole role = QueueRole::Graphics);
 
 }
 

@@ -6,12 +6,14 @@
 
 #include "Renderer/Textures/Texture2D.hpp"
 #include "Renderer/ImGuiDescriptorSetManager.hpp"
+#include "Renderer/VulkanQueue.hpp"
+
 #include <limits>
 #include <optional>
 #include <vector>
 #include <type_traits>
 #include <functional>
-
+#include <array>
 
 struct GLFWwindow;
 
@@ -20,228 +22,267 @@ namespace Kerberos
 	class VulkanContext final
 	{
 	public:
-		static constexpr uint32_t MaxFramesInFlight = 2;
+	    static constexpr uint32_t MaxFramesInFlight = 2;
 
-		explicit VulkanContext(GLFWwindow* window,
-			std::optional<vk::PresentModeKHR> presentModeOverride = std::nullopt);
-		~VulkanContext();
+	    explicit VulkanContext(GLFWwindow* window,
+            std::optional<vk::PresentModeKHR> presentModeOverride = std::nullopt);
+	    ~VulkanContext();
 
-		VulkanContext(const VulkanContext& other) = delete;
-		VulkanContext(VulkanContext&& other) noexcept = delete;
-		VulkanContext& operator=(const VulkanContext& other) = delete;
-		VulkanContext& operator=(VulkanContext&& other) noexcept = delete;
+	    VulkanContext(const VulkanContext& other) = delete;
+	    VulkanContext(VulkanContext&& other) noexcept = delete;
+	    VulkanContext& operator=(const VulkanContext& other) = delete;
+	    VulkanContext& operator=(VulkanContext&& other) noexcept = delete;
 
-		static void PrepareImGuiFrame();
-		static void RenderImGui();
-		void Draw();
-		void Present();
+	    static void PrepareImGuiFrame();
+	    static void RenderImGui();
+	    void Draw();
+	    void Present();
 
-		vk::raii::CommandBuffer BeginSingleTimeCommands() const;
-		void EndSingleTimeCommands(const vk::raii::CommandBuffer& commandBuffer,
-			const vk::raii::Semaphore* signalTimelineSemaphore = nullptr,
-			uint64_t signalTimelineValue = 0) const;
+	    vk::raii::CommandBuffer BeginSingleTimeCommands() const;
+	    void EndSingleTimeCommands(const vk::raii::CommandBuffer& commandBuffer,
+            const vk::raii::Semaphore* signalTimelineSemaphore = nullptr,
+            uint64_t signalTimelineValue = 0) const;
 
-		enum class OperationType : std::uint8_t
-		{
-			Graphics,
-			Compute,
-			Transfer
-		};
+	    enum class OperationType : std::uint8_t
+	    {
+	        Graphics,
+            Compute,
+            Transfer
+        };
 
-		void Submit(OperationType type, const std::function<void(const vk::raii::CommandBuffer&)>& cmd) const;
+	    void Submit(OperationType type, const std::function<void(const vk::raii::CommandBuffer&)>& cmd) const;
+	    
+	    static QueueRole ToQueueRole(OperationType type);
+	    vk::CommandPool GetCommandPool(QueueRole role) const;
 
-		vk::raii::CommandBuffer BeginSingleTimeCommands(OperationType type) const;
-		void EndSingleTimeCommands(const vk::raii::CommandBuffer& commandBuffer, OperationType type) const;
+	    vk::raii::CommandBuffer BeginSingleTimeCommands(OperationType type) const;
+	    void EndSingleTimeCommands(const vk::raii::CommandBuffer& commandBuffer, OperationType type) const;
 
-		void CopyBuffer(
-			const vk::raii::Buffer& srcBuffer,
-			const vk::raii::Buffer& dstBuffer,
-			vk::DeviceSize size,
-			const vk::raii::Semaphore* waitSemaphore = nullptr,
-			const vk::raii::Semaphore* signalSemaphore = nullptr
-		) const;
+	    void CopyBuffer(
+            const vk::raii::Buffer& srcBuffer,
+            const vk::raii::Buffer& dstBuffer,
+            vk::DeviceSize size,
+            const vk::raii::Semaphore* waitSemaphore = nullptr,
+            const vk::raii::Semaphore* signalSemaphore = nullptr
+        ) const;
 
-		void TransitionImageLayout(const vk::raii::Image& image, 
-								   vk::ImageLayout oldLayout,
-								   vk::ImageLayout newLayout, 
-								   uint32_t mipLevels) const;
+	    void TransitionImageLayout(const vk::raii::Image& image, 
+                                   vk::ImageLayout oldLayout,
+                                   vk::ImageLayout newLayout, 
+                                   uint32_t mipLevels) const;
 
-		void TransitionImageLayout(const vk::raii::CommandBuffer& copyCmd,
-								   const vk::raii::Image& image,
-								   vk::ImageLayout oldLayout,
-								   vk::ImageLayout newLayout,
-								   const vk::ImageSubresourceRange& subresourceRange, 
-								   vk::PipelineStageFlags2 srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, 
-								   vk::PipelineStageFlags2 dstStageMask = vk::PipelineStageFlagBits2::eAllCommands) const;
+        static void TransitionImageLayout(const vk::raii::CommandBuffer& copyCmd,
+                                          const vk::raii::Image& image,
+                                          vk::ImageLayout oldLayout,
+                                          vk::ImageLayout newLayout,
+                                          const vk::ImageSubresourceRange& subresourceRange, 
+                                          vk::PipelineStageFlags2 srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, 
+                                          vk::PipelineStageFlags2 dstStageMask = vk::PipelineStageFlagBits2::eAllCommands);
 
-		vk::Format FindSupportedFormat(const std::vector<vk::Format>& candidates,
-									   vk::ImageTiling tiling,
-									   vk::FormatFeatureFlags features) const;
+	    vk::Format FindSupportedFormat(const std::vector<vk::Format>& candidates,
+                                       vk::ImageTiling tiling,
+                                       vk::FormatFeatureFlags features) const;
 
-		uint32_t GetMaxFramesInFlight() const;
-		uint32_t GetCurrentFrameIndex() const { return m_FrameIndex; }
-		uint32_t GetFrameCount() const { return m_FrameCount; }
-		vk::PresentModeKHR GetPresentMode() const { return m_PresentMode; }
-		vk::Extent2D GetSwapchainExtent() const { return m_SwapChainExtent; }
-		const std::string& GetPhysicalDeviceName() const { return m_PhysicalDeviceName; }
+	    uint32_t GetMaxFramesInFlight() const;
+	    uint32_t GetCurrentFrameIndex() const { return m_FrameIndex; }
+	    uint32_t GetFrameCount() const { return m_FrameCount; }
+	    vk::PresentModeKHR GetPresentMode() const { return m_PresentMode; }
+	    vk::Extent2D GetSwapchainExtent() const { return m_SwapChainExtent; }
+	    const std::string& GetPhysicalDeviceName() const { return m_PhysicalDeviceName; }
 
-		const VMA::Allocator& GetAllocator() const { return m_Allocator; }
+	    const VMA::Allocator& GetAllocator() const { return m_Allocator; }
 
-		void WaitIdle() const;
+	    void WaitIdle() const;
 
-		void SetObjectDebugName(uint64_t objectHandle, vk::ObjectType objectType, const std::string& name) const;
-		void SetObjectDebugName(VmaAllocation allocation, const std::string& name) const;
+	    void SetObjectDebugName(uint64_t objectHandle, vk::ObjectType objectType, const std::string& name) const;
+	    void SetObjectDebugName(VmaAllocation allocation, const std::string& name) const;
 
-		template <typename Handle>
-		static uint64_t RawHandleToUint64(Handle handle)
-		{
-			if constexpr (std::is_pointer_v<Handle>)
-			{
-				return reinterpret_cast<uint64_t>(handle);
-			}
-			else
-			{
-				return static_cast<uint64_t>(handle);
-			}
-		}
+	    template <typename Handle>
+        static uint64_t RawHandleToUint64(Handle handle)
+	    {
+	        if constexpr (std::is_pointer_v<Handle>)
+	        {
+	            return reinterpret_cast<uint64_t>(handle);
+	        }
+	        else
+	        {
+	            return static_cast<uint64_t>(handle);
+	        }
+	    }
 
-		template <typename T>
-		void SetObjectDebugName(const T& object, const std::string& name) const
-			requires requires { T::objectType; }
-		{
-			uint64_t rawHandle;
+	    template <typename T>
+        void SetObjectDebugName(const T& object, const std::string& name) const
+            requires requires { T::objectType; }
+        {
+            uint64_t rawHandle;
+        
+            if constexpr (requires { typename T::CppType; })
+            {
+                rawHandle = RawHandleToUint64(static_cast<typename T::CType>(*object));
+            }
+            else if constexpr (requires { typename T::CType; })
+            {
+                rawHandle = RawHandleToUint64(static_cast<typename T::CType>(object));
+            }
+            else
+            {
+                rawHandle = RawHandleToUint64(object);
+            }
+        
+            SetObjectDebugName(rawHandle, T::objectType, name);
+        }
+	    
+	    struct QueueSelection
+	    {
+	        struct QueueSlot
+	        {
+	            uint32_t FamilyIndex = InvalidQueueFamilyIndex;
+	            uint32_t QueueIndex = 0;
+	            
+	            [[nodiscard]] bool IsValid() const { return FamilyIndex != InvalidQueueFamilyIndex; }
+	            [[nodiscard]] bool SameQueue(const QueueSlot& other) const
+	            {
+	                return FamilyIndex == other.FamilyIndex && QueueIndex == other.QueueIndex;
+	            }
+	        };
+	        
+	        QueueSlot Graphics{};
+	        QueueSlot Present{};
+	        QueueSlot Compute{};
+	        QueueSlot Transfer{};
+	        
+	        bool AsyncCompute = false;
+	        bool SeparateCompute = false;
+	        bool SeparateTransfer = false;
+	        bool DedicatedTransfer = false;
+	        
+	        [[nodiscard]] const QueueSlot& Get(const QueueRole role) const
+	        {
+	            switch (role)
+	            {
+	            case QueueRole::Graphics: return Graphics;
+	            case QueueRole::Present: return Present;
+	            case QueueRole::Compute: return Compute;
+	            case QueueRole::Transfer: return Transfer;
+	            case QueueRole::Count:
+	            default: 
+	                throw std::runtime_error("Invalid queue role");
+	            }
+	        }
+	    };
 
-			if constexpr (requires { typename T::CppType; })
-			{
-				rawHandle = RawHandleToUint64(static_cast<typename T::CType>(*object));
-			}
-			else if constexpr (requires { typename T::CType; })
-			{
-				rawHandle = RawHandleToUint64(static_cast<typename T::CType>(object));
-			}
-			else
-			{
-				rawHandle = RawHandleToUint64(object);
-			}
+	    MemoryBudgetInfo GetMemoryBudgetInfo() const;
 
-			SetObjectDebugName(rawHandle, T::objectType, name);
-		}
+	    vk::raii::Device& GetDevice();
+	    vk::raii::PhysicalDevice& GetPhysicalDevice();
+	    vk::PhysicalDeviceProperties2 GetProperties() const;
+	    vk::PhysicalDeviceMemoryProperties2 GetMemoryProperties() const;
+	    vk::FormatProperties2 GetFormatProperties(vk::Format format) const;
+	    vk::SampleCountFlagBits GetMaxMSAASamples() const;
+	    float GetMaxAnisotropy() const;
+		
+	    [[nodiscard]] const QueueSelection& GetQueueSelection() const;
+	    [[nodiscard]] bool HasAsyncComputeQueue() const;
+	    [[nodiscard]] bool HasDedicatedTransferQueue() const;
+	    
+	    [[nodiscard]] VulkanQueue& GetQueue(QueueRole role) const;
+	    
+	    bool IsExtensionActive(const char* extensionName) const;
+	    bool UseDescriptorBuffers() const;
 
-		struct QueueFamilyInfo
-		{
-			uint32_t graphics = (std::numeric_limits<uint32_t>::max)();
-			uint32_t present = (std::numeric_limits<uint32_t>::max)();
-			std::optional<uint32_t> compute{};
-			std::optional<uint32_t> transfer{};
-
-			[[nodiscard]] bool HasSeparateComputeQueue() const { return compute.has_value() && compute.value() != graphics; }
-			[[nodiscard]] bool HasSeparateTransferQueue() const { return transfer.has_value() && transfer.value() != graphics; }
-			[[nodiscard]] bool HasDedicatedTransferQueue() const
-			{
-				return transfer.has_value() && transfer.value() != graphics && (!compute.has_value() || transfer.value() != compute.value());
-			}
-		};
-
-		MemoryBudgetInfo GetMemoryBudgetInfo() const;
-
-		vk::raii::Device& GetDevice();
-		vk::raii::PhysicalDevice& GetPhysicalDevice();
-		vk::PhysicalDeviceProperties2 GetProperties() const;
-		vk::PhysicalDeviceMemoryProperties2 GetMemoryProperties() const;
-		vk::FormatProperties2 GetFormatProperties(vk::Format format) const;
-		vk::SampleCountFlagBits GetMaxMSAASamples() const;
-		float GetMaxAnisotropy() const;
-		const QueueFamilyInfo& GetQueueFamilyInfo() const { return m_QueueFamilyInfo; }
-
-		bool IsExtensionActive(const char* extensionName) const;
-		bool UseDescriptorBuffers() const;
-
-		// Optional-feature gates. Renderer subsystems that require an optional extension must ask these before
-		// creating layouts, pipelines or resources, because creating them without the extension is invalid Vulkan.
-		bool SupportsMeshShaders() const;
-		bool SupportsShaderObjects() const;
-		bool SupportsRayTracing() const;
+	    // Optional-feature gates. Renderer subsystems that require an optional extension must ask these before
+	    // creating layouts, pipelines or resources, because creating them without the extension is invalid Vulkan.
+	    bool SupportsMeshShaders() const;
+	    bool SupportsShaderObjects() const;
+	    bool SupportsRayTracing() const;
 	    bool SupportsCubeArrays() const;
 
-		static vk::DescriptorSet GenerateImGuiDescriptorSet(const vk::raii::Sampler& sampler,
-															const vk::raii::ImageView& imageView, 
-															vk::ImageLayout imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal);
-		static void DestroyImGuiDescriptorSet(const vk::DescriptorSet& descriptorSet);
-		uint64_t GetImGuiRendererID(const Ref<Texture2D>& texture);
+	    static vk::DescriptorSet GenerateImGuiDescriptorSet(const vk::raii::Sampler& sampler,
+                                                            const vk::raii::ImageView& imageView, 
+                                                            vk::ImageLayout imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal);
+	    static void DestroyImGuiDescriptorSet(const vk::DescriptorSet& descriptorSet);
+	    uint64_t GetImGuiRendererID(const Ref<Texture2D>& texture);
 
-		void FramebufferResized(uint32_t width, uint32_t height);
+	    void FramebufferResized(uint32_t width, uint32_t height);
 
-		static VulkanContext& Get() { return *s_Instance; }
+	    static VulkanContext& Get() { return *s_Instance; }
 
 	private:
-		void RecordCommandBuffer(uint32_t imageIndex) const;
+	    void RecordCommandBuffer(uint32_t imageIndex) const;
 
-		void CreateInstance();
-		void SetupDebugMessenger();
-		void CreateSurface();
-		void PickPhysicalDevice();
-		void CreateLogicalDevice();
-		void CreateAllocator();
-		void CreateSwapChain();
-		void CreateSwapChainImageViews();
-		void CreateCommandPools();
-		void CreateCommandBuffers();
-		void CreateSyncObjects();
-		void CreateColorResources();
-		void CreateDepthResources();
-		void CreateImGuiDescriptorPool();
-		void SetupImGui();
+	    void CreateInstance();
+	    void SetupDebugMessenger();
+	    void CreateSurface();
+	    void PickPhysicalDevice();
+	    void CreateLogicalDevice();
+	    void CreateAllocator();
+	    void CreateSwapChain();
+	    void CreateSwapChainImageViews();
+	    void CreateCommandPools();
+	    void CreateCommandBuffers();
+	    void CreateSyncObjects();
+	    void CreateColorResources();
+	    void CreateDepthResources();
+	    void CreateImGuiDescriptorPool();
+	    void SetupImGui();
 	    void SetupTracyGPUProfiling() const;
 
-		void CleanupSwapChain();
-		void RecreateSwapchain();
+	    void CleanupSwapChain();
+	    void RecreateSwapchain();
 
-		void TransitionImageLayout(
-			vk::Image image,
-			vk::ImageLayout oldLayout,
-			vk::ImageLayout newLayout,
-			vk::AccessFlags2 srcAccessMask,
-			vk::AccessFlags2 dstAccessMask,
-			vk::PipelineStageFlags2 srcStageMask,
-			vk::PipelineStageFlags2 dstStageMask,
-			vk::ImageAspectFlagBits aspectFlags
-		) const;
+	    void TransitionImageLayout(
+            vk::Image image,
+            vk::ImageLayout oldLayout,
+            vk::ImageLayout newLayout,
+            vk::AccessFlags2 srcAccessMask,
+            vk::AccessFlags2 dstAccessMask,
+            vk::PipelineStageFlags2 srcStageMask,
+            vk::PipelineStageFlags2 dstStageMask,
+            vk::ImageAspectFlagBits aspectFlags
+        ) const;
 
-		void Cleanup() const;
+	    void Cleanup() const;
 
-		vk::Format FindDepthFormat() const;
-		vk::Extent2D ChooseSwapExtent(const vk::SurfaceCapabilitiesKHR& capabilities) const;
-		static QueueFamilyInfo FindQueueFamilies(const vk::raii::PhysicalDevice& physicalDevice, const vk::raii::SurfaceKHR& surface);
-		static bool HasStencilComponent(vk::Format format);
-		static vk::SampleCountFlagBits GetMaxUsableSampleCount(const vk::raii::PhysicalDevice& physicalDevice);
-		static std::vector<char const*> GetRequiredExtensions();
+	    vk::Format FindDepthFormat() const;
+	    vk::Extent2D ChooseSwapExtent(const vk::SurfaceCapabilitiesKHR& capabilities) const;
+	    static bool HasStencilComponent(vk::Format format);
+	    static vk::SampleCountFlagBits GetMaxUsableSampleCount(const vk::raii::PhysicalDevice& physicalDevice);
+	    static std::vector<char const*> GetRequiredExtensions();
+
+        static QueueSelection SelectQueues(const vk::raii::PhysicalDevice& physicalDevice, const vk::raii::SurfaceKHR& surface);
 
 	private:
-		GLFWwindow* m_Window = nullptr;
-		vk::raii::Context m_Context;
-		vk::raii::Instance m_Instance = nullptr;
-		vk::raii::DebugUtilsMessengerEXT m_DebugMessenger = nullptr;
+	    GLFWwindow* m_Window = nullptr;
+	    vk::raii::Context m_Context;
+	    vk::raii::Instance m_Instance = nullptr;
+	    vk::raii::DebugUtilsMessengerEXT m_DebugMessenger = nullptr;
 
-		std::vector<const char*> m_ActiveDeviceExtensions;
+	    std::vector<const char*> m_ActiveDeviceExtensions;
 
-		vk::raii::PhysicalDevice m_PhysicalDevice = nullptr;
-		std::string m_PhysicalDeviceName;
-		vk::StructureChain<vk::PhysicalDeviceFeatures2, 
-			vk::PhysicalDeviceVulkan11Features, 
-			vk::PhysicalDeviceVulkan12Features, 
-			vk::PhysicalDeviceVulkan13Features, 
-			vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT, 
-			vk::PhysicalDeviceAccelerationStructureFeaturesKHR, 
-			vk::PhysicalDeviceRayQueryFeaturesKHR,
-			vk::PhysicalDeviceDescriptorBufferFeaturesEXT,
-			vk::PhysicalDeviceMeshShaderFeaturesEXT,
-			vk::PhysicalDeviceShaderObjectFeaturesEXT> m_SupportedFeatures;
-		vk::raii::Device m_Device = nullptr;
-		vk::raii::Queue m_GraphicsQueue = nullptr;
-		vk::raii::Queue m_PresentQueue = nullptr;
-		vk::raii::Queue m_ComputeQueue = nullptr;
-		vk::raii::Queue m_TransferQueue = nullptr;
-        QueueFamilyInfo m_QueueFamilyInfo{};
+	    vk::raii::PhysicalDevice m_PhysicalDevice = nullptr;
+	    std::string m_PhysicalDeviceName;
+	    
+	    vk::StructureChain<vk::PhysicalDeviceFeatures2, 
+            vk::PhysicalDeviceVulkan11Features, 
+            vk::PhysicalDeviceVulkan12Features, 
+            vk::PhysicalDeviceVulkan13Features, 
+            vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT, 
+            vk::PhysicalDeviceAccelerationStructureFeaturesKHR, 
+            vk::PhysicalDeviceRayQueryFeaturesKHR,
+            vk::PhysicalDeviceDescriptorBufferFeaturesEXT,
+            vk::PhysicalDeviceMeshShaderFeaturesEXT,
+            vk::PhysicalDeviceShaderObjectFeaturesEXT> m_SupportedFeatures;
+	    
+	    vk::raii::Device m_Device = nullptr;
+	    
+	    mutable VulkanQueue m_GraphicsQueue{};
+		mutable VulkanQueue m_PresentQueue{};
+		mutable VulkanQueue m_ComputeQueue{};
+		mutable VulkanQueue m_TransferQueue{};
+	    
+	    QueueSelection m_QueueSelection{};
+	    
+	    std::array<uint64_t, MaxFramesInFlight> m_FramePendingValues{};
 
 		VMA::Allocator m_Allocator{};
 
@@ -282,7 +323,6 @@ namespace Kerberos
 
 		std::vector<vk::raii::Semaphore> m_PresentCompleteSemaphores;
 		std::vector<vk::raii::Semaphore> m_RenderFinishedSemaphores;
-		std::vector<vk::raii::Fence> m_InFlightFences;
 
 		bool m_FramebufferResized = false;
 

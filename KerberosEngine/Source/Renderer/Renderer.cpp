@@ -2096,12 +2096,12 @@ void Renderer::CreateResources()
     s_Data->MousePickingReadback.TimelineSemaphore = vk::raii::Semaphore(device, timelineSemaphoreCreateInfo);
     context.SetObjectDebugName(s_Data->MousePickingReadback.TimelineSemaphore, "Mouse Picking Timeline Semaphore");
 
-    const auto& queueFamilyInfo = context.GetQueueFamilyInfo();
+    const auto& queueSelection = context.GetQueueSelection();
     const auto queueFamilyProperties = context.GetPhysicalDevice().getQueueFamilyProperties();
 
     s_Data->SupportsGPUTimestamps = false;
-    if (queueFamilyInfo.graphics < queueFamilyProperties.size()) {
-        s_Data->SupportsGPUTimestamps = queueFamilyProperties[queueFamilyInfo.graphics].timestampValidBits > 0;
+    if (queueSelection.Graphics.FamilyIndex < queueFamilyProperties.size()) {
+        s_Data->SupportsGPUTimestamps = queueFamilyProperties[queueSelection.Graphics.FamilyIndex].timestampValidBits > 0;
     }
 
     s_Data->GPUTimestampPeriodNanoseconds = context.GetProperties().properties.limits.timestampPeriod;
