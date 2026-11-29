@@ -55,14 +55,16 @@ namespace Kerberos
 
 		/// Creates the user's C# scripting project (<name>.csproj + starter script)
 		/// under <project>/Assets/Scripts. The generated project references the
-		/// engine's KerberosScriptCoreLib through the KerberosEnginePath property.
+		/// engine's KerberosScriptCoreLib through the KerberosEnginePath property
+		/// and imports Kerberos.Generated.props, which the script engine rewrites
+		/// on project open so IDEs can resolve the assembly as well.
 		void WriteUserScriptProject(const std::filesystem::path& projectDirectory, const std::string& pascalName)
 		{
 			const std::filesystem::path scriptsDirectory = projectDirectory / "Assets" / "Scripts";
 			std::error_code ec;
 			std::filesystem::create_directories(scriptsDirectory, ec);
 
-			constexpr std::string_view csprojTemplate = R"(<Project Sdk="Microsoft.NET.Sdk">
+			constexpr std::string_view csprojTemplate = R"KBR(<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -73,6 +75,9 @@ namespace Kerberos
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <Import Project="$(MSBuildProjectDirectory)\Kerberos.Generated.props"
+          Condition="Exists('$(MSBuildProjectDirectory)\Kerberos.Generated.props')" />
+
   <ItemGroup>
     <Reference Include="KerberosScriptCoreLib">
       <HintPath>$(KerberosEnginePath)/Resources/Scripts/KerberosScriptCoreLib.dll</HintPath>
@@ -81,7 +86,7 @@ namespace Kerberos
   </ItemGroup>
 
 </Project>
-)";
+)KBR";
 
 			constexpr std::string_view scriptTemplate = R"(using Kerberos.Scene;
 
@@ -112,6 +117,34 @@ namespace PROJECT_NAME
 				std::ofstream file(scriptsDirectory / (pascalName + "Script.cs"));
 				file << script;
 			}
+		}
+
+		/// Writes the default .gitignore for a newly created project. Build
+		/// output, machine-local script properties, and IDE state should not be
+		/// committed. Project creation requires an empty folder, so this never
+		/// overwrites an existing file.
+		void WriteProjectGitignore(const std::filesystem::path& projectDirectory)
+		{
+			constexpr std::string_view gitignoreTemplate = R"(# Kerberos project
+/Assets/Cache/
+/Assets/Scripts/bin/
+/Assets/Scripts/obj/
+/Assets/Scripts/Kerberos.Generated.props
+/Library/
+
+# IDE and editor state
+.vs/
+.idea/
+.vscode/
+*.user
+
+# Operating system files
+Thumbs.db
+.DS_Store
+)";
+
+			std::ofstream file(projectDirectory / ".gitignore");
+			file << gitignoreTemplate;
 		}
 	}
 
@@ -736,6 +769,7 @@ namespace PROJECT_NAME
 
 		const std::string assemblyName = Project::ToPascalCaseName(projectName);
 		WriteUserScriptProject(projectDirectory, assemblyName);
+		WriteProjectGitignore(projectDirectory);
 
 		const std::filesystem::path scenePath =
 			LookForNameForNewScene(scenesDirectory, "Untitled Scene.kerberos");

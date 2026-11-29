@@ -533,13 +533,24 @@ Each project owns a C# project at `<project>/Assets/Scripts/<PascalName>.csproj`
 (referencing `KerberosScriptCoreLib` through `$(KerberosEnginePath)`, with
 `<Private>false</Private>` so the core library is provided by the host),
 generated on project creation by `WriteUserScriptProject` with the project name
-PascalCased (`Project::ToPascalCaseName`). `ScriptEngine::OnProjectOpened`
-builds it with `dotnet build -c Debug -o <project>/Library/Scripts`, loads it
+PascalCased (`Project::ToPascalCaseName`). The generated project imports the
+sibling `Kerberos.Generated.props` when it exists; `ScriptEngine::OnProjectOpened`
+writes or refreshes that machine-local file (only when its contents change) with
+the current `EnginePaths::GetRoot()`. This keeps the project resolvable in IDEs
+(Rider/Visual Studio) outside the editor's own `dotnet build`, which passes
+`-p:KerberosEnginePath=...`; an explicit `KerberosEnginePath` environment
+variable or MSBuild property takes precedence over the generated value.
+`ScriptEngine::OnProjectOpened` builds it with
+`dotnet build -c Debug -o <project>/Library/Scripts`, loads it
 into a collectible `AssemblyLoadContext`, and watches `Assets/Scripts` for
-rebuilds. The user load context resolves `KerberosScriptCoreLib` to the already
-loaded core assembly (not a copy from the output directory) so user script
-types derive from the same `Entity` base type. The core assembly path comes from
-`EnginePaths::ScriptAssemblies()`.
+rebuilds. The watcher ignores generated `bin`/`obj` output so IDE builds that
+write `AssemblyInfo`/`GlobalUsings` sources do not trigger redundant engine
+rebuilds. New projects also get a default `.gitignore` from
+`WriteProjectGitignore` (build output, `Library`, the generated props file, and
+IDE/OS state). The user load context resolves `KerberosScriptCoreLib` to the
+already loaded core assembly (not a copy from the output directory) so user
+script types derive from the same `Entity` base type. The core assembly path
+comes from `EnginePaths::ScriptAssemblies()`.
 
 ## Project and scene flow
 
