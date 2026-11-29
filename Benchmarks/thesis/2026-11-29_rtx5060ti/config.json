@@ -1,0 +1,164 @@
+{
+    "schema": 1,
+    "name": "thesis-final",
+    "project": "KerberosEditor/TestProject.kbrproj",
+    "executable": "out/build/vs2026/KerberosEditor/Release/KerberosEditor.exe",
+    "mode": "edit",
+    "resolution": [1920, 1080],
+    "warmupFrames": 120,
+    "sampleFrames": 600,
+    "settleFrames": 8,
+    "repeats": 3,
+    "reloadScene": true,
+    "presentMode": "immediate",
+    "variants": [
+        {
+            "name": "baseline",
+            "settings": {
+                "renderer.upscaling.mode": "fsr3",
+                "renderer.upscaling.quality": "balanced",
+                "renderer.aa_mode": "smaa",
+                "renderer.gtao.enabled": true,
+                "renderer.point_shadows.enabled": true,
+                "renderer.clustered_lighting": true,
+                "renderer.ray_query_shadows": false,
+                "renderer.ray_query_ao": false
+            }
+        },
+        {
+            "name": "no-gtao",
+            "settings": {
+                "renderer.upscaling.mode": "fsr3",
+                "renderer.upscaling.quality": "balanced",
+                "renderer.aa_mode": "smaa",
+                "renderer.gtao.enabled": false,
+                "renderer.point_shadows.enabled": true,
+                "renderer.clustered_lighting": true,
+                "renderer.ray_query_shadows": false,
+                "renderer.ray_query_ao": false
+            }
+        },
+        {
+            "name": "no-point-shadows",
+            "settings": {
+                "renderer.upscaling.mode": "fsr3",
+                "renderer.upscaling.quality": "balanced",
+                "renderer.aa_mode": "smaa",
+                "renderer.gtao.enabled": true,
+                "renderer.point_shadows.enabled": false,
+                "renderer.clustered_lighting": true,
+                "renderer.ray_query_shadows": false,
+                "renderer.ray_query_ao": false
+            }
+        },
+        {
+            "name": "no-clustered-lighting",
+            "settings": {
+                "renderer.upscaling.mode": "fsr3",
+                "renderer.upscaling.quality": "balanced",
+                "renderer.aa_mode": "smaa",
+                "renderer.gtao.enabled": true,
+                "renderer.point_shadows.enabled": true,
+                "renderer.clustered_lighting": false,
+                "renderer.ray_query_shadows": false,
+                "renderer.ray_query_ao": false
+            }
+        },
+        {
+            "name": "fsr3-quality",
+            "settings": {
+                "renderer.upscaling.mode": "fsr3",
+                "renderer.upscaling.quality": "quality",
+                "renderer.aa_mode": "smaa",
+                "renderer.gtao.enabled": true,
+                "renderer.point_shadows.enabled": true,
+                "renderer.clustered_lighting": true,
+                "renderer.ray_query_shadows": false,
+                "renderer.ray_query_ao": false
+            }
+        },
+        {
+            "name": "fsr3-native-aa",
+            "settings": {
+                "renderer.upscaling.mode": "fsr3",
+                "renderer.upscaling.quality": "native_aa",
+                "renderer.aa_mode": "smaa",
+                "renderer.gtao.enabled": true,
+                "renderer.point_shadows.enabled": true,
+                "renderer.clustered_lighting": true,
+                "renderer.ray_query_shadows": false,
+                "renderer.ray_query_ao": false
+            }
+        },
+        {
+            "name": "native-no-aa",
+            "settings": {
+                "renderer.upscaling.mode": "native",
+                "renderer.aa_mode": "none",
+                "renderer.gtao.enabled": true,
+                "renderer.point_shadows.enabled": true,
+                "renderer.clustered_lighting": true,
+                "renderer.ray_query_shadows": false,
+                "renderer.ray_query_ao": false
+            }
+        },
+        {
+            "name": "native-fxaa",
+            "settings": {
+                "renderer.upscaling.mode": "native",
+                "renderer.aa_mode": "fxaa",
+                "renderer.gtao.enabled": true,
+                "renderer.point_shadows.enabled": true,
+                "renderer.clustered_lighting": true,
+                "renderer.ray_query_shadows": false,
+                "renderer.ray_query_ao": false
+            }
+        },
+        {
+            "name": "native-smaa",
+            "settings": {
+                "renderer.upscaling.mode": "native",
+                "renderer.aa_mode": "smaa",
+                "renderer.gtao.enabled": true,
+                "renderer.point_shadows.enabled": true,
+                "renderer.clustered_lighting": true,
+                "renderer.ray_query_shadows": false,
+                "renderer.ray_query_ao": false
+            }
+        },
+        {
+            "name": "ray-query-shadows",
+            "settings": {
+                "renderer.upscaling.mode": "fsr3",
+                "renderer.upscaling.quality": "balanced",
+                "renderer.aa_mode": "smaa",
+                "renderer.gtao.enabled": true,
+                "renderer.point_shadows.enabled": true,
+                "renderer.clustered_lighting": true,
+                "renderer.ray_query_shadows": true,
+                "renderer.ray_query_soft_shadows": false,
+                "renderer.ray_query_ao": false
+            }
+        }
+    ],
+    "scenes": [
+        {
+            "name": "grass-demo",
+            "path": "Scenes/GrassDemo.kerberos",
+            "camera": {
+                "mode": "auto",
+                "direction": [1.0, 0.55, 1.0],
+                "padding": 1.25
+            }
+        },
+        {
+            "name": "prefab-test",
+            "path": "Scenes/PrefabTest.kerberos",
+            "camera": {
+                "mode": "auto",
+                "direction": [1.0, 0.55, 1.0],
+                "padding": 1.25
+            }
+        }
+    ]
+}
