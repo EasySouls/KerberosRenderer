@@ -5198,6 +5198,9 @@ std::pair<std::pmr::vector<RenderObject>, std::pmr::set<Ref<Material>>> Renderer
         if (!staticMesh.Visible || !staticMesh.StaticMesh /* || !staticMesh.MeshMaterial*/)
             continue;
 
+        if (!staticMesh.StaticMesh->IsReady())
+            continue;
+
         RenderObject renderObject{};
         // renderObject.Transform = transform.GetTransform();
         renderObject.Transform = transform.WorldTransform;
@@ -7646,6 +7649,27 @@ void Renderer::RenderMesh(const vk::raii::CommandBuffer& cmd, const Kerberos::Re
 {
     KBR_TRACY_FUNCTION();
     
+#ifdef KBR_DEBUG
+    if (renderObject.Mesh)
+    {
+        const GPUBuffer& vb = renderObject.Mesh->GetVertexBuffer().GetSlice();
+        const GPUBuffer& ib = renderObject.Mesh->GetIndexBuffer().GetSlice();
+        InsertDebugLabel(cmd, std::format("{}  vb[#{:#x} +{}] ib[#{:#x} +{}]",
+            renderObject.DebugName,
+            vb.Range.Address, vb.Size,
+            ib.Range.Address, ib.Size));
+    }
+    else if (renderObject.Skinned)
+    {
+        InsertDebugLabel(cmd, std::format("{}  svb[#{:#x} +{}] sib[#{:#x} +{}]",
+            renderObject.DebugName,
+            reinterpret_cast<uintptr_t>(static_cast<VkBuffer>(renderObject.Skinned->VertexBuffer)),
+            renderObject.Skinned->VertexCount,
+            reinterpret_cast<uintptr_t>(static_cast<VkBuffer>(renderObject.Skinned->IndexBuffer)),
+            renderObject.Skinned->IndexCount));
+    }
+#endif
+    
     if (const auto skinnedMeshDataOpt = renderObject.Skinned)
     {
         const SkinnedDraw skinnedDraw = skinnedMeshDataOpt.value();
@@ -8334,7 +8358,7 @@ void Renderer::CreateSkyboxResources()
     if (s_Data->Skybox.SkyboxMesh == nullptr) {
         // The project has not been initialized this far
         // s_Data->Skybox.SkyboxMesh = AssetManager::GetDefaultCubeMesh();
-        s_Data->Skybox.SkyboxMesh = CreateRef<Mesh>(ModelLoader::LoadModel(EnginePaths::Assets() / "Models/cube.gltf", None));
+        s_Data->Skybox.SkyboxMesh = ModelLoader::LoadModel(EnginePaths::Assets() / "Models/cube.gltf", None);
     }
     if (s_Data->Skybox.LutBrdfTexture == nullptr) {
         s_Data->Skybox.LutBrdfTexture = CreateRef<Texture2D>();

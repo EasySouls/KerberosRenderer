@@ -85,7 +85,7 @@ namespace Kerberos
 		}
 	}
 
-	Mesh ModelLoader::LoadModel(const std::filesystem::path& path, GLTFLoadingFlags flags)
+	Ref<Mesh> ModelLoader::LoadModel(const std::filesystem::path& path, GLTFLoadingFlags flags)
 	{
 		KBR_TRACY_FUNCTION();
 
@@ -327,6 +327,6 @@ namespace Kerberos
 		}
 
 		const std::string name = path.stem().string();
-        return { name, vertices, indices };
+        return Mesh::Create(name, vertices, indices);
 	}
 }

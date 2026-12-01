@@ -30,6 +30,17 @@ jobs, records/submits the frame, and presents. The Vulkan boundary is
 single-threaded. Worker threads may enqueue main-thread functions and GPU
 upload jobs, but renderer scene queuing is not generally thread-safe.
 
+Asset mesh loading is split across threads. `TaskPool` (asset import) parses
+artifacts and never calls Vulkan. `UploadService` owns one `TransferStream` and
+one `StagingRing` on a dedicated upload thread; `Mesh::Create` allocates pool
+slices and schedules the transfer-queue upload, then marks the mesh ready from
+the main-thread queue only after `TransferStream::Submit` has pushed its
+acquire records. `Renderer::GetRenderObjectsAndUniqueMaterialsFromScene` skips
+meshes where `Mesh::IsReady()` is false, so a freshly loaded mesh can be absent
+for a frame or two. Never construct a mesh with `CreateRef<Mesh>` directly;
+`Mesh::Create` is what schedules the upload and keeps the source vectors alive
+through the job.
+
 Scene rendering is queued before `VulkanContext::Draw()` records commands.
 `Renderer::RecordQueuedSceneRender` consumes pending render state and resets
 the current frame descriptor allocator. Descriptors allocated from a
@@ -561,6 +572,22 @@ Buffers use a mixture of device-local staging allocations and persistently
 mapped host-visible uniform/storage buffers. Images/textures own their Vulkan
 image, memory, view, and sampler state. Texture uploads transition through
 transfer-destination to shader-read-only and commonly wait synchronously.
+
+Vertex and index data do not use one VMA allocation per mesh. `VirtualBufferPool`
+owns one large VMA `VkBuffer` per class (`VertexIndex`, `Storage`, `Uniform`,
+`Staging`), suballocated with `VmaVirtualBlock`. `GPUBuffer` is a non-owning
+slice handle carrying `Buffer` + `Offset` + an absolute BDA `GPUAddressRange`.
+Persistent slices are released through `DeferredReclaimer` keyed to the graphics
+timeline; transient slices are bump-allocated per frame slot and reset by
+`VirtualBufferPool::BeginFrameSlot` immediately after `Draw` waits on that
+slot's timeline value. Pooled slabs use `VK_SHARING_MODE_CONCURRENT`
+(`graphics` + `transfer`) when a separate transfer queue exists, so buffer
+uploads need a semaphore wait plus a same-family acquire barrier, not QFOT.
+Images remain `eExclusive` and use `PendingOwnershipTransfers` release/acquire.
+`VulkanContext::UploadBufferSync` is the boot-time graphics-queue path used
+before `UploadService` starts; runtime uploads go through `TransferStream`.
+`VirtualBufferSlab::Create` only queries a device address when the buffer usage
+includes `SHADER_DEVICE_ADDRESS` (staging slabs do not).
 
 `TextureManager` owns the global update-after-bind texture table and sampler
 objects. Texture slots are packed with sampler selection and exhaustion is an

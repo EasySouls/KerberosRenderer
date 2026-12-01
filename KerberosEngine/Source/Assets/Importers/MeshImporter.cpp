@@ -51,7 +51,7 @@ namespace Kerberos
 
 		// Use filename as mesh name
 		const std::string name = filepath.stem().string();
-		Ref<Mesh> mesh = CreateRef<Mesh>(name, vertices, indices);
+		Ref<Mesh> mesh = Mesh::Create(name, vertices, indices);
 		return mesh;
 	}
 }

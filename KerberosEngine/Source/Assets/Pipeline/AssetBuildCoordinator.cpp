@@ -2,7 +2,9 @@
 #include "AssetBuildCoordinator.hpp"
 
 #include "Assets/Pipeline/ImportPipeline.hpp"
+#include "Renderer/Threading/TaskPool.hpp"
 
+#include <future>
 #include <unordered_set>
 
 namespace Kerberos {
@@ -212,9 +214,23 @@ std::future<AssetBuildReport> AssetBuildCoordinator::BuildAsync(std::filesystem:
 {
     KBR_TRACY_FUNCTION();
 
-    return std::async(std::launch::async, [this, source = std::move(source), force] { 
-        return Build(source, force); 
-    });
+    std::promise<AssetBuildReport> promise;
+    std::future<AssetBuildReport> future = promise.get_future();
+
+    TaskPool::Get().Submit(
+        [this, source = std::move(source), force, promise = std::move(promise)]() mutable
+        {
+            try
+            {
+                promise.set_value(Build(source, force));
+            }
+            catch (...)
+            {
+                promise.set_exception(std::current_exception());
+            }
+        });
+
+    return future;
 }
 
 std::vector<AssetBuildReport> AssetBuildCoordinator::BuildAll(const std::vector<std::filesystem::path>& sources, const bool force)

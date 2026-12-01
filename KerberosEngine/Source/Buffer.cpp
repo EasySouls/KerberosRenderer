@@ -3,8 +3,9 @@
 
 #include "Utils.hpp"
 #include "VulkanContext.hpp"
+#include "Renderer/VirtualBufferPool.hpp"
 
-// TODO: Use VMA
+import Kerberos;
 
 namespace {
 // VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR is only a legal usage flag when
@@ -48,84 +49,34 @@ namespace Kerberos {
 
 VertexBuffer::VertexBuffer(const std::vector<Vertex>& vertices) 
 {
-	const vk::raii::Device& device = VulkanContext::Get().GetDevice();
+    if (vertices.empty())
+    {
+        return;
+    }
 
-	const vk::DeviceSize bufferSize = sizeof(vertices[0]) * vertices.size();
-	const vk::BufferCreateInfo stagingInfo{ 
-		.size = bufferSize, 
-		.usage = vk::BufferUsageFlagBits::eTransferSrc, 
-		.sharingMode = vk::SharingMode::eExclusive 
-	};
-	const vk::raii::Buffer stagingBuffer(device, stagingInfo);
-	const vk::MemoryRequirements memRequirementsStaging = stagingBuffer.getMemoryRequirements();
-	const vk::MemoryAllocateInfo memoryAllocateInfoStaging{
-		.allocationSize = memRequirementsStaging.size,
-		.memoryTypeIndex = FindMemoryType(memRequirementsStaging.memoryTypeBits,
-										  vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)
-	};
-	const vk::raii::DeviceMemory stagingBufferMemory(device, memoryAllocateInfoStaging);
+    auto& context = VulkanContext::Get();
+    const auto bytes = std::as_bytes(std::span{ vertices });
 
-	stagingBuffer.bindMemory(stagingBufferMemory, 0);
-	void* dataStaging = stagingBufferMemory.mapMemory(0, stagingInfo.size);
-	std::memcpy(dataStaging, vertices.data(), stagingInfo.size);
-	stagingBufferMemory.unmapMemory();
-
-	const vk::BufferCreateInfo bufferInfo{
-		.size = bufferSize,
-		.usage = vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eShaderDeviceAddress | AccelerationStructureInputUsage(),
-		.sharingMode = vk::SharingMode::eExclusive
-	};
-	m_Buffer = vk::raii::Buffer(device, bufferInfo);
-
-	const vk::MemoryRequirements memRequirements = m_Buffer.getMemoryRequirements();
-	constexpr vk::MemoryAllocateFlagsInfo flagsInfo{ .flags = vk::MemoryAllocateFlagBits::eDeviceAddress };
-	const vk::MemoryAllocateInfo memoryAllocateInfo{
-		.pNext = &flagsInfo,
-		.allocationSize = memRequirements.size,
-		.memoryTypeIndex = FindMemoryType(memRequirements.memoryTypeBits,
-										  vk::MemoryPropertyFlagBits::eDeviceLocal),
-	};
-	m_BufferMemory = vk::raii::DeviceMemory(device, memoryAllocateInfo);
-
-	m_Buffer.bindMemory(*m_BufferMemory, 0);
-
-	VulkanContext::Get().CopyBuffer(stagingBuffer, m_Buffer, stagingInfo.size);
-
-	const vk::BufferDeviceAddressInfo bufferDeviceAddressInfo{
-		.buffer = *m_Buffer
-	};
-	m_DeviceAddress = device.getBufferAddress(bufferDeviceAddressInfo);
+    const auto slice = context.GetVirtualBufferPool().Allocate(
+        BufferClass::VertexIndex, BufferLifetime::Persistent, bytes.size());
+    KBRAssert(slice.has_value(), "Vertex buffer pool exhausted");
+    m_Slice = *slice;
 }
 
 IndexBuffer::IndexBuffer(const std::vector<uint32_t>& indices) 
 {
-	const vk::raii::Device& device = VulkanContext::Get().GetDevice();
+    if (indices.empty())
+    {
+        return;
+    }
 
-	const vk::DeviceSize bufferSize = sizeof(indices[0]) * indices.size();
+    auto& context = VulkanContext::Get();
+    const auto bytes = std::as_bytes(std::span{ indices });
 
-	vk::raii::Buffer stagingBuffer({});
-	vk::raii::DeviceMemory stagingBufferMemory({});
-	CreateBuffer(device,
-				 bufferSize,
-				 vk::BufferUsageFlagBits::eTransferSrc,
-				 vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
-				 stagingBuffer, stagingBufferMemory);
-
-	void* data = stagingBufferMemory.mapMemory(0, bufferSize);
-	std::memcpy(data, indices.data(), bufferSize);
-	stagingBufferMemory.unmapMemory();
-
-	CreateBuffer(device, bufferSize,
-				 vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress | AccelerationStructureInputUsage(),
-				 vk::MemoryPropertyFlagBits::eDeviceLocal,
-				 m_Buffer, m_BufferMemory);
-
-	VulkanContext::Get().CopyBuffer(stagingBuffer, m_Buffer, bufferSize);
-
-	const vk::BufferDeviceAddressInfo bufferDeviceAddressInfo{
-		.buffer = *m_Buffer
-	};
-	m_DeviceAddress = device.getBufferAddress(bufferDeviceAddressInfo);
+    const auto slice = context.GetVirtualBufferPool().Allocate(
+        BufferClass::VertexIndex, BufferLifetime::Persistent, bytes.size());
+    KBRAssert(slice.has_value(), "Index buffer pool exhausted");
+    m_Slice = *slice;
 }
 
 UniformBuffer::UniformBuffer(const vk::DeviceSize bufferSize) 

@@ -1882,6 +1882,23 @@ Thumbs.db
 		}
 
 		ImGui::Separator();
+	    
+	    if (ImGui::CollapsingHeader("Virtual buffer pool"))
+	    {
+	        static std::string cachedStats;
+	        static int lastRefreshFrame = -(1 << 20);
+
+	        const int frameCount = ImGui::GetFrameCount();
+	        if (ImGui::Button("Refresh") || frameCount - lastRefreshFrame > 120)
+	        {
+	            cachedStats = VulkanContext::Get().GetVirtualBufferPool().BuildStatsString();
+	            lastRefreshFrame = frameCount;
+	        }
+
+	        ImGui::TextUnformatted(cachedStats.c_str());
+	    }
+	    
+	    ImGui::Separator();
 
 		const auto memoryBudgetInfo = VulkanContext::Get().GetMemoryBudgetInfo();
 

@@ -18,6 +18,15 @@ The asset system has four related layers:
 - Runtime loading: `RuntimeAssetManager`, `RuntimeAssetResolver`, and
   `RuntimeAssetLoader` resolve registry entries and load supported native data.
 
+Async work is split by responsibility. `TaskPool` parses/imports artifacts on
+worker threads and never calls Vulkan; `AssetImporter::ImportAssetAsync` and
+`AssetBuildCoordinator::BuildAsync` submit to it and deliver results through a
+`std::promise`. `UploadService` owns the transfer queue on one upload thread and
+performs GPU uploads. `Mesh::Create` allocates pool slices and schedules the
+upload, setting `IsReady()` only after the transfer submit has published its
+acquire record, so loaders must not construct `Mesh` through `CreateRef`
+directly.
+
 The active manager is selected through `Project`; `AssetManager` is the static
 facade used by engine and editor consumers. See
 `KerberosEngine/Source/Assets/Asset.hpp`,

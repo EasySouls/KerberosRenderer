@@ -7,8 +7,8 @@
 #include "Renderer/Textures/Texture2D.hpp"
 #include "Renderer/ImGuiDescriptorSetManager.hpp"
 #include "Renderer/VulkanQueue.hpp"
+#include "Renderer/VirtualBufferPool.hpp"
 
-#include <limits>
 #include <optional>
 #include <vector>
 #include <type_traits>
@@ -19,6 +19,9 @@ struct GLFWwindow;
 
 namespace Kerberos
 {
+    class PendingOwnershipTransfers;
+    class DeferredReclaimer;
+
 	class VulkanContext final
 	{
 	public:
@@ -59,9 +62,11 @@ namespace Kerberos
 	    void EndSingleTimeCommands(const vk::raii::CommandBuffer& commandBuffer, OperationType type) const;
 
 	    void CopyBuffer(
-            const vk::raii::Buffer& srcBuffer,
-            const vk::raii::Buffer& dstBuffer,
+            const vk::Buffer& srcBuffer,
+            const vk::Buffer& dstBuffer,
             vk::DeviceSize size,
+            vk::DeviceSize srcOffset = 0,
+            vk::DeviceSize dstOffset = 0,
             const vk::raii::Semaphore* waitSemaphore = nullptr,
             const vk::raii::Semaphore* signalSemaphore = nullptr
         ) const;
@@ -82,8 +87,10 @@ namespace Kerberos
 	    vk::Format FindSupportedFormat(const std::vector<vk::Format>& candidates,
                                        vk::ImageTiling tiling,
                                        vk::FormatFeatureFlags features) const;
+	    
+	    void UploadBufferSync(const GPUBuffer& destination, std::span<const std::byte> data) const;
 
-	    uint32_t GetMaxFramesInFlight() const;
+        static uint32_t GetMaxFramesInFlight();
 	    uint32_t GetCurrentFrameIndex() const { return m_FrameIndex; }
 	    uint32_t GetFrameCount() const { return m_FrameCount; }
 	    vk::PresentModeKHR GetPresentMode() const { return m_PresentMode; }
@@ -91,6 +98,10 @@ namespace Kerberos
 	    const std::string& GetPhysicalDeviceName() const { return m_PhysicalDeviceName; }
 
 	    const VMA::Allocator& GetAllocator() const { return m_Allocator; }
+	    DeferredReclaimer& GetReclaimer() const { return *m_DeferredReclaimer; }
+	    VirtualBufferPool& GetVirtualBufferPool() const { return *m_VirtualBufferPool; }
+	    
+	    PendingOwnershipTransfers& GetPendingTransfers() const { return *m_PendingAcquires; }
 
 	    void WaitIdle() const;
 
@@ -208,7 +219,7 @@ namespace Kerberos
 	    static VulkanContext& Get() { return *s_Instance; }
 
 	private:
-	    void RecordCommandBuffer(uint32_t imageIndex) const;
+	    void RecordCommandBuffer(uint32_t imageIndex);
 
 	    void CreateInstance();
 	    void SetupDebugMessenger();
@@ -283,8 +294,13 @@ namespace Kerberos
 	    QueueSelection m_QueueSelection{};
 	    
 	    std::array<uint64_t, MaxFramesInFlight> m_FramePendingValues{};
+	    
+	    Owner<PendingOwnershipTransfers> m_PendingAcquires{};
+        uint64_t m_PendingTransferWaitValue = 0;
 
 		VMA::Allocator m_Allocator{};
+	    Owner<VirtualBufferPool> m_VirtualBufferPool{};
+	    Owner<DeferredReclaimer> m_DeferredReclaimer{};
 
 		vk::SampleCountFlagBits m_MaxMSAASamples = vk::SampleCountFlagBits::e1;
 

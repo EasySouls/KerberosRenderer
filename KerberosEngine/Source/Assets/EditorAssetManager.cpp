@@ -53,7 +53,7 @@ namespace Kerberos
 			vertices.reserve(positions.size());
 			for (const auto& position : positions)
 				vertices.push_back({ .Position = position, .Tangent = glm::vec4(0, 0, 0, 1) });
-			return CreateRef<Mesh>("EditorDefaultCube", vertices, indices);
+			return Mesh::Create("EditorDefaultCube", vertices, indices);
 		}
 	}
 

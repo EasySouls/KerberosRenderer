@@ -93,6 +93,12 @@ namespace Kerberos
                 continue;
 			}
 
+			if (!meshRef->IsReady())
+			{
+				// The pool slice has no valid vertex/index data until the upload completes
+				continue;
+			}
+
 			Mesh* mesh = meshRef.get();
             if (!m_BLASCache.contains(mesh))
             {

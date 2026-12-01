@@ -17,6 +17,6 @@ namespace Kerberos
 	class ModelLoader
 	{
 	public:
-		static Mesh LoadModel(const std::filesystem::path& path, GLTFLoadingFlags flags = GLTFLoadingFlags::None);
+		[[nodiscard]] static Ref<Mesh> LoadModel(const std::filesystem::path& path, GLTFLoadingFlags flags = GLTFLoadingFlags::None);
 	};
 }

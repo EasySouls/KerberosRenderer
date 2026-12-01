@@ -6,6 +6,7 @@
 #include "Assets/Asset.hpp"
 #include "Buffer.hpp"
 
+#include <atomic>
 #include <vector>
 #include <string>
 
@@ -17,13 +18,28 @@ namespace Kerberos
 	public:
 		Mesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices);
 		Mesh(const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices);
-		~Mesh() override = default;
+		~Mesh() override;
 
 		Mesh(const Mesh&) = delete;
 		Mesh& operator=(const Mesh&) = delete;
 
-		Mesh(Mesh&&) = default;
-		Mesh& operator=(Mesh&&) = default;
+		Mesh(Mesh&&) = delete;
+		Mesh& operator=(Mesh&&) = delete;
+
+		/**
+		 * Builds a mesh and schedules its GPU upload. Meshes whose upload is still
+		 * in flight report IsReady() == false and are skipped by the renderer.
+		 * Construct meshes through these factories instead of CreateRef<Mesh>:
+		 * the GPU buffers are pool slices, not owned copies, and the upload needs
+		 * a live shared_ptr to keep the source data alive.
+		 */
+		[[nodiscard]] static Ref<Mesh> Create(const std::string& name,
+		                                      const std::vector<Vertex>& vertices,
+		                                      const std::vector<uint32_t>& indices);
+		[[nodiscard]] static Ref<Mesh> Create(const std::vector<Vertex>& vertices,
+		                                      const std::vector<uint32_t>& indices);
+
+		[[nodiscard]] bool IsReady() const { return m_Ready.load(std::memory_order_acquire); }
 
 		void Draw(vk::CommandBuffer commandBuffer) const;
 
@@ -44,6 +60,10 @@ namespace Kerberos
 		const AABB& GetBoundingBox() const { return m_BoundingBox; }
 
 	private:
+		void ScheduleUpload(const Ref<Mesh>& self);
+		void UploadSynchronously();
+
+	private:
 		std::vector<Vertex> m_Vertices;
 		std::vector<uint32_t> m_Indices;
 
@@ -53,5 +73,7 @@ namespace Kerberos
 		IndexBuffer m_IndexBuffer;
 
 		AABB m_BoundingBox;
+
+		std::atomic<bool> m_Ready{ false };
 	};
 }

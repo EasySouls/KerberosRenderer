@@ -5,6 +5,8 @@
 
 #include "Renderer/Textures/Texture.hpp"
 #include "Renderer/Renderer.hpp"
+#include "Renderer/DeferredReclaimer.hpp"
+#include "Renderer/Threading/PendingOwnershipTransfers.hpp"
 #include "Profiling/Profilers.hpp"
 #include "Profiling/TracyGpuInstrumentation.hpp"
 #include "Utils.hpp"
@@ -317,6 +319,8 @@ namespace Kerberos
 		SetupImGui();
 	    
 	    SetupTracyGPUProfiling();
+	    
+	    m_PendingAcquires = CreateOwner<PendingOwnershipTransfers>(m_QueueSelection.Graphics.FamilyIndex, m_QueueSelection.Transfer.FamilyIndex);
 	}
 
 	VulkanContext::~VulkanContext()
@@ -358,6 +362,9 @@ namespace Kerberos
 			
 		    m_GraphicsQueue.WaitFor(m_FramePendingValues[m_FrameIndex]);
 		}
+	    
+	    m_DeferredReclaimer->Collect(*this);
+	    m_VirtualBufferPool->BeginFrameSlot(m_FrameIndex);
 
 		uint32_t imageIndex = 0;
 		{
@@ -401,13 +408,22 @@ namespace Kerberos
             };
 	    }
 	    
-	    const std::array<vk::SemaphoreSubmitInfo, 1> waits{
-	        vk::SemaphoreSubmitInfo{
-	            .semaphore = *m_PresentCompleteSemaphores[m_FrameIndex],
-                .value = 0,
-                .stageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput
-            }
+	    std::array<vk::SemaphoreSubmitInfo, 2> waits{};
+	    uint32_t waitCount = 0;
+	    waits[waitCount++] = vk::SemaphoreSubmitInfo{
+	        .semaphore = *m_PresentCompleteSemaphores[m_FrameIndex],
+            .value = 0,
+            .stageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput
 	    };
+	    
+	    if (m_QueueSelection.SeparateTransfer && m_PendingTransferWaitValue != 0)
+	    {
+	        waits[waitCount++] = vk::SemaphoreSubmitInfo{
+	            .semaphore = m_TransferQueue.GetTimelineSemaphore(),
+                .value = m_PendingTransferWaitValue,
+                .stageMask = vk::PipelineStageFlagBits2::eAllCommands
+            };
+	    }
 	    
 	    const std::array<vk::CommandBufferSubmitInfo, 1> commands{
 	        vk::CommandBufferSubmitInfo{ .commandBuffer = *m_CommandBuffers[m_FrameIndex] }
@@ -418,7 +434,7 @@ namespace Kerberos
 		    
 		    m_FramePendingValues[m_FrameIndex] = m_GraphicsQueue.Submit(
                 commands,
-                waits,
+                std::span{ waits }.first(waitCount),
                 std::span{ additionalSignals }.first(additionalSignalCount));
 		}
 
@@ -601,31 +617,39 @@ namespace Kerberos
 	}
 
 	void VulkanContext::CopyBuffer(
-		const vk::raii::Buffer& srcBuffer,
-		const vk::raii::Buffer& dstBuffer,
+		const vk::Buffer& srcBuffer,
+		const vk::Buffer& dstBuffer,
 		const vk::DeviceSize size,
+		const vk::DeviceSize srcOffset,
+		const vk::DeviceSize dstOffset,
 		const vk::raii::Semaphore* waitSemaphore,
 		const vk::raii::Semaphore* signalSemaphore
 	) const
 	{
 		KBR_TRACY_FUNCTION();
 
-	    const QueueRole role = m_QueueSelection.SeparateTransfer
-            ? QueueRole::Transfer
-            : QueueRole::Graphics;
-	    VulkanQueue& queue = GetQueue(role);
+		// Synchronous copies stay on the graphics queue. A host wait after a
+		// transfer-queue copy is not a device memory dependency, so the first
+		// graphics use of the destination would still need an acquire barrier.
+		// Runtime uploads go through TransferStream instead.
+		const QueueRole role = QueueRole::Graphics;
+		VulkanQueue& queue = GetQueue(role);
 
-	    const vk::CommandBufferAllocateInfo allocInfo{
-	        .commandPool = GetCommandPool(role),
-            .level = vk::CommandBufferLevel::ePrimary,
-            .commandBufferCount = 1
-        };
-	    const vk::raii::CommandBuffer copyCmd =
-            std::move(m_Device.allocateCommandBuffers(allocInfo).front());
+		const vk::CommandBufferAllocateInfo allocInfo{
+			.commandPool = GetCommandPool(role),
+			.level = vk::CommandBufferLevel::ePrimary,
+			.commandBufferCount = 1
+		};
+		const vk::raii::CommandBuffer copyCmd =
+			std::move(m_Device.allocateCommandBuffers(allocInfo).front());
 
-	    copyCmd.begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
-	    copyCmd.copyBuffer(*srcBuffer, *dstBuffer, vk::BufferCopy{ .size = size });
-	    copyCmd.end();
+		copyCmd.begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
+		copyCmd.copyBuffer(srcBuffer, dstBuffer, vk::BufferCopy{
+			.srcOffset = srcOffset,
+			.dstOffset = dstOffset,
+			.size = size
+		});
+		copyCmd.end();
 
 	    std::array<vk::SemaphoreSubmitInfo, 1> waits{};
 	    std::span<const vk::SemaphoreSubmitInfo> waitSpan{};
@@ -844,9 +868,30 @@ namespace Kerberos
 		throw std::runtime_error("Failed to find supported format!");
 	}
 
-	uint32_t VulkanContext::GetMaxFramesInFlight() const
-	{
-		return VulkanContext::MaxFramesInFlight;
+    void VulkanContext::UploadBufferSync(const GPUBuffer& destination, const std::span<const std::byte> data) const
+    {
+	    if (data.empty())
+	    {
+	        return;
+	    }
+
+	    VirtualBufferPool& pool = *m_VirtualBufferPool;
+	    
+        const auto staging = pool.Allocate(BufferClass::Staging, BufferLifetime::Persistent, data.size());
+	    KBRAssert(staging.has_value(), "Failed to allocate staging buffer for UploadBufferSync");
+        
+	    std::memcpy(pool.Map(*staging), data.data(), data.size());
+	    pool.Flush(*staging, 0, data.size());
+	    
+	    CopyBuffer(staging->Buffer, destination.Buffer, data.size(),
+	               staging->Offset, destination.Offset);
+	    
+	    pool.Release(*staging, m_GraphicsQueue.LastSubmittedValue());
+    }
+
+    uint32_t VulkanContext::GetMaxFramesInFlight()
+    {
+		return MaxFramesInFlight;
 	}
 
 	void VulkanContext::WaitIdle() const
@@ -946,11 +991,13 @@ namespace Kerberos
 		m_FramebufferResized = true;
 	}
 
-	void VulkanContext::RecordCommandBuffer(const uint32_t imageIndex) const
+	void VulkanContext::RecordCommandBuffer(const uint32_t imageIndex)
 	{
 		KBR_TRACY_FUNCTION();
 
 		m_CommandBuffers[m_FrameIndex].begin({});
+	    
+	    m_PendingTransferWaitValue = m_PendingAcquires->Drain(m_CommandBuffers[m_FrameIndex]);
 
 		Renderer::RecordQueuedSceneRender(m_CommandBuffers[m_FrameIndex]);
 
@@ -1709,6 +1756,10 @@ namespace Kerberos
 		KBRAssert(m_Device != nullptr, "VkDevice has to be initialized to create allocator!");
 
 		m_Allocator = VMA::CreateAllocator(m_Instance, m_PhysicalDevice, m_Device);
+	    
+	    m_DeferredReclaimer = CreateOwner<DeferredReclaimer>();
+	    m_VirtualBufferPool = CreateOwner<VirtualBufferPool>();
+	    m_VirtualBufferPool->Initialize(*this, *m_DeferredReclaimer, MaxFramesInFlight);
 	}
 
 	static vk::SurfaceFormatKHR ChooseSwapSurfaceFormat(const std::vector<vk::SurfaceFormatKHR>& availableFormats)
@@ -2037,6 +2088,8 @@ namespace Kerberos
 	void VulkanContext::Cleanup() const
 	{
 		m_Device.waitIdle();
+	    
+	    m_DeferredReclaimer->Flush();
 
 #if defined(KBR_ENABLE_TRACY)
 		for (int i = 0; i < s_TracyContexts.size(); i++)

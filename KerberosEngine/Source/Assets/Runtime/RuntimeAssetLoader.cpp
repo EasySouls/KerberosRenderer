@@ -56,7 +56,7 @@ Ref<Mesh> LoadMesh(AssetHandle handle, const std::filesystem::path& path)
 		std::vector<Vertex> vertices(native.VertexData.size() / sizeof(Vertex));
 		if (!native.VertexData.empty())
 			std::memcpy(vertices.data(), native.VertexData.data(), native.VertexData.size());
-		auto mesh = CreateRef<Mesh>(path.stem().string(), vertices, native.Indices);
+		auto mesh = Mesh::Create(path.stem().string(), vertices, native.Indices);
 		mesh->GetHandle() = handle;
 		return mesh;
 	}
@@ -88,7 +88,7 @@ Ref<Mesh> LoadMesh(AssetHandle handle, const std::filesystem::path& path)
 	std::vector<uint32_t> indices(indexCount);
 	if (indexBytes && !stream.read(reinterpret_cast<char*>(indices.data()), indexBytes))
 		return nullptr;
-	auto mesh = CreateRef<Mesh>(path.stem().string(), vertices, indices);
+	auto mesh = Mesh::Create(path.stem().string(), vertices, indices);
 	mesh->GetHandle() = handle;
 	return mesh;
 }

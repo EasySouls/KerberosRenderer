@@ -2,6 +2,7 @@
 
 #include "Vulkan.hpp"
 #include "Renderer/Vertex.hpp"
+#include "Renderer/GPUBuffer.hpp"
 
 void CreateBuffer(
 	const vk::raii::Device& device,
@@ -25,14 +26,13 @@ class VertexBuffer
 public:
 	explicit VertexBuffer(const std::vector<Vertex>& vertices);
 
-	const vk::raii::Buffer& GetBuffer() const { return m_Buffer; }
-	const vk::raii::DeviceMemory& GetBufferMemory() const { return m_BufferMemory; }
-	vk::DeviceAddress GetDeviceAddress() const { return m_DeviceAddress; }
+    const GPUBuffer& GetSlice() const { return m_Slice; }
+    vk::Buffer GetBuffer() const { return m_Slice.Buffer; }
+    vk::DeviceSize GetOffset() const { return m_Slice.Offset; }
+    vk::DeviceAddress GetDeviceAddress() const { return m_Slice.Address(); }
 
 private:
-	vk::raii::Buffer m_Buffer = nullptr;
-	vk::raii::DeviceMemory m_BufferMemory = nullptr;
-	vk::DeviceAddress m_DeviceAddress = 0;
+	GPUBuffer m_Slice{};
 };
 
 class IndexBuffer
@@ -40,14 +40,13 @@ class IndexBuffer
 public:
 	explicit IndexBuffer(const std::vector<uint32_t>& indices);
 
-	const vk::raii::Buffer& GetBuffer() const { return m_Buffer; }
-	const vk::raii::DeviceMemory& GetBufferMemory() const { return m_BufferMemory; }
-	vk::DeviceAddress GetDeviceAddress() const { return m_DeviceAddress; }
+    const GPUBuffer& GetSlice() const { return m_Slice; }
+    vk::Buffer GetBuffer() const { return m_Slice.Buffer; }
+    vk::DeviceSize GetOffset() const { return m_Slice.Offset; }
+    vk::DeviceAddress GetDeviceAddress() const { return m_Slice.Address(); }
 
 private:
-	vk::raii::Buffer m_Buffer = nullptr;
-	vk::raii::DeviceMemory m_BufferMemory = nullptr;
-	vk::DeviceAddress m_DeviceAddress = 0;
+	GPUBuffer m_Slice{};
 };
 
 class UniformBuffer

@@ -224,7 +224,7 @@ namespace Kerberos
 			}
 
 			// Create a single mesh for this material group
-			const auto mergedMesh = CreateRef<Mesh>(combinedVertices, combinedIndices);
+			const auto mergedMesh = Mesh::Create(combinedVertices, combinedIndices);
 
 			// Find the corresponding material
 			const Ref<DeprecatedMaterial> material = (info.materials.size() > materialIndex) ? info.materials[materialIndex] : info.materials.front();
