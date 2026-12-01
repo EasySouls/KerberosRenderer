@@ -53,42 +53,22 @@ Texture2D::Texture2D(const TextureSpecification& spec, const Buffer& buffer)
 	if (generateMipmaps)
 		usageFlags |= vk::ImageUsageFlagBits::eTransferSrc;
 
-	// Create a host-visible staging buffer that contains the raw image data
-	vk::BufferCreateInfo bufferCreateInfo{
-		.size = buffer.Size,
-		.usage = vk::BufferUsageFlagBits::eTransferSrc,
-		.sharingMode = vk::SharingMode::eExclusive
-	};
-	vk::raii::Buffer stagingBuffer = device.createBuffer(bufferCreateInfo, nullptr);
+	// Stage the base level through the shared host-visible staging pool instead
+	// of a per-texture VMA allocation.
+	const auto staging = context.GetVirtualBufferPool().Allocate(
+		BufferClass::Staging, BufferLifetime::Persistent, buffer.Size);
+	KBRAssert(staging.has_value(), "Texture2D - staging pool exhausted");
 
-	// Get memory requirements for the staging buffer (alignment, memory type bits)
-	vk::MemoryRequirements memReqs = stagingBuffer.getMemoryRequirements();
+	const vk::Buffer stagingBuffer = staging->Buffer;
+	const vk::DeviceSize stagingOffset = staging->Offset;
 
-	if (memReqs.size == 0) 
-	{
-		Log::CoreError("Texture2D::Texture2D - failed to create staging buffer for texture upload, memory requirements size is 0");
-		return;
-	}
+	std::memcpy(VirtualBufferPool::Map(*staging), buffer.Data, buffer.Size);
+	VirtualBufferPool::Flush(*staging, 0, buffer.Size);
 
-	KBRAssert(memReqs.size >= buffer.Size, "Texture2D::Texture2D - staging buffer memory requirements size ({}) is smaller than buffer size ({}), cannot copy data", memReqs.size, buffer.Size);
-
-	vk::MemoryAllocateInfo memAllocInfo{
-		.allocationSize = memReqs.size,
-		// Get memory type index for a host visible buffer
-		.memoryTypeIndex = FindMemoryType(memReqs.memoryTypeBits, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)
-	};
-	vk::raii::DeviceMemory stagingMemory = device.allocateMemory(memAllocInfo, nullptr);
-	stagingBuffer.bindMemory(stagingMemory, 0);
-
-	// Copy texture data into staging buffer
-	void* data = stagingMemory.mapMemory(0, memReqs.size);
-	std::memcpy(data, buffer.Data, buffer.Size);
-	stagingMemory.unmapMemory();
-
-	// The buffer contains the base level only, enerated levels are filled below.
+	// The buffer contains the base level only, generated levels are filled below.
 	std::vector<vk::BufferImageCopy> bufferCopyRegions;
 	bufferCopyRegions.push_back(vk::BufferImageCopy{
-		.bufferOffset = 0,
+		.bufferOffset = stagingOffset,
 		.imageSubresource = {
 			.aspectMask = vk::ImageAspectFlagBits::eColor,
 			.mipLevel = 0,
@@ -121,9 +101,12 @@ Texture2D::Texture2D(const TextureSpecification& spec, const Buffer& buffer)
 		imageCreateInfo.usage |= vk::ImageUsageFlagBits::eTransferDst;
 	}
 	image = device.createImage(imageCreateInfo, nullptr);
-	memReqs = image.getMemoryRequirements();
-	memAllocInfo.allocationSize = memReqs.size;
-	memAllocInfo.memoryTypeIndex = FindMemoryType(memReqs.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+	// Allocate and bind memory for the image
+	const vk::MemoryRequirements memReqs = image.getMemoryRequirements();
+	const vk::MemoryAllocateInfo memAllocInfo{
+	    .allocationSize = memReqs.size,
+        .memoryTypeIndex = FindMemoryType(memReqs.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal)
+	};
 	deviceMemory = device.allocateMemory(memAllocInfo, nullptr);
 	image.bindMemory(deviceMemory, 0);
 
@@ -166,6 +149,9 @@ Texture2D::Texture2D(const TextureSpecification& spec, const Buffer& buffer)
 			imageLayout,
 			subresourceRange);
 	});
+
+	context.GetVirtualBufferPool().Release(
+		*staging, context.GetQueue(QueueRole::Graphics).LastSubmittedValue());
 
 	CreateSampler(device);
 
@@ -237,29 +223,16 @@ Texture2D::Texture2D(const std::filesystem::path& filepath)
 	// Get device properties for the requested texture format
 	//vk::FormatProperties formatProperties = context.GetFormatProperties(format);
 
-	// Create a host-visible staging buffer that contains the raw image data
-	vk::BufferCreateInfo bufferCreateInfo{
-		.size = ktxTextureSize,
-		.usage = vk::BufferUsageFlagBits::eTransferSrc,
-		.sharingMode = vk::SharingMode::eExclusive
-	};
-	vk::raii::Buffer stagingBuffer = device.createBuffer(bufferCreateInfo, nullptr);
+	// Stage the texture through the shared host-visible staging pool.
+	const auto staging = context.GetVirtualBufferPool().Allocate(
+		BufferClass::Staging, BufferLifetime::Persistent, ktxTextureSize);
+	KBRAssert(staging.has_value(), "Texture2D - staging pool exhausted");
 
-	// Get memory requirements for the staging buffer (alignment, memory type bits)
-	vk::MemoryRequirements memReqs = stagingBuffer.getMemoryRequirements();
-	vk::MemoryAllocateInfo memAllocInfo{
-		.allocationSize = memReqs.size,
-		// Get memory type index for a host visible buffer
-		.memoryTypeIndex = FindMemoryType(memReqs.memoryTypeBits, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)
-	};
-	vk::raii::DeviceMemory stagingMemory = device.allocateMemory(memAllocInfo, nullptr);
-	stagingBuffer.bindMemory(stagingMemory, 0);
+	const vk::Buffer stagingBuffer = staging->Buffer;
+	const vk::DeviceSize stagingOffset = staging->Offset;
 
-	// Copy texture data into staging buffer
-	uint8_t* data{ nullptr };
-	data = static_cast<uint8_t*>(stagingMemory.mapMemory(0, memReqs.size));
-	std::memcpy(data, ktxTextureData, ktxTextureSize);
-	stagingMemory.unmapMemory();
+	std::memcpy(VirtualBufferPool::Map(*staging), ktxTextureData, ktxTextureSize);
+	VirtualBufferPool::Flush(*staging, 0, ktxTextureSize);
 
 	// Setup buffer copy regions for each mip level
 	std::vector<vk::BufferImageCopy> bufferCopyRegions;
@@ -269,7 +242,7 @@ Texture2D::Texture2D(const std::filesystem::path& filepath)
 		KTX_error_code res = ktxTexture_GetImageOffset(reinterpret_cast<ktxTexture*>(ktxTex), i, 0, 0, &offset);
 		KBRAssert(res == KTX_SUCCESS, "Texture2D::Texture2D - Failed to get image offset for mip level {}", i);
 		vk::BufferImageCopy bufferCopyRegion{
-			.bufferOffset = offset,
+			.bufferOffset = stagingOffset + offset,
 			.imageSubresource = {
 				.aspectMask = vk::ImageAspectFlagBits::eColor,
 				.mipLevel = i,
@@ -304,9 +277,11 @@ Texture2D::Texture2D(const std::filesystem::path& filepath)
 		imageCreateInfo.usage |= vk::ImageUsageFlagBits::eTransferDst;
 	}
 	image = device.createImage(imageCreateInfo, nullptr);
-	memReqs = image.getMemoryRequirements();
-	memAllocInfo.allocationSize = memReqs.size;
-	memAllocInfo.memoryTypeIndex = FindMemoryType(memReqs.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    const vk::MemoryRequirements memReqs = image.getMemoryRequirements();
+    const vk::MemoryAllocateInfo memAllocInfo{
+        .allocationSize = memReqs.size,
+        .memoryTypeIndex = FindMemoryType(memReqs.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal)
+    };
 	deviceMemory = device.allocateMemory(memAllocInfo, nullptr);
 	image.bindMemory(deviceMemory, 0);
 
@@ -348,6 +323,9 @@ Texture2D::Texture2D(const std::filesystem::path& filepath)
 			imageLayout,
 			subresourceRange);
 	});
+
+	context.GetVirtualBufferPool().Release(
+		*staging, context.GetQueue(QueueRole::Graphics).LastSubmittedValue());
 
 	ktxTexture2_Destroy(ktxTex);
 

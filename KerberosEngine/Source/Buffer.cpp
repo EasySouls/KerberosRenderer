@@ -81,41 +81,93 @@ IndexBuffer::IndexBuffer(const std::vector<uint32_t>& indices)
 
 UniformBuffer::UniformBuffer(const vk::DeviceSize bufferSize) 
 {
-	const vk::raii::Device& device = VulkanContext::Get().GetDevice();
+    auto& context = VulkanContext::Get();
+    const auto slice = context.GetVirtualBufferPool().Allocate(
+        BufferClass::Uniform, BufferLifetime::Persistent, bufferSize);
+    KBRAssert(slice.has_value(), "Uniform buffer pool exhausted");
+    m_Slice = *slice;
+}
 
-	CreateBuffer(device,
-				 bufferSize,
-				 vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress,
-				 vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
-				 m_Buffer, m_BufferMemory);
+UniformBuffer::~UniformBuffer()
+{
+    auto& context = VulkanContext::Get();
+    if (m_Slice.IsValid())
+    {
+        context.GetVirtualBufferPool().Release(
+            m_Slice, context.GetQueue(QueueRole::Graphics).LastSubmittedValue());
+    }
+}
 
-	m_MappedData = m_BufferMemory.mapMemory(0, bufferSize);
+UniformBuffer::UniformBuffer(UniformBuffer&& other) noexcept
+    : m_Slice(other.m_Slice)
+{
+    other.m_Slice = {};
+}
+
+void* UniformBuffer::GetMappedData() const
+{
+    KBRAssert(m_Slice.IsValid() && m_Slice.Owner != nullptr && m_Slice.Owner->IsHostVisible(),
+              "Uniform buffer is not host visible");
+    return VirtualBufferPool::Map(m_Slice);
+}
+
+void UniformBuffer::Flush(const vk::DeviceSize offset, const vk::DeviceSize size) const
+{
+    VirtualBufferPool::Flush(m_Slice, offset,
+        size == vk::WholeSize ? (m_Slice.Size - offset) : size);
 }
 
 StorageBuffer::StorageBuffer(const vk::DeviceSize bufferSize,
                              const vk::BufferUsageFlags extraUsage,
                              const BufferMemoryUsage memoryUsage)
 {
-	const vk::raii::Device& device = VulkanContext::Get().GetDevice();
+    // The pool class already carries TRANSFER_DST/TRANSFER_SRC and
+    // SHADER_DEVICE_ADDRESS for storage buffers.
+    (void)extraUsage;
 
-	const vk::BufferUsageFlags usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress | extraUsage;
-    
-    const vk::MemoryPropertyFlags memoryProperties = memoryUsage == BufferMemoryUsage::DeviceLocal
-        ? vk::MemoryPropertyFlagBits::eDeviceLocal
-        : vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+    m_HostVisible = memoryUsage == BufferMemoryUsage::HostVisible;
 
-	CreateBuffer(device,
-				 bufferSize,
-				 usage,
-				 memoryProperties,
-				 m_Buffer, m_BufferMemory);
+    auto& context = VulkanContext::Get();
+    const auto slice = context.GetVirtualBufferPool().Allocate(
+        m_HostVisible ? BufferClass::StorageHost : BufferClass::Storage,
+        BufferLifetime::Persistent, bufferSize);
+    KBRAssert(slice.has_value(), "Storage buffer pool exhausted");
+    m_Slice = *slice;
+}
 
-    if (memoryUsage == BufferMemoryUsage::HostVisible)
+StorageBuffer::~StorageBuffer()
+{
+    auto& context = VulkanContext::Get();
+    if (m_Slice.IsValid())
     {
-	    m_MappedData = m_BufferMemory.mapMemory(0, bufferSize);
+        context.GetVirtualBufferPool().Release(
+            m_Slice, context.GetQueue(QueueRole::Graphics).LastSubmittedValue());
     }
+}
 
-	m_BufferSize = bufferSize;
+StorageBuffer::StorageBuffer(StorageBuffer&& other) noexcept
+    : m_Slice(other.m_Slice), m_HostVisible(other.m_HostVisible)
+{
+    other.m_Slice = {};
+    other.m_HostVisible = false;
+}
+
+void* StorageBuffer::GetMappedData() const
+{
+    if (!m_HostVisible)
+    {
+        return nullptr;
+    }
+    return VirtualBufferPool::Map(m_Slice);
+}
+
+void StorageBuffer::Flush(const vk::DeviceSize offset, const vk::DeviceSize size) const
+{
+    if (!m_HostVisible)
+    {
+        return;
+    }
+    VirtualBufferPool::Flush(m_Slice, offset, size == vk::WholeSize ? (m_Slice.Size - offset) : size);
 }
 
 }

@@ -196,10 +196,12 @@ void GrassSystem::WriteFieldDescriptors(FieldGPU& field,
 
 	writer.WriteUniformBuffer(5,
 	                          frameResources.SceneUniformBuffer,
-	                          frameResources.SceneUniformBufferSize);
+	                          frameResources.SceneUniformBufferSize,
+	                          frameResources.SceneUniformBufferOffset);
 	writer.WriteUniformBuffer(6,
 	                          frameResources.LightingUniformBuffer,
-	                          frameResources.LightingUniformBufferSize);
+	                          frameResources.LightingUniformBufferSize,
+	                          frameResources.LightingUniformBufferOffset);
 	writer.WriteCombinedImageSampler(7, frameResources.ShadowMap);
 	writer.WriteCombinedImageSampler(8, frameResources.IrradianceMap);
 	writer.WriteCombinedImageSampler(9, frameResources.PrefilteredEnvironment);
@@ -207,7 +209,8 @@ void GrassSystem::WriteFieldDescriptors(FieldGPU& field,
 	writer.WriteCombinedImageSampler(11, frameResources.AmbientOcclusion);
 	writer.WriteStorageBuffer(12,
 	                          frameResources.LightsStorageBuffer,
-	                          frameResources.LightsStorageBufferSize);
+	                          frameResources.LightsStorageBufferSize,
+	                          frameResources.LightsStorageBufferOffset);
 	writer.WriteCombinedImageSampler(13, frameResources.PointShadowMap);
     writer.WriteStorageBuffer(14,
                               m_InteractorsBuffers[frameSlot].Handle,

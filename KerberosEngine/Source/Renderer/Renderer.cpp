@@ -1418,7 +1418,8 @@ void Renderer::RenderLightCulling(const vk::raii::CommandBuffer& cmd,
     }
 
     const auto& counterBuffer = *s_Data->StorageBuffers[currentImage].ClusterCounters;
-    const vk::Buffer counterVkBuffer = *counterBuffer.GetBuffer();
+    const vk::Buffer counterVkBuffer = counterBuffer.GetBuffer();
+    const vk::DeviceSize counterOffset = counterBuffer.GetOffset();
 
     // The previous use of this buffer is the reservation atomicAdd from the
     // compute pass, and vkCmdFillBuffer is a transfer operation.
@@ -1430,14 +1431,14 @@ void Renderer::RenderLightCulling(const vk::raii::CommandBuffer& cmd,
         .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
         .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
         .buffer = counterVkBuffer,
-        .offset = 0,
+        .offset = counterOffset,
         .size = sizeof(uint32_t)
     };
     cmd.pipelineBarrier2(vk::DependencyInfo{ .dependencyFlags = {},
                                             .bufferMemoryBarrierCount = 1,
                                             .pBufferMemoryBarriers = &toTransferBarrier });
 
-    cmd.fillBuffer(counterVkBuffer, 0, sizeof(uint32_t), 0);
+    cmd.fillBuffer(counterVkBuffer, counterOffset, sizeof(uint32_t), 0);
 
     const vk::BufferMemoryBarrier2 toComputeBarrier{
         .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
@@ -1447,7 +1448,7 @@ void Renderer::RenderLightCulling(const vk::raii::CommandBuffer& cmd,
         .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
         .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
         .buffer = counterVkBuffer,
-        .offset = 0,
+        .offset = counterOffset,
         .size = sizeof(uint32_t)
     };
     cmd.pipelineBarrier2(vk::DependencyInfo{ .dependencyFlags = {},
@@ -4924,11 +4925,13 @@ void Renderer::UpdateLights(const uint32_t currentImage, const std::vector<GPULi
     std::memcpy(s_Data->UniformBuffers[currentImage].globalLighting->GetMappedData(),
                 &s_Data->GlobalLightingData,
                 sizeof(GlobalLighting));
+    s_Data->UniformBuffers[currentImage].globalLighting->Flush(0, sizeof(GlobalLighting));
 
     const size_t lightCount = std::min<size_t>(sceneLights.size(), MaxLights);
     std::memcpy(s_Data->StorageBuffers[currentImage].Lights->GetMappedData(),
                 sceneLights.data(),
                 lightCount * sizeof(GPULight));
+    s_Data->StorageBuffers[currentImage].Lights->Flush(0, lightCount * sizeof(GPULight));
 }
 
 void Renderer::UpdateLightCullingData(const uint32_t lightCount)
@@ -5029,11 +5032,13 @@ void Renderer::UpdateSceneUniformBuffers(const uint32_t currentImage,
     std::memcpy(s_Data->UniformBuffers[currentImage].scene->GetMappedData(),
                 &s_Data->SceneUniformData,
                 sizeof(SceneUniformData));
+    s_Data->UniformBuffers[currentImage].scene->Flush(0, sizeof(SceneUniformData));
 
     const glm::mat4 skyboxModel = glm::mat4(glm::mat3(view));
     s_Data->SkyboxData.model = skyboxModel;
     s_Data->SkyboxData.projection = projection;
     std::memcpy(s_Data->UniformBuffers[currentImage].skybox->GetMappedData(), &s_Data->SkyboxData, sizeof(SkyboxData));
+    s_Data->UniformBuffers[currentImage].skybox->Flush(0, sizeof(SkyboxData));
 
     s_Data->GTAOData.projectionMatrix = projection;
     s_Data->GTAOData.invProjectionMatrix = glm::inverse(projection);
@@ -5041,6 +5046,7 @@ void Renderer::UpdateSceneUniformBuffers(const uint32_t currentImage,
     s_Data->GTAOData.temporalIndex = 1.0f;
     // s_Data->GTAOData.temporalIndex = static_cast<float>(temporalIndex); // TODO: Add temporal-spatial denoiser
     std::memcpy(s_Data->UniformBuffers[currentImage].gtao->GetMappedData(), &s_Data->GTAOData, sizeof(GTAOConstants));
+    s_Data->UniformBuffers[currentImage].gtao->Flush(0, sizeof(GTAOConstants));
 }
 
 void Renderer::UpdatePerObjectUniformBuffer(const uint32_t currentImage,
@@ -5080,6 +5086,9 @@ void Renderer::UpdatePerObjectUniformBuffer(const uint32_t currentImage,
     data += static_cast<size_t>(objectIndex) * s_Data->DynamicAlignment;
 
     std::memcpy(data, &s_Data->PerObjectData, sizeof(PerObjectData));
+    s_Data->UniformBuffers[currentImage].perObject->Flush(
+        static_cast<vk::DeviceSize>(objectIndex) * s_Data->DynamicAlignment,
+        sizeof(PerObjectData));
 }
 
 std::vector<GPULight> Renderer::GetLightsFromScene(const Scene& scene)
@@ -5606,8 +5615,8 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                 .Stages = vk::PipelineStageFlagBits2::eComputeShader,
                 .Access = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite };
 
-            hClusterGrid    = s_Data->RenderGraph.ImportBuffer(*s_Data->StorageBuffers[currentImage].ClusterGrid->GetBuffer(), computeReadWriteState);
-            hClusterIndices = s_Data->RenderGraph.ImportBuffer(*s_Data->StorageBuffers[currentImage].ClusterLightIndices->GetBuffer(), computeReadWriteState);
+            hClusterGrid    = s_Data->RenderGraph.ImportBuffer(s_Data->StorageBuffers[currentImage].ClusterGrid->GetBuffer(), computeReadWriteState);
+            hClusterIndices = s_Data->RenderGraph.ImportBuffer(s_Data->StorageBuffers[currentImage].ClusterLightIndices->GetBuffer(), computeReadWriteState);
         }
         
         ImageHandle hPointShadow{};
@@ -6580,11 +6589,14 @@ void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd, const uint32_t fr
     grassFrameData.cameraPos = glm::vec4(s_Data->SceneUniformData.camPos, 1.0f);
 
     GrassFrameResources grassResources{};
-    grassResources.SceneUniformBuffer = *s_Data->UniformBuffers[frameIndex].scene->GetBuffer();
+    grassResources.SceneUniformBuffer = s_Data->UniformBuffers[frameIndex].scene->GetBuffer();
+    grassResources.SceneUniformBufferOffset = s_Data->UniformBuffers[frameIndex].scene->GetOffset();
     grassResources.SceneUniformBufferSize = sizeof(SceneUniformData);
-    grassResources.LightingUniformBuffer = *s_Data->UniformBuffers[frameIndex].globalLighting->GetBuffer();
+    grassResources.LightingUniformBuffer = s_Data->UniformBuffers[frameIndex].globalLighting->GetBuffer();
+    grassResources.LightingUniformBufferOffset = s_Data->UniformBuffers[frameIndex].globalLighting->GetOffset();
     grassResources.LightingUniformBufferSize = sizeof(GlobalLighting);
-    grassResources.LightsStorageBuffer = *s_Data->StorageBuffers[frameIndex].Lights->GetBuffer();
+    grassResources.LightsStorageBuffer = s_Data->StorageBuffers[frameIndex].Lights->GetBuffer();
+    grassResources.LightsStorageBufferOffset = s_Data->StorageBuffers[frameIndex].Lights->GetOffset();
     grassResources.LightsStorageBufferSize = sizeof(GPULight) * MaxLights;
 
     grassResources.ShadowMap = { .sampler = *s_Data->ShadowMapSampler,
@@ -8012,17 +8024,17 @@ void Renderer::SetupDescriptors()
         s_Data->DescriptorSets[i].scene = std::move(sceneDescriptorSets[i]);
         context.SetObjectDebugName(s_Data->DescriptorSets[i].scene, "PBR Descriptor Set[" + std::to_string(i) + "]");
 
-        const vk::DescriptorBufferInfo sceneBufferInfo{ .buffer = *s_Data->UniformBuffers[i].scene->GetBuffer(),
-                                                        .offset = 0,
+        const vk::DescriptorBufferInfo sceneBufferInfo{ .buffer = s_Data->UniformBuffers[i].scene->GetBuffer(),
+                                                        .offset = s_Data->UniformBuffers[i].scene->GetOffset(),
                                                         .range = sizeof(SceneUniformData) };
 
         const vk::DescriptorBufferInfo paramsBufferInfo{ .buffer =
-                                                         *s_Data->UniformBuffers[i].globalLighting->GetBuffer(),
-                                                         .offset = 0,
+                                                         s_Data->UniformBuffers[i].globalLighting->GetBuffer(),
+                                                         .offset = s_Data->UniformBuffers[i].globalLighting->GetOffset(),
                                                          .range = sizeof(GlobalLighting) };
 
-        const vk::DescriptorBufferInfo perObjectBufferInfo{ .buffer = *s_Data->UniformBuffers[i].perObject->GetBuffer(),
-                                                            .offset = 0,
+        const vk::DescriptorBufferInfo perObjectBufferInfo{ .buffer = s_Data->UniformBuffers[i].perObject->GetBuffer(),
+                                                            .offset = s_Data->UniformBuffers[i].perObject->GetOffset(),
                                                             .range = sizeof(PerObjectData) };
 
         const vk::DescriptorImageInfo shadowMapImageInfo{ .sampler = *s_Data->ShadowMapSampler,
@@ -8033,12 +8045,12 @@ void Renderer::SetupDescriptors()
                                                        .imageView = *s_Data->Skybox.SkyboxTexture->GetImageView(),
                                                        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
-        const vk::DescriptorBufferInfo skyboxBufferInfo{ .buffer = *s_Data->UniformBuffers[i].skybox->GetBuffer(),
-                                                         .offset = 0,
+        const vk::DescriptorBufferInfo skyboxBufferInfo{ .buffer = s_Data->UniformBuffers[i].skybox->GetBuffer(),
+                                                         .offset = s_Data->UniformBuffers[i].skybox->GetOffset(),
                                                          .range = sizeof(SkyboxData) };
 
-        const vk::DescriptorBufferInfo lightStorageBufferInfo{ .buffer = *s_Data->StorageBuffers[i].Lights->GetBuffer(),
-                                                               .offset = 0,
+        const vk::DescriptorBufferInfo lightStorageBufferInfo{ .buffer = s_Data->StorageBuffers[i].Lights->GetBuffer(),
+                                                               .offset = s_Data->StorageBuffers[i].Lights->GetOffset(),
                                                                .range = sizeof(GPULight) * MaxLights };
 
         const vk::DescriptorImageInfo globalAOImageInfo{ .sampler = *s_Data->LinearSampler,
@@ -8046,20 +8058,20 @@ void Renderer::SetupDescriptors()
                                                          .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
         
         const vk::DescriptorBufferInfo lightClusterGridBufferInfo{ 
-            .buffer = *s_Data->StorageBuffers[i].ClusterGrid->GetBuffer(), 
-            .offset = 0,
+            .buffer = s_Data->StorageBuffers[i].ClusterGrid->GetBuffer(), 
+            .offset = s_Data->StorageBuffers[i].ClusterGrid->GetOffset(),
             .range = s_Data->StorageBuffers[i].ClusterGrid->GetBufferSize() 
         };
         
         const vk::DescriptorBufferInfo lightClusterIndicesInfo{ 
-            .buffer = *s_Data->StorageBuffers[i].ClusterLightIndices->GetBuffer(),
-            .offset = 0,
+            .buffer = s_Data->StorageBuffers[i].ClusterLightIndices->GetBuffer(),
+            .offset = s_Data->StorageBuffers[i].ClusterLightIndices->GetOffset(),
             .range = s_Data->StorageBuffers[i].ClusterLightIndices->GetBufferSize()
         };
         
         const vk::DescriptorBufferInfo lightClusterCountersInfo{
-            .buffer = *s_Data->StorageBuffers[i].ClusterCounters->GetBuffer(),
-            .offset = 0,
+            .buffer = s_Data->StorageBuffers[i].ClusterCounters->GetBuffer(),
+            .offset = s_Data->StorageBuffers[i].ClusterCounters->GetOffset(),
             .range = s_Data->StorageBuffers[i].ClusterCounters->GetBufferSize()
         };
         
@@ -8732,8 +8744,8 @@ void Renderer::SetupGTAODescriptors()
         s_Data->DescriptorSets[i].gtao = std::move(gtaoDescriptorSets[i]);
         context.SetObjectDebugName(s_Data->DescriptorSets[i].gtao, "GTAO Descriptor Set[" + std::to_string(i) + "]");
 
-        const vk::DescriptorBufferInfo gtaoConstantsBufferInfo{ .buffer = *s_Data->UniformBuffers[i].gtao->GetBuffer(),
-                                                                .offset = 0,
+        const vk::DescriptorBufferInfo gtaoConstantsBufferInfo{ .buffer = s_Data->UniformBuffers[i].gtao->GetBuffer(),
+                                                                .offset = s_Data->UniformBuffers[i].gtao->GetOffset(),
                                                                 .range = sizeof(GTAOConstants) };
 
         const vk::DescriptorImageInfo gtaoStorageImageInfo{ .sampler = *s_Data->PointSampler,
@@ -8939,8 +8951,8 @@ void Renderer::SetupFXAADescriptors()
                                                         .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
         const vk::DescriptorBufferInfo globalLightingBufferInfo{
-            .buffer = *s_Data->UniformBuffers[i].globalLighting->GetBuffer(),
-            .offset = 0,
+            .buffer = s_Data->UniformBuffers[i].globalLighting->GetBuffer(),
+            .offset = s_Data->UniformBuffers[i].globalLighting->GetOffset(),
             .range = sizeof(GlobalLighting)
         };
 
@@ -9253,8 +9265,8 @@ void Renderer::SetupTonemappingResolveDescriptors()
                                                         .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
         const vk::DescriptorBufferInfo globalLightingBufferInfo{
-            .buffer = *s_Data->UniformBuffers[i].globalLighting->GetBuffer(),
-            .offset = 0,
+            .buffer = s_Data->UniformBuffers[i].globalLighting->GetBuffer(),
+            .offset = s_Data->UniformBuffers[i].globalLighting->GetOffset(),
             .range = sizeof(GlobalLighting)
         };
 

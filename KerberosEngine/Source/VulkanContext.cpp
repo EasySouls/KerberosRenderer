@@ -876,8 +876,9 @@ namespace Kerberos
 	    }
 
 	    VirtualBufferPool& pool = *m_VirtualBufferPool;
-	    
-        const auto staging = pool.Allocate(BufferClass::Staging, BufferLifetime::Persistent, data.size());
+
+        const auto staging = pool.Allocate(BufferClass::Staging, BufferLifetime::Transient,
+                                           data.size(), m_FrameIndex);
 	    KBRAssert(staging.has_value(), "Failed to allocate staging buffer for UploadBufferSync");
         
 	    std::memcpy(pool.Map(*staging), data.data(), data.size());
@@ -885,8 +886,6 @@ namespace Kerberos
 	    
 	    CopyBuffer(staging->Buffer, destination.Buffer, data.size(),
 	               staging->Offset, destination.Offset);
-	    
-	    pool.Release(*staging, m_GraphicsQueue.LastSubmittedValue());
     }
 
     uint32_t VulkanContext::GetMaxFramesInFlight()

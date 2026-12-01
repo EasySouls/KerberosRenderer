@@ -589,6 +589,19 @@ before `UploadService` starts; runtime uploads go through `TransferStream`.
 `VirtualBufferSlab::Create` only queries a device address when the buffer usage
 includes `SHADER_DEVICE_ADDRESS` (staging slabs do not).
 
+`UniformBuffer` and `StorageBuffer` are thin wrappers over `GPUBuffer` slices
+now. Descriptors must pass `GetOffset()` in `VkDescriptorBufferInfo` (and the
+descriptor-buffer address path adds it manually); do not assume offset 0.
+Host-visible storage uses `BufferClass::StorageHost`, device-local storage uses
+`BufferClass::Storage`; `GetMappedData()` returns the slice pointer and
+`Flush()` forwards to `vmaFlushAllocation`. The per-frame scene/lighting/
+perObject/skybox/GTAO UBOs remain persistent slices written once per frame;
+`VulkanContext::UploadBufferSync` uses transient staging so boot uploads do not
+need reclaimer entries. Texture staging (Texture2D/TextureCube) also comes from
+the `Staging` pool class, but texture uploads are still synchronous layout
+transitions on the graphics queue; moving them to the transfer queue requires
+a readiness fallback in `TextureManager` and is still future work.
+
 `TextureManager` owns the global update-after-bind texture table and sampler
 objects. Texture slots are packed with sampler selection and exhaustion is an
 explicit error. `Material::ResolveIndices` converts material texture handles

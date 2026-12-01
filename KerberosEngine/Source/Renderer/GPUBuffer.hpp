@@ -30,7 +30,8 @@ struct GPUAddressRange
 enum class BufferClass : std::uint8_t
 {
     VertexIndex,    // Vertex | Index | Transfer_Dst
-    Storage,        // Storage | Transfer_Dst | Transfer_Src
+    Storage,        // Storage | Transfer_Dst | Transfer_Src, device local
+    StorageHost,    // Storage | Transfer_Dst | Transfer_Src, host visible
     Uniform,        // Uniform, host visible
     Staging,        // Transfer_Src, host visible
     Count
@@ -42,6 +43,7 @@ inline std::string_view ToString(const BufferClass bufferClass)
     {
         case BufferClass::VertexIndex: return "VertexIndex";
         case BufferClass::Storage: return "Storage";
+        case BufferClass::StorageHost: return "StorageHost";
         case BufferClass::Uniform: return "Uniform";
         case BufferClass::Staging: return "Staging";
         case BufferClass::Count:
@@ -65,7 +67,7 @@ struct GPUBuffer
     VirtualBufferSlab* Owner = nullptr;
     VmaVirtualAllocation VirtualAllocation = nullptr;
 #ifdef KBR_DEBUG
-    const char* DebugName;
+    const char* DebugName = nullptr;
 #endif
 
     [[nodiscard]] bool IsValid() const { return Buffer != nullptr && Size != 0; }

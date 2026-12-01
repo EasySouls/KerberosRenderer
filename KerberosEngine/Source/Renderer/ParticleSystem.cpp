@@ -135,8 +135,6 @@ ParticleSystem::ParticleSystem()
 {
     KBR_TRACY_FUNCTION();
 
-    const auto& context = VulkanContext::Get();
-
     m_ActiveListBuffers.emplace_back(sizeof(uint32_t) * MaxParticles);
     m_ActiveListBuffers.emplace_back(sizeof(uint32_t) * MaxParticles);
 
@@ -145,39 +143,29 @@ ParticleSystem::ParticleSystem()
 
     for (uint32_t i = 0; i < VulkanContext::Get().GetMaxFramesInFlight(); ++i) {
         m_SpawnRequestBuffers.emplace_back(sizeof(SpawnRequest) * MaxParticles);
-
-        const auto& buffer = m_SpawnRequestBuffers[i];
-        context.SetObjectDebugName(buffer.GetBufferMemory(), std::format("Particle Spawn Request Buffer Memory {}", i));
-        context.SetObjectDebugName(buffer.GetBuffer(), std::format("Particle Spawn Request Buffer {}", i));
     }
 
-    context.SetObjectDebugName(m_ParticlePoolBuffer.GetBufferMemory(), "Particle Pool Buffer Memory");
-    context.SetObjectDebugName(m_ParticlePoolBuffer.GetBuffer(), "Particle Pool Buffer");
-    context.SetObjectDebugName(m_DeadListBuffer.GetBufferMemory(), "Particle Dead List Buffer Memory");
-    context.SetObjectDebugName(m_DeadListBuffer.GetBuffer(), "Particle Dead List Buffer");
-    for (uint32_t i = 0; i < m_ActiveListBuffers.size(); ++i) {
-        context.SetObjectDebugName(m_ActiveListBuffers[i].GetBufferMemory(),
-                                   std::format("Particle Active List {} Buffer Memory", i));
-        context.SetObjectDebugName(m_ActiveListBuffers[i].GetBuffer(),
-                                   std::format("Particle Active List {} Buffer", i));
-    }
-    context.SetObjectDebugName(m_CountersBuffer.GetBufferMemory(), "Particle Counters Buffer Memory");
-    context.SetObjectDebugName(m_CountersBuffer.GetBuffer(), "Particle Counters Buffer");
 
     constexpr Counters counters = { .DeadCount = static_cast<uint32_t>(MaxParticles),
                                     .ActiveCount = 0,
                                     .NextActiveCount = 0,
                                     .ActiveListIndex = 0 };
     std::memcpy(m_CountersBuffer.GetMappedData(), &counters, sizeof(Counters));
+    m_CountersBuffer.Flush(0, sizeof(Counters));
 
     std::memset(m_ParticlePoolBuffer.GetMappedData(), 0, m_ParticlePoolBuffer.GetBufferSize());
+    m_ParticlePoolBuffer.Flush(0, m_ParticlePoolBuffer.GetBufferSize());
 
     std::vector<uint32_t> deadList(MaxParticles);
     for (uint32_t i = 0; i < MaxParticles; ++i)
         deadList[i] = i;
     std::memcpy(m_DeadListBuffer.GetMappedData(), deadList.data(), sizeof(uint32_t) * MaxParticles);
+    m_DeadListBuffer.Flush(0, sizeof(uint32_t) * MaxParticles);
     for (const auto& activeList : m_ActiveListBuffers)
+    {
         std::memset(activeList.GetMappedData(), 0, activeList.GetBufferSize());
+        activeList.Flush(0, activeList.GetBufferSize());
+    }
 }
 
 ParticleSystem::~ParticleSystem()
@@ -303,6 +291,7 @@ void ParticleSystem::Update(const Ref<Scene>& scene,
         const size_t dataSize = sizeof(SpawnRequest) * requestCount;
 
         std::memcpy(m_SpawnRequestBuffers[frameIndex].GetMappedData(), activeRequests.data(), dataSize);
+        m_SpawnRequestBuffers[frameIndex].Flush(0, dataSize);
 
         // Log::CoreInfo("ParticleSystem: Spawning {} particles in {} requests", totalParticlesToSpawn, requestCount);
 
@@ -775,11 +764,11 @@ void ParticleSystem::AllocateDescriptorBuffers()
     m_ParticleSet = m_DescriptorAllocator->Allocate(m_ParticleBuffersLayout, "Particle Static Set");
     {
         DescriptorWriter writer(m_ParticleBuffersLayout, m_ParticleSet);
-        writer.WriteStorageBuffer(0, m_ParticlePoolBuffer.GetBuffer(), m_ParticlePoolBuffer.GetBufferSize());
-        writer.WriteStorageBuffer(1, m_DeadListBuffer.GetBuffer(), m_DeadListBuffer.GetBufferSize());
-        writer.WriteStorageBuffer(2, m_ActiveListBuffers[0].GetBuffer(), m_ActiveListBuffers[0].GetBufferSize());
-        writer.WriteStorageBuffer(3, m_CountersBuffer.GetBuffer(), m_CountersBuffer.GetBufferSize());
-        writer.WriteStorageBuffer(4, m_ActiveListBuffers[1].GetBuffer(), m_ActiveListBuffers[1].GetBufferSize());
+        writer.WriteStorageBuffer(0, m_ParticlePoolBuffer.GetBuffer(), m_ParticlePoolBuffer.GetBufferSize(), m_ParticlePoolBuffer.GetOffset());
+        writer.WriteStorageBuffer(1, m_DeadListBuffer.GetBuffer(), m_DeadListBuffer.GetBufferSize(), m_DeadListBuffer.GetOffset());
+        writer.WriteStorageBuffer(2, m_ActiveListBuffers[0].GetBuffer(), m_ActiveListBuffers[0].GetBufferSize(), m_ActiveListBuffers[0].GetOffset());
+        writer.WriteStorageBuffer(3, m_CountersBuffer.GetBuffer(), m_CountersBuffer.GetBufferSize(), m_CountersBuffer.GetOffset());
+        writer.WriteStorageBuffer(4, m_ActiveListBuffers[1].GetBuffer(), m_ActiveListBuffers[1].GetBufferSize(), m_ActiveListBuffers[1].GetOffset());
         writer.Flush();
     }
 
@@ -791,7 +780,7 @@ void ParticleSystem::AllocateDescriptorBuffers()
             m_DescriptorAllocator->Allocate(m_SpawnRequestsLayout, std::format("Particle Spawn Set {}", i));
 
         DescriptorWriter writer(m_SpawnRequestsLayout, m_SpawnSets[i]);
-        writer.WriteStorageBuffer(0, m_SpawnRequestBuffers[i].GetBuffer(), m_SpawnRequestBuffers[i].GetBufferSize());
+        writer.WriteStorageBuffer(0, m_SpawnRequestBuffers[i].GetBuffer(), m_SpawnRequestBuffers[i].GetBufferSize(), m_SpawnRequestBuffers[i].GetOffset());
         writer.WriteUniformBuffer(1, m_ParticleFrameBuffers[i].Handle, sizeof(ParticleFrameData));
         writer.WriteStorageBuffer(2, m_IndirectDrawBuffers[i].Handle, IndirectBufferSize);
         writer.Flush();
@@ -871,10 +860,11 @@ void ParticleSystem::AllocateDescriptorBuffers()
                                       const uint32_t binding,
                                       const vk::DeviceSize setOffset,
                                       const vk::Buffer bufferHandle,
+                                      const vk::DeviceSize bufferOffset,
                                       const vk::DeviceSize bufferSize) {
             const vk::DeviceSize bindingOffset = layout.getBindingOffsetEXT(binding);
 
-            const vk::DescriptorAddressInfoEXT addrInfo{ .address = device.getBufferAddress({ .buffer = bufferHandle }),
+            const vk::DescriptorAddressInfoEXT addrInfo{ .address = device.getBufferAddress({ .buffer = bufferHandle }) + bufferOffset,
                                                          .range = bufferSize,
                                                          .format = vk::Format::eUndefined };
             const vk::DescriptorGetInfoEXT getInfo{ .type = vk::DescriptorType::eStorageBuffer,
@@ -887,32 +877,38 @@ void ParticleSystem::AllocateDescriptorBuffers()
                            0,
                            m_ParticleBufferOffset,
                            m_ParticlePoolBuffer.GetBuffer(),
+                           m_ParticlePoolBuffer.GetOffset(),
                            m_ParticlePoolBuffer.GetBufferSize());
         writeStorageBuffer(m_ParticleBuffersLayout,
                            1,
                            m_ParticleBufferOffset,
                            m_DeadListBuffer.GetBuffer(),
+                           m_DeadListBuffer.GetOffset(),
                            m_DeadListBuffer.GetBufferSize());
         writeStorageBuffer(m_ParticleBuffersLayout,
                            2,
                            m_ParticleBufferOffset,
                            m_ActiveListBuffers[0].GetBuffer(),
+                           m_ActiveListBuffers[0].GetOffset(),
                            m_ActiveListBuffers[0].GetBufferSize());
         writeStorageBuffer(m_ParticleBuffersLayout,
                            3,
                            m_ParticleBufferOffset,
                            m_CountersBuffer.GetBuffer(),
+                           m_CountersBuffer.GetOffset(),
                            m_CountersBuffer.GetBufferSize());
         writeStorageBuffer(m_ParticleBuffersLayout,
                            4,
                            m_ParticleBufferOffset,
                            m_ActiveListBuffers[1].GetBuffer(),
+                           m_ActiveListBuffers[1].GetOffset(),
                            m_ActiveListBuffers[1].GetBufferSize());
 
         writeStorageBuffer(m_SpawnRequestsLayout,
                            0,
                            m_SpawnBufferOffset,
                            m_SpawnRequestBuffers[i].GetBuffer(),
+                           m_SpawnRequestBuffers[i].GetOffset(),
                            m_SpawnRequestBuffers[i].GetBufferSize());
 
         const vk::DeviceSize frameBindingOffset = m_SpawnRequestsLayout.getBindingOffsetEXT(1);

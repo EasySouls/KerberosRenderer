@@ -65,10 +65,13 @@ struct GrassSystemFrameData
 struct GrassFrameResources
 {
     vk::Buffer SceneUniformBuffer = nullptr;
+    vk::DeviceSize SceneUniformBufferOffset = 0;
     vk::DeviceSize SceneUniformBufferSize = 0;
     vk::Buffer LightingUniformBuffer = nullptr;
+    vk::DeviceSize LightingUniformBufferOffset = 0;
     vk::DeviceSize LightingUniformBufferSize = 0;
     vk::Buffer LightsStorageBuffer = nullptr;
+    vk::DeviceSize LightsStorageBufferOffset = 0;
     vk::DeviceSize LightsStorageBufferSize = 0;
 
     vk::DescriptorImageInfo ShadowMap{};

@@ -61,6 +61,11 @@ void VirtualBufferPool::Initialize(VulkanContext& context, DeferredReclaimer& re
                                     vk::BufferUsageFlagBits::eTransferSrc |
                                     vk::BufferUsageFlagBits::eShaderDeviceAddress | asInput,
                                     256_MiB, false);
+    Configure(BufferClass::StorageHost, vk::BufferUsageFlagBits::eStorageBuffer |
+                                        vk::BufferUsageFlagBits::eTransferDst |
+                                        vk::BufferUsageFlagBits::eTransferSrc |
+                                        vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                        64_MiB, true);
     Configure(BufferClass::Uniform, vk::BufferUsageFlagBits::eUniformBuffer |
                                     vk::BufferUsageFlagBits::eShaderDeviceAddress,
                                     16_MiB, true);
@@ -188,7 +193,7 @@ void* VirtualBufferPool::Map(const GPUBuffer& buffer)
     return static_cast<std::byte*>(buffer.Owner->MappedData()) + buffer.Offset;
 }
 
-void VirtualBufferPool::Flush(const GPUBuffer& buffer, const vk::DeviceSize offset, vk::DeviceSize size)
+void VirtualBufferPool::Flush(const GPUBuffer& buffer, const vk::DeviceSize offset, const vk::DeviceSize size)
 {
     KBRAssert(buffer.Owner != nullptr, "Flush() requires a valid buffer");
     buffer.Owner->Flush(buffer.Offset + offset, size);
@@ -203,6 +208,7 @@ vk::DeviceSize VirtualBufferPool::AlignmentFor(const BufferClass bufferClass) co
             // component size, 16 covers every format the renderer uses.
             return 16;
         case BufferClass::Storage:
+        case BufferClass::StorageHost:
             return m_StorageAlignment;
         case BufferClass::Uniform:
             return m_UniformAlignment;
@@ -217,7 +223,7 @@ vk::DeviceSize VirtualBufferPool::AlignmentFor(const BufferClass bufferClass) co
 std::string VirtualBufferPool::BuildStatsString() const
 {
     static constexpr std::array<const char*, static_cast<std::size_t>(BufferClass::Count)> classNames{
-        "VertexIndex", "Storage", "Uniform", "Staging"
+        "VertexIndex", "Storage", "StorageHost", "Uniform", "Staging"
     };
 
     std::scoped_lock lock{ m_Mutex };

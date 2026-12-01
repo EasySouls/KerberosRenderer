@@ -53,15 +53,22 @@ class UniformBuffer
 {
 public:
 	explicit UniformBuffer(vk::DeviceSize bufferSize);
+	~UniformBuffer();
 
-	const vk::raii::Buffer& GetBuffer() const { return m_Buffer; }
-	const vk::raii::DeviceMemory& GetBufferMemory() const { return m_BufferMemory; }
-	void* GetMappedData() const { return m_MappedData; }
+	UniformBuffer(const UniformBuffer&) = delete;
+	UniformBuffer& operator=(const UniformBuffer&) = delete;
+	UniformBuffer(UniformBuffer&& other) noexcept;
+	UniformBuffer& operator=(UniformBuffer&&) = delete;
+
+	[[nodiscard]] vk::Buffer GetBuffer() const { return m_Slice.Buffer; }
+	[[nodiscard]] vk::DeviceSize GetOffset() const { return m_Slice.Offset; }
+	[[nodiscard]] vk::DeviceSize GetBufferSize() const { return m_Slice.Size; }
+	[[nodiscard]] void* GetMappedData() const;
+	
+	void Flush(vk::DeviceSize offset = 0, vk::DeviceSize size = vk::WholeSize) const;
 
 private:
-	vk::raii::Buffer m_Buffer = nullptr;
-	vk::raii::DeviceMemory m_BufferMemory = nullptr;
-	void* m_MappedData = nullptr;
+	GPUBuffer m_Slice{};
 };
 
 class StorageBuffer
@@ -70,17 +77,22 @@ public:
 	explicit StorageBuffer(vk::DeviceSize bufferSize, 
 	                       vk::BufferUsageFlags extraUsage = {}, 
 	                       BufferMemoryUsage memoryUsage = BufferMemoryUsage::HostVisible);
+	~StorageBuffer();
 
-	const vk::raii::Buffer& GetBuffer() const { return m_Buffer; }
-	const vk::raii::DeviceMemory& GetBufferMemory() const { return m_BufferMemory; }
-	vk::DeviceSize GetBufferSize() const { return m_BufferSize; }
-	void* GetMappedData() const { return m_MappedData; }
+	StorageBuffer(const StorageBuffer&) = delete;
+	StorageBuffer& operator=(const StorageBuffer&) = delete;
+	StorageBuffer(StorageBuffer&& other) noexcept;
+	StorageBuffer& operator=(StorageBuffer&&) = delete;
+
+	[[nodiscard]] vk::Buffer GetBuffer() const { return m_Slice.Buffer; }
+	[[nodiscard]] vk::DeviceSize GetOffset() const { return m_Slice.Offset; }
+	[[nodiscard]] vk::DeviceSize GetBufferSize() const { return m_Slice.Size; }
+	[[nodiscard]] void* GetMappedData() const;
+	void Flush(vk::DeviceSize offset = 0, vk::DeviceSize size = vk::WholeSize) const;
 
 private:
-	vk::raii::Buffer m_Buffer = nullptr;
-	vk::raii::DeviceMemory m_BufferMemory = nullptr;
-	vk::DeviceSize m_BufferSize = 0;
-	void* m_MappedData = nullptr;
+	GPUBuffer m_Slice{};
+	bool m_HostVisible = false;
 };
 
 }

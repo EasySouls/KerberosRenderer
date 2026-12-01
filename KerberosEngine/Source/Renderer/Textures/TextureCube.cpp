@@ -49,33 +49,29 @@ TextureCube::TextureCube(const CubemapData& data)
 	auto& context = VulkanContext::Get();
 	const auto& device = context.GetDevice();
 
-	// Assemble a staging buffer holding all six faces back to back.
+	// Assemble a staging buffer holding all six faces back to back, allocated
+	// from the shared host-visible staging pool.
 	const uint64_t faceSize = firstFace.Buffer.Size;
-	vk::BufferCreateInfo bufferCreateInfo{
-		.size = faceSize * data.Faces.size(),
-		.usage = vk::BufferUsageFlagBits::eTransferSrc,
-		.sharingMode = vk::SharingMode::eExclusive
-	};
-	vk::raii::Buffer stagingBuffer = device.createBuffer(bufferCreateInfo, nullptr);
+	const auto staging = context.GetVirtualBufferPool().Allocate(
+		BufferClass::Staging, BufferLifetime::Persistent, faceSize * data.Faces.size());
+	KBRAssert(staging.has_value(), "TextureCube - staging pool exhausted");
 
-	vk::MemoryRequirements memReqs = stagingBuffer.getMemoryRequirements();
-	vk::MemoryAllocateInfo memAllocInfo{
-		.allocationSize = memReqs.size,
-		.memoryTypeIndex = FindMemoryType(memReqs.memoryTypeBits, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)
-	};
-	vk::raii::DeviceMemory stagingMemory = device.allocateMemory(memAllocInfo, nullptr);
-	stagingBuffer.bindMemory(stagingMemory, 0);
+	const vk::Buffer stagingBuffer = staging->Buffer;
+	const vk::DeviceSize stagingOffset = staging->Offset;
 
-	uint8_t* mapped = static_cast<uint8_t*>(stagingMemory.mapMemory(0, memReqs.size));
+	uint8_t* mapped = static_cast<uint8_t*>(VirtualBufferPool::Map(*staging));
 	for (size_t face = 0; face < data.Faces.size(); ++face)
 		std::memcpy(mapped + face * faceSize, data.Faces[face].Buffer.Data, faceSize);
-	stagingMemory.unmapMemory();
+	VirtualBufferPool::Flush(*staging, 0, faceSize * data.Faces.size());
+
+	vk::MemoryRequirements memReqs{};
+	vk::MemoryAllocateInfo memAllocInfo{};
 
 	std::vector<vk::BufferImageCopy> bufferCopyRegions;
 	for (uint32_t face = 0; face < 6; ++face)
 	{
 		vk::BufferImageCopy bufferCopyRegion{
-			.bufferOffset = static_cast<vk::DeviceSize>(face) * faceSize,
+			.bufferOffset = stagingOffset + static_cast<vk::DeviceSize>(face) * faceSize,
 			.imageSubresource = {
 				.aspectMask = vk::ImageAspectFlagBits::eColor,
 				.mipLevel = 0,
@@ -126,6 +122,9 @@ TextureCube::TextureCube(const CubemapData& data)
 			generateMipmaps ? vk::ImageLayout::eTransferSrcOptimal : vk::ImageLayout::eTransferDstOptimal,
 			imageLayout, subresourceRange);
 	});
+
+	context.GetVirtualBufferPool().Release(
+		*staging, context.GetQueue(QueueRole::Graphics).LastSubmittedValue());
 
 	CreateSampler(device);
 
@@ -180,30 +179,19 @@ TextureCube::TextureCube(const std::filesystem::path& filepath)
 	ktx_uint8_t* ktxTextureData = ktxTex->pData;
 	ktx_size_t ktxTextureSize = ktxTex->dataSize;
 
-	// Create a host-visible staging buffer that contains the raw image data
+	// Stage the KTX2 data through the shared host-visible staging pool.
+	const auto staging = context.GetVirtualBufferPool().Allocate(
+		BufferClass::Staging, BufferLifetime::Persistent, ktxTextureSize);
+	KBRAssert(staging.has_value(), "TextureCube - staging pool exhausted");
 
-	vk::BufferCreateInfo bufferCreateInfo{
-		.size = ktxTextureSize,
-		.usage = vk::BufferUsageFlagBits::eTransferSrc,
-		.sharingMode = vk::SharingMode::eExclusive
-	};
-	vk::raii::Buffer stagingBuffer = device.createBuffer(bufferCreateInfo, nullptr);
+	const vk::Buffer stagingBuffer = staging->Buffer;
+	const vk::DeviceSize stagingOffset = staging->Offset;
 
-	// Get memory requirements for the staging buffer (alignment, memory type bits)
-	vk::MemoryRequirements memReqs = stagingBuffer.getMemoryRequirements();
-	vk::MemoryAllocateInfo memAllocInfo{
-		.allocationSize = memReqs.size,
-		// Get memory type index for a host visible buffer
-		.memoryTypeIndex = FindMemoryType(memReqs.memoryTypeBits, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)
-	};
-	vk::raii::DeviceMemory stagingMemory = device.allocateMemory(memAllocInfo, nullptr);
-	stagingBuffer.bindMemory(stagingMemory, 0);
+	std::memcpy(VirtualBufferPool::Map(*staging), ktxTextureData, ktxTextureSize);
+	VirtualBufferPool::Flush(*staging, 0, ktxTextureSize);
 
-	// Copy texture data into staging buffer
-	uint8_t* data{ nullptr };
-	data = static_cast<uint8_t*>(stagingMemory.mapMemory(0, memReqs.size));
-	std::memcpy(data, ktxTextureData, ktxTextureSize);
-	stagingMemory.unmapMemory();
+	vk::MemoryRequirements memReqs{};
+	vk::MemoryAllocateInfo memAllocInfo{};
 
 	// Setup buffer copy regions for each mip level
 	std::vector<vk::BufferImageCopy> bufferCopyRegions;
@@ -216,7 +204,7 @@ TextureCube::TextureCube(const std::filesystem::path& filepath)
 			KTX_error_code res = ktxTexture_GetImageOffset((ktxTexture*)ktxTex, level, 0, face, &offset);
 			KBRAssert(res == KTX_SUCCESS, "TextureCube::TextureCube - Failed to get image offset for level {} face {}", level, face);
 			vk::BufferImageCopy bufferCopyRegion{
-				.bufferOffset = offset,
+				.bufferOffset = stagingOffset + offset,
 				.imageSubresource = {
 					.aspectMask = vk::ImageAspectFlagBits::eColor,
 					.mipLevel = level,
@@ -296,6 +284,9 @@ TextureCube::TextureCube(const std::filesystem::path& filepath)
 			imageLayout,
 			subresourceRange);
 	});
+
+	context.GetVirtualBufferPool().Release(
+		*staging, context.GetQueue(QueueRole::Graphics).LastSubmittedValue());
 
 	ktxTexture2_Destroy(ktxTex);
 
