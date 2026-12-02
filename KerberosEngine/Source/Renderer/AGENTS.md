@@ -25,10 +25,13 @@ Relevant ownership is in `KerberosEngine/Source/Application.cpp`,
 
 ## Frame and thread model
 
-The main loop polls events, updates layers, builds ImGui, drains GPU upload
-jobs, records/submits the frame, and presents. The Vulkan boundary is
-single-threaded. Worker threads may enqueue main-thread functions and GPU
-upload jobs, but renderer scene queuing is not generally thread-safe.
+The main loop polls events, updates layers, builds the scene packet and ImGui,
+drains GPU upload jobs, and records/submits/presents the swapchain composite.
+Scene graph recording/submission runs on `RenderThread`; the main thread keeps
+acquire, composite, present, ImGui, the swapchain, and resource creation.
+`VulkanQueue` serializes submissions from both threads. Worker threads may
+enqueue main-thread functions and GPU upload jobs, but renderer state is only
+safe under the `s_FrameDataMutex` / packet-handoff rules below.
 
 Asset mesh loading is split across threads. `TaskPool` (asset import) parses
 artifacts and never calls Vulkan. `UploadService` owns one `TransferStream` and
@@ -41,24 +44,37 @@ for a frame or two. Never construct a mesh with `CreateRef<Mesh>` directly;
 `Mesh::Create` is what schedules the upload and keeps the source vectors alive
 through the job.
 
-Scene rendering is queued before `VulkanContext::Draw()` records commands.
-`Renderer::RenderScene` builds a `RenderPacket`
-(`Renderer/RenderThread/RenderPacket.hpp`) on the calling thread: camera and
-temporal state, `RenderSettingsSnapshot`, visible/all render objects, lights,
-point-shadow casters, light-space matrices, debug lines, UI draw data, and the
-resolved statistics. `Renderer::RecordQueuedSceneRender` and every pass helper
-consume that packet (plus renderer-owned resources) during recording; the
+Scene rendering is split across three calls. `Renderer::RenderScene` runs on
+the main thread during scene update and only captures the scene, camera,
+light-space callback, and timing into `PendingSceneRender`. After
+`VulkanContext::BeginSceneFrame()` waits for the frame slot's previous
+composite, `Renderer::BuildRenderPacket(RenderPacket&)` runs on the main thread
+and extracts camera/temporal state, `RenderSettingsSnapshot`, render objects,
+lights, point-shadow casters, light-space matrices, debug lines, UI draw data,
+and statistics. `Renderer::RecordRenderPacket(packet, cmd)` runs on the render
+thread and consumes only the packet plus renderer-owned resources. The
 recording path must not walk the ECS or read the `s_Data` settings globals.
-`RenderPacket::Scene` is a temporary escape hatch for subsystems that still
-resolve scene data at record time (ray tracing and particles) and should be
-removed as those paths become packet-driven.
+`RenderPacket::Scene` is a temporary escape hatch for ray tracing, which still
+resolves scene data at record time; particle emitters are extracted on the main
+thread into `ParticleUpdateSnapshot`. Remove the ray-tracing call site when its
+instance data becomes packet-driven.
 
-The packet is built and recorded inline in a single-threaded frame, so a
-`bool&`/`float&` settings getter never spans the boundary. `RenderSettingsSnapshot`
-is the value copy that makes a future render thread safe; add new settings
-there instead of reading getters while recording. `RecordQueuedSceneRender`
-resets the current frame descriptor allocator. Descriptors allocated from a
-frame-local allocator must not outlive that frame slot.
+`RenderThread` and `RenderPacketRing`
+(`Renderer/RenderThread/RenderThread.*`, `RenderPacketRing.*`) own the
+handoff. Main writes one slot per frame in flight, publishes it, builds ImGui,
+then waits for the slot to be recorded before recording and submitting the
+swapchain/ImGui composite. A slot is released only after its composite is
+submitted, which pins the packet's `Ref<Mesh>`/`Ref<Material>` until the GPU is
+done. `s_FrameDataMutex` serializes packet build, packet recording, and
+renderer resource mutations (`ResizeResources`, `RecompileShaders`, grass
+dirtying) because both threads touch `RendererData`.
+
+`RenderSettingsSnapshot` is the value copy that keeps recording independent of
+the `bool&`/`float&` editor getters; add new settings there instead of reading
+getters while recording. `RecordRenderPacket` resets the current frame
+descriptor allocator. Descriptors allocated from a frame-local allocator must
+not outlive that frame slot. GPU timing/statistics/picking readers take the
+same mutex as recording and must not read live renderer fields directly.
 
 `RenderSceneEditor` takes an editor `Camera`; `RenderSceneRuntime` takes the
 scene's `SceneCamera` plus the primary camera entity world transform. Runtime
@@ -1148,15 +1164,17 @@ scene-local and has no explicit scene-switch reset path.
 
 ## CPU update and GPU sequence
 
-`ParticleSystem::UpdateParticles` scans scene entities containing
+`ParticleSystem::GatherSpawnRequests` runs on the main thread during
+`Renderer::BuildRenderPacket`. It scans scene entities containing
 `ParticleEmitterComponent` and `TransformComponent`, skips inactive emitters
 unless they have a pending `BurstCount`, accumulates `SpawnRate * deltaTime`,
-emits whole-particle spawn requests, and retains the fractional remainder.
-`BurstCount` is a transient one-shot request consumed by the same pass, so a
-persistent inactive emitter can be moved to an impact point and burst without
-continuous spawning. Reset `spawnAccumulator` and `BurstCount` when copying or
-duplicating an emitter. It uploads emitter requests and frame data;
-it does not read particle state back from the GPU.
+emits whole-particle spawn requests, resolves the particle texture, and retains
+the fractional remainder in `ParticleUpdateSnapshot`. `BurstCount` is a
+transient one-shot request consumed by the same pass, so a persistent inactive
+emitter can be moved to an impact point and burst without continuous spawning.
+Reset `spawnAccumulator` and `BurstCount` when copying or duplicating an
+emitter. `ParticleSystem::Update` then uploads the snapshot and frame data on
+the render thread; it does not read particle state back from the GPU.
 
 The recorded GPU sequence must remain ordered:
 
@@ -1243,8 +1261,9 @@ callback is intentionally empty; particle setup is driven by the renderer scan.
 `Scene::InstantiatePrefab` copies `ParticleEmitterComponent`, so emitters
 survive prefab instantiation.
 
-The accumulator is mutated during renderer command recording and must not be
-edited concurrently by the editor or another scene-update thread.
+The accumulator is mutated on the main thread while building the render packet
+and must not be edited concurrently by the editor or another scene-update
+thread. The render thread only sees the extracted `ParticleUpdateSnapshot`.
 
 ## Safety and common pitfalls
 

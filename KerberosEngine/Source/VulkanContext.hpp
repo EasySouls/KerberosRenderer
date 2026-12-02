@@ -21,6 +21,7 @@ namespace Kerberos
 {
     class PendingOwnershipTransfers;
     class DeferredReclaimer;
+    struct RenderPacket;
 
 	class VulkanContext final
 	{
@@ -38,8 +39,32 @@ namespace Kerberos
 
 	    static void PrepareImGuiFrame();
 	    static void RenderImGui();
-	    void Draw();
-	    void Present();
+
+	    /// Main thread: waits for the frame slot's previous composite, reclaims
+	    /// deferred resources, and starts a new virtual-buffer frame slot.
+	    void BeginSceneFrame();
+
+	    /// Render thread: records the scene graph for a packet.
+	    void RecordSceneCommandBuffer(const RenderPacket& packet);
+	    /// Render thread: submits the recorded scene command buffer.
+	    uint64_t SubmitScene(const RenderPacket& packet);
+
+	    /// Main thread: acquires the next swapchain image. Returns
+	    /// std::numeric_limits<uint32_t>::max() when the swapchain is out of date.
+	    uint32_t AcquireBackbuffer();
+	    /// Main thread: records the swapchain/ImGui composite.
+	    void RecordCompositeCommandBuffer(uint32_t imageIndex);
+	    /// Main thread: submits the composite and records its timeline value.
+	    uint64_t SubmitComposite(uint32_t imageIndex);
+	    /// Main thread: presents the image and advances the frame slot.
+	    void Present(uint32_t imageIndex);
+
+	    [[nodiscard]] uint64_t GetSceneValue(uint32_t slot) const { return m_SceneValues[slot]; }
+	    [[nodiscard]] uint64_t GetFramePendingValue(uint32_t slot) const { return m_FramePendingValues[slot]; }
+
+	    /// Releases a slot whose composite was skipped (out-of-date swapchain).
+	    /// The next reuse waits on the scene submission instead.
+	    void MarkSceneSubmittedWithoutComposite(uint32_t slot);
 
 	    vk::raii::CommandBuffer BeginSingleTimeCommands() const;
 	    void EndSingleTimeCommands(const vk::raii::CommandBuffer& commandBuffer,
@@ -219,8 +244,6 @@ namespace Kerberos
 	    static VulkanContext& Get() { return *s_Instance; }
 
 	private:
-	    void RecordCommandBuffer(uint32_t imageIndex);
-
 	    void CreateInstance();
 	    void SetupDebugMessenger();
 	    void CreateSurface();
@@ -294,6 +317,7 @@ namespace Kerberos
 	    QueueSelection m_QueueSelection{};
 	    
 	    std::array<uint64_t, MaxFramesInFlight> m_FramePendingValues{};
+	    std::array<uint64_t, MaxFramesInFlight> m_SceneValues{};
 	    
 	    Owner<PendingOwnershipTransfers> m_PendingAcquires{};
         uint64_t m_PendingTransferWaitValue = 0;
@@ -335,7 +359,8 @@ namespace Kerberos
 		vk::raii::CommandPool m_GraphicsCommandPool = nullptr;
 		vk::raii::CommandPool m_ComputeCommandPool = nullptr;
 		vk::raii::CommandPool m_TransferCommandPool = nullptr;
-		std::vector<vk::raii::CommandBuffer> m_CommandBuffers;
+		std::vector<vk::raii::CommandBuffer> m_SceneCommandBuffers;
+		std::vector<vk::raii::CommandBuffer> m_CompositeCommandBuffers;
 
 		std::vector<vk::raii::Semaphore> m_PresentCompleteSemaphores;
 		std::vector<vk::raii::Semaphore> m_RenderFinishedSemaphores;

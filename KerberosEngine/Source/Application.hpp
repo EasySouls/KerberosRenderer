@@ -28,6 +28,9 @@ namespace Kerberos
 		class RemoteControlServer;
 	}
 
+	class RenderPacketRing;
+	class RenderThread;
+
 	struct ApplicationCommandLineArgs
 	{
 		int Count = 0;
@@ -108,6 +111,8 @@ namespace Kerberos
 
 		GLFWwindow* m_Window;
 		Owner<VulkanContext> m_VulkanContext;
+		Owner<RenderPacketRing> m_Packets;
+		Owner<RenderThread> m_RenderThread;
 		Owner<AudioManager> m_AudioManager;
 		Owner<Automation::RemoteControlServer> m_AutomationServer;
 		std::optional<float> m_FixedDeltaTime;

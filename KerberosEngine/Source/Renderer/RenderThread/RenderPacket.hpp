@@ -4,6 +4,7 @@
 #include "Renderer/Lights.hpp"
 #include "Renderer/Vertex.hpp"
 #include "Renderer/RendererMetricsTypes.hpp"
+#include "Renderer/ParticleSystem.hpp"
 #include "RenderSettingsSnapshot.hpp"
 #include "UI/UITypes.hpp"
 
@@ -26,8 +27,8 @@ struct PointShadowCaster
 
 /// Immutable value description of one scene frame.
 ///
-/// `Renderer::RenderScene` fills this on the calling thread from the scene,
-/// the camera, and a `RenderSettingsSnapshot`. `Renderer::RecordQueuedSceneRender`
+/// `Renderer::BuildRenderPacket` fills this on the main thread from the scene,
+/// the camera, and a `RenderSettingsSnapshot`. `Renderer::RecordRenderPacket`
 /// and every pass helper it calls consume only this packet plus renderer-owned
 /// resources (pipelines, images, descriptor sets, frame UBOs). Nothing on the
 /// recording path may walk the ECS or read `s_Data`'s settings globals.
@@ -35,10 +36,9 @@ struct RenderPacket
 {
     bool IsValid = false;
 
-    /// Temporary escape hatch for subsystems that still resolve scene data at
-    /// record time (ray tracing acceleration structures and the particle
-    /// system). Remove these call sites one by one; new code must use the
-    /// fields below instead.
+    /// Temporary escape hatch for the ray-tracing acceleration-structure build,
+    /// which still walks the scene at record time. New code must use the fields
+    /// below instead.
     Ref<Scene> Scene = nullptr;
 
     uint32_t FrameSlot = 0;
@@ -74,6 +74,7 @@ struct RenderPacket
     RenderObjectContainer VisibleObjects;
     std::vector<LineVertex> DebugLines;
     std::set<Ref<Material>> UniqueMaterials;
+    ParticleUpdateSnapshot Particles;
 
     RenderStatistics Statistics{};
 

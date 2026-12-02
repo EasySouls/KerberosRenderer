@@ -5,6 +5,8 @@
 
 #include "Renderer/Textures/Texture.hpp"
 #include "Renderer/Renderer.hpp"
+#include "Renderer/RenderThread/RenderPacket.hpp"
+#include "Renderer/RenderThread/RenderThread.hpp"
 #include "Renderer/DeferredReclaimer.hpp"
 #include "Renderer/Threading/PendingOwnershipTransfers.hpp"
 #include "Profiling/Profilers.hpp"
@@ -353,102 +355,260 @@ namespace Kerberos
 		ImGui::Render();
 	}
 
-	void VulkanContext::Draw()
+	void VulkanContext::BeginSceneFrame()
 	{
 		KBR_TRACY_FUNCTION();
 
+		const uint32_t slot = m_FrameIndex;
+		m_GraphicsQueue.WaitFor(m_FramePendingValues[slot]);
+		m_DeferredReclaimer->Collect(*this);
+		m_VirtualBufferPool->BeginFrameSlot(slot);
+	}
+
+	void VulkanContext::RecordSceneCommandBuffer(const RenderPacket& packet)
+	{
+		KBR_TRACY_FUNCTION();
+		KBRAssert(RenderThread::IsRenderThread(), "Scene recording must run on the render thread");
+
+		const uint32_t slot = packet.FrameSlot;
+		KBRAssert(slot < m_SceneCommandBuffers.size(), "Invalid scene command buffer slot");
+
+		vk::raii::CommandBuffer& cmd = m_SceneCommandBuffers[slot];
+		cmd.reset();
+		SetObjectDebugName(cmd, "Scene CommandBuffer " + std::to_string(slot));
+		cmd.begin({});
+
+		m_PendingTransferWaitValue = m_PendingAcquires->Drain(cmd);
+
+		Renderer::RecordRenderPacket(packet, cmd);
+
+		cmd.end();
+	}
+
+	uint64_t VulkanContext::SubmitScene(const RenderPacket& packet)
+	{
+		KBR_TRACY_FUNCTION();
+		KBRAssert(RenderThread::IsRenderThread(), "Scene submission must run on the render thread");
+
+		const uint32_t slot = packet.FrameSlot;
+		const std::array<vk::CommandBufferSubmitInfo, 1> commands{
+			vk::CommandBufferSubmitInfo{ .commandBuffer = *m_SceneCommandBuffers[slot] }
+		};
+
+		std::array<vk::SemaphoreSubmitInfo, 2> extraSignals{};
+		uint32_t extraSignalCount = 0;
+
+		vk::Semaphore mousePickingSemaphore = nullptr;
+		uint64_t mousePickingValue = 0;
+		if (Renderer::ConsumePendingMousePickingTimelineSignal(mousePickingSemaphore, mousePickingValue))
 		{
-			KBR_FRAME_SCOPE(Profiling::FrameScope::VkWaitFences);
-			
-		    m_GraphicsQueue.WaitFor(m_FramePendingValues[m_FrameIndex]);
+			extraSignals[extraSignalCount++] = vk::SemaphoreSubmitInfo{
+				.semaphore = mousePickingSemaphore,
+				.value = mousePickingValue,
+				.stageMask = vk::PipelineStageFlagBits2::eAllCommands
+			};
 		}
-	    
-	    m_DeferredReclaimer->Collect(*this);
-	    m_VirtualBufferPool->BeginFrameSlot(m_FrameIndex);
+
+		std::array<vk::SemaphoreSubmitInfo, 1> waits{};
+		std::span<const vk::SemaphoreSubmitInfo> waitSpan{};
+		if (m_QueueSelection.SeparateTransfer && m_PendingTransferWaitValue != 0)
+		{
+			waits[0] = vk::SemaphoreSubmitInfo{
+				.semaphore = m_TransferQueue.GetTimelineSemaphore(),
+				.value = m_PendingTransferWaitValue,
+				.stageMask = vk::PipelineStageFlagBits2::eAllCommands
+			};
+			waitSpan = waits;
+		}
+
+		const uint64_t sceneValue = m_GraphicsQueue.Submit(
+			commands,
+			waitSpan,
+			std::span{ extraSignals }.first(extraSignalCount));
+
+		m_SceneValues[slot] = sceneValue;
+		return sceneValue;
+	}
+
+	uint32_t VulkanContext::AcquireBackbuffer()
+	{
+		KBR_TRACY_FUNCTION();
+		KBRAssert(!RenderThread::IsRenderThread(), "Acquire must run on the main thread");
 
 		uint32_t imageIndex = 0;
 		{
 			KBR_FRAME_SCOPE(Profiling::FrameScope::VkAcquire);
-			auto [result, acquiredImageIndex] = m_SwapChain.acquireNextImage(std::numeric_limits<uint64_t>::max(), *m_PresentCompleteSemaphores[m_FrameIndex], nullptr);
-			if (result == vk::Result::eErrorOutOfDateKHR) {
+			const auto [result, acquiredImageIndex] = m_SwapChain.acquireNextImage(
+				std::numeric_limits<uint64_t>::max(),
+				*m_PresentCompleteSemaphores[m_FrameIndex],
+				nullptr);
+
+			if (result == vk::Result::eErrorOutOfDateKHR)
+			{
 				RecreateSwapchain();
-				return;
+				return std::numeric_limits<uint32_t>::max();
 			}
-			if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR) {
+
+			if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR)
 				throw std::runtime_error("failed to acquire swap chain image!");
-			}
+
 			imageIndex = acquiredImageIndex;
 		}
+
 		m_CurrentImageIndex = imageIndex;
-	    
-		{
-			KBR_FRAME_SCOPE(Profiling::FrameScope::VkRecord);
-			m_CommandBuffers[m_FrameIndex].reset();
-			SetObjectDebugName(m_CommandBuffers[m_FrameIndex], "Render CommandBuffer " + std::to_string(m_FrameIndex));
-			RecordCommandBuffer(m_CurrentImageIndex);
-		}
-	    
-	    std::array<vk::SemaphoreSubmitInfo, 2> additionalSignals{};
-	    uint32_t additionalSignalCount = 0;
-	    
-	    additionalSignals[additionalSignalCount++] = vk::SemaphoreSubmitInfo{
-            .semaphore = *m_RenderFinishedSemaphores[imageIndex],
-            .value = 0,
-            .stageMask = vk::PipelineStageFlagBits2::eAllCommands
-	    };
-	    
-	    vk::Semaphore mousePickingSemaphore = nullptr;
-	    uint64_t mousePickingValue = 0;
-	    if (Renderer::ConsumePendingMousePickingTimelineSignal(mousePickingSemaphore, mousePickingValue))
-	    {
-	        additionalSignals[additionalSignalCount++] = vk::SemaphoreSubmitInfo{
-	            .semaphore = mousePickingSemaphore,
-                .value = mousePickingValue,
-                .stageMask = vk::PipelineStageFlagBits2::eAllCommands
-            };
-	    }
-	    
-	    std::array<vk::SemaphoreSubmitInfo, 2> waits{};
-	    uint32_t waitCount = 0;
-	    waits[waitCount++] = vk::SemaphoreSubmitInfo{
-	        .semaphore = *m_PresentCompleteSemaphores[m_FrameIndex],
-            .value = 0,
-            .stageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput
-	    };
-	    
-	    if (m_QueueSelection.SeparateTransfer && m_PendingTransferWaitValue != 0)
-	    {
-	        waits[waitCount++] = vk::SemaphoreSubmitInfo{
-	            .semaphore = m_TransferQueue.GetTimelineSemaphore(),
-                .value = m_PendingTransferWaitValue,
-                .stageMask = vk::PipelineStageFlagBits2::eAllCommands
-            };
-	    }
-	    
-	    const std::array<vk::CommandBufferSubmitInfo, 1> commands{
-	        vk::CommandBufferSubmitInfo{ .commandBuffer = *m_CommandBuffers[m_FrameIndex] }
-	    };
-
-		{
-			KBR_FRAME_SCOPE(Profiling::FrameScope::VkSubmit);
-		    
-		    m_FramePendingValues[m_FrameIndex] = m_GraphicsQueue.Submit(
-                commands,
-                std::span{ waits }.first(waitCount),
-                std::span{ additionalSignals }.first(additionalSignalCount));
-		}
-
-		// Refrech the memory budget info
-		// In the future it might be enough to call this from the client, since we do not need to update the memory budget info every frame,
-		// only when we create or destroy resources, or the memory usage window is opened
-		m_MemoryBudget.UpdateMemoryBudgetInfo();
-
-		m_FrameCount++;
+		return imageIndex;
 	}
 
-	void VulkanContext::Present()
+	void VulkanContext::RecordCompositeCommandBuffer(const uint32_t imageIndex)
 	{
 		KBR_TRACY_FUNCTION();
+		KBRAssert(!RenderThread::IsRenderThread(), "Composite recording must run on the main thread");
+
+		vk::raii::CommandBuffer& cmd = m_CompositeCommandBuffers[m_FrameIndex];
+		cmd.reset();
+		SetObjectDebugName(cmd, "Composite CommandBuffer " + std::to_string(m_FrameIndex));
+		cmd.begin({});
+
+		// The scene wrote FinalImage in an earlier submission on the same queue.
+		// Make those writes visible to the ImGui sampling pass.
+		constexpr vk::MemoryBarrier2 finalImageBarrier{
+			.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+			.srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+			.dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
+			.dstAccessMask = vk::AccessFlagBits2::eShaderRead
+		};
+		cmd.pipelineBarrier2(vk::DependencyInfo{
+			.memoryBarrierCount = 1,
+			.pMemoryBarriers = &finalImageBarrier
+		});
+
+		// Transition the swapchain image to COLOR_ATTACHMENT_OPTIMAL
+		TransitionImageLayout(
+			m_SwapChainImages[imageIndex],
+			vk::ImageLayout::eUndefined,
+			vk::ImageLayout::eColorAttachmentOptimal,
+			{},
+			vk::AccessFlagBits2::eColorAttachmentWrite,
+			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+			vk::ImageAspectFlagBits::eColor);
+
+		// Transition the multisampled color image to COLOR_ATTACHMENT_OPTIMAL
+		TransitionImageLayout(
+			m_ColorImage,
+			vk::ImageLayout::eUndefined,
+			vk::ImageLayout::eColorAttachmentOptimal,
+			vk::AccessFlagBits2::eColorAttachmentWrite,
+			vk::AccessFlagBits2::eColorAttachmentWrite,
+			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+			vk::ImageAspectFlagBits::eColor);
+
+		// Transition the depth image to DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+		TransitionImageLayout(
+			m_DepthImage,
+			vk::ImageLayout::eUndefined,
+			vk::ImageLayout::eDepthAttachmentOptimal,
+			vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+			vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+			vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
+			vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
+			vk::ImageAspectFlagBits::eDepth);
+
+		constexpr vk::ClearValue clearColor = vk::ClearColorValue(0.0f, 0.0f, 0.0f, 1.0f);
+		constexpr vk::ClearValue clearDepth = vk::ClearDepthStencilValue{ .depth = 1.0f, .stencil = 0 };
+
+		vk::RenderingAttachmentInfo attachmentInfo = {
+			.imageView = m_ColorImageView,
+			.imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+			.resolveMode = vk::ResolveModeFlagBits::eAverage,
+			.resolveImageView = m_SwapChainImageViews[imageIndex],
+			.resolveImageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+			.loadOp = vk::AttachmentLoadOp::eClear,
+			.storeOp = vk::AttachmentStoreOp::eStore,
+			.clearValue = clearColor
+		};
+
+		vk::RenderingAttachmentInfo depthAttachmentInfo = {
+			.imageView = m_DepthImageView,
+			.imageLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal,
+			.loadOp = vk::AttachmentLoadOp::eClear,
+			.storeOp = vk::AttachmentStoreOp::eDontCare,
+			.clearValue = clearDepth
+		};
+
+		const vk::RenderingInfo renderingInfo = {
+			.renderArea = { .offset = { .x = 0, .y = 0 }, .extent = m_SwapChainExtent },
+			.layerCount = 1,
+			.colorAttachmentCount = 1,
+			.pColorAttachments = &attachmentInfo,
+			.pDepthAttachment = &depthAttachmentInfo
+		};
+
+		cmd.beginRendering(renderingInfo);
+		ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), *cmd);
+		cmd.endRendering();
+
+		TransitionImageLayout(
+			m_SwapChainImages[imageIndex],
+			vk::ImageLayout::eColorAttachmentOptimal,
+			vk::ImageLayout::ePresentSrcKHR,
+			vk::AccessFlagBits2::eColorAttachmentWrite,
+			{},
+			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+			vk::PipelineStageFlagBits2::eBottomOfPipe,
+			vk::ImageAspectFlagBits::eColor);
+
+#if defined(KBR_ENABLE_TRACY)
+		KBR_TRACY_GPU_COLLECT(GetTracyContext(QueueRole::Graphics), *cmd);
+#endif
+
+		cmd.end();
+	}
+
+	uint64_t VulkanContext::SubmitComposite(const uint32_t imageIndex)
+	{
+		KBR_TRACY_FUNCTION();
+		KBRAssert(!RenderThread::IsRenderThread(), "Composite submission must run on the main thread");
+
+		const std::array<vk::CommandBufferSubmitInfo, 1> commands{
+			vk::CommandBufferSubmitInfo{ .commandBuffer = *m_CompositeCommandBuffers[m_FrameIndex] }
+		};
+
+		const std::array<vk::SemaphoreSubmitInfo, 1> waits{
+			vk::SemaphoreSubmitInfo{
+				.semaphore = *m_PresentCompleteSemaphores[m_FrameIndex],
+				.value = 0,
+				.stageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput
+			}
+		};
+
+		const std::array<vk::SemaphoreSubmitInfo, 1> signals{
+			vk::SemaphoreSubmitInfo{
+				.semaphore = *m_RenderFinishedSemaphores[imageIndex],
+				.value = 0,
+				.stageMask = vk::PipelineStageFlagBits2::eAllCommands
+			}
+		};
+
+		const uint64_t compositeValue = m_GraphicsQueue.Submit(commands, waits, signals);
+		m_FramePendingValues[m_FrameIndex] = compositeValue;
+		m_FrameCount++;
+
+		m_MemoryBudget.UpdateMemoryBudgetInfo();
+		return compositeValue;
+	}
+
+	void VulkanContext::MarkSceneSubmittedWithoutComposite(const uint32_t slot)
+	{
+		KBRAssert(slot < m_FramePendingValues.size(), "Invalid frame slot");
+		m_FramePendingValues[slot] = m_SceneValues[slot];
+	}
+
+	void VulkanContext::Present(const uint32_t imageIndex)
+	{
+		KBR_TRACY_FUNCTION();
+		KBRAssert(!RenderThread::IsRenderThread(), "Present must run on the main thread");
 
 		const ImGuiIO& io = ImGui::GetIO();
 		if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
@@ -457,26 +617,28 @@ namespace Kerberos
 			ImGui::RenderPlatformWindowsDefault();
 		}
 
-		const vk::PresentInfoKHR presentInfoKHR{
+		const vk::PresentInfoKHR presentInfo{
 			.waitSemaphoreCount = 1,
-			.pWaitSemaphores = &*m_RenderFinishedSemaphores[m_CurrentImageIndex],
+			.pWaitSemaphores = &*m_RenderFinishedSemaphores[imageIndex],
 			.swapchainCount = 1,
 			.pSwapchains = &*m_SwapChain,
-			.pImageIndices = &m_CurrentImageIndex
+			.pImageIndices = &imageIndex
 		};
 
-		try 
+		try
 		{
-			const auto result = m_PresentQueue.GetHandle().presentKHR(presentInfoKHR);
-			if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR || m_FramebufferResized) {
+			const vk::Result result = m_PresentQueue.Present(presentInfo);
+			if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR || m_FramebufferResized)
+			{
 				m_FramebufferResized = false;
 				RecreateSwapchain();
 			}
-			else if (result != vk::Result::eSuccess) {
+			else if (result != vk::Result::eSuccess)
+			{
 				throw std::runtime_error("failed to present swap chain image!");
 			}
-		} 
-		catch (const vk::OutOfDateKHRError&) 
+		}
+		catch (const vk::OutOfDateKHRError&)
 		{
 			RecreateSwapchain();
 		}
@@ -484,7 +646,7 @@ namespace Kerberos
 		m_FrameIndex = (m_FrameIndex + 1) % VulkanContext::MaxFramesInFlight;
 	}
 
-	vk::raii::CommandBuffer VulkanContext::BeginSingleTimeCommands() const
+    vk::raii::CommandBuffer VulkanContext::BeginSingleTimeCommands() const
 	{
 		KBR_TRACY_FUNCTION();
 
@@ -988,128 +1150,6 @@ namespace Kerberos
     void VulkanContext::FramebufferResized(uint32_t /*width*/, uint32_t /*height*/)
 	{
 		m_FramebufferResized = true;
-	}
-
-	void VulkanContext::RecordCommandBuffer(const uint32_t imageIndex)
-	{
-		KBR_TRACY_FUNCTION();
-
-		m_CommandBuffers[m_FrameIndex].begin({});
-	    
-	    m_PendingTransferWaitValue = m_PendingAcquires->Drain(m_CommandBuffers[m_FrameIndex]);
-
-		Renderer::RecordQueuedSceneRender(m_CommandBuffers[m_FrameIndex]);
-
-		// Transition the swapchain image to COLOR_ATTACHMENT_OPTIMAL
-		TransitionImageLayout(
-			m_SwapChainImages[imageIndex],
-			vk::ImageLayout::eUndefined,
-			vk::ImageLayout::eColorAttachmentOptimal,
-			{},
-			vk::AccessFlagBits2::eColorAttachmentWrite,
-			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-			vk::ImageAspectFlagBits::eColor
-		);
-
-		// Transition the multisampled color image to COLOR_ATTACHMENT_OPTIMAL
-		TransitionImageLayout(
-			m_ColorImage,
-			vk::ImageLayout::eUndefined,
-			vk::ImageLayout::eColorAttachmentOptimal,
-			vk::AccessFlagBits2::eColorAttachmentWrite,
-			vk::AccessFlagBits2::eColorAttachmentWrite,
-			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-			vk::ImageAspectFlagBits::eColor);
-
-		// Transition the depth image to DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-		TransitionImageLayout(
-			m_DepthImage,
-			vk::ImageLayout::eUndefined,
-			vk::ImageLayout::eDepthAttachmentOptimal,
-			vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
-			vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
-			vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
-			vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
-			vk::ImageAspectFlagBits::eDepth);
-
-		constexpr vk::ClearValue clearColor = vk::ClearColorValue(0.0f, 0.0f, 0.0f, 1.0f);
-		constexpr vk::ClearValue clearDepth = vk::ClearDepthStencilValue{ .depth = 1.0f, .stencil = 0 };
-
-		// Multisampled color attachment with resolve attachment
-		vk::RenderingAttachmentInfo attachmentInfo = {
-			.imageView = m_ColorImageView,
-			.imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
-			.resolveMode = vk::ResolveModeFlagBits::eAverage,
-			.resolveImageView = m_SwapChainImageViews[imageIndex],
-			.resolveImageLayout = vk::ImageLayout::eColorAttachmentOptimal,
-			.loadOp = vk::AttachmentLoadOp::eClear,
-			.storeOp = vk::AttachmentStoreOp::eStore,
-			.clearValue = clearColor
-		};
-
-		vk::RenderingAttachmentInfo depthAttachmentInfo = {
-			.imageView = m_DepthImageView,
-			.imageLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal,
-			.loadOp = vk::AttachmentLoadOp::eClear,
-			.storeOp = vk::AttachmentStoreOp::eDontCare,
-			.clearValue = clearDepth
-		};
-
-		const vk::RenderingInfo renderingInfo = {
-			.renderArea = {.offset = {.x = 0, .y = 0 }, .extent = m_SwapChainExtent },
-			.layerCount = 1,
-			.colorAttachmentCount = 1,
-			.pColorAttachments = &attachmentInfo,
-			.pDepthAttachment = &depthAttachmentInfo
-		};
-
-		m_CommandBuffers[m_FrameIndex].beginRendering(renderingInfo);
-
-		//commandBuffers[frameIndex].bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
-		//commandBuffers[frameIndex].bindVertexBuffers(0, *vertexBuffer, { 0 });
-		//commandBuffers[frameIndex].bindIndexBuffer(*indexBuffer, 0, vk::IndexType::eUint32);
-
-		//commandBuffers[frameIndex].setViewport(0, vk::Viewport{ 0.0f, 0.0f, static_cast<float>(swapChainExtent.width), static_cast<float>(swapChainExtent.height), 0.0f, 1.0f });
-		//commandBuffers[frameIndex].setScissor(0, vk::Rect2D{ vk::Offset2D(0, 0), swapChainExtent });
-
-		//// Draw each object with its own descriptor set
-		//for (const auto& gameObject : gameObjects) {
-		//	// Bind the descriptor set for this object
-		//	commandBuffers[frameIndex].bindDescriptorSets(
-		//		vk::PipelineBindPoint::eGraphics,
-		//		*pipelineLayout,
-		//		0,
-		//		*gameObject.descriptorSets[frameIndex],
-		//		nullptr
-		//	);
-
-		//	// Draw the object
-		//	commandBuffers[frameIndex].drawIndexed(static_cast<uint32_t>(indices.size()), 1, 0, 0, 0);
-		//}
-
-		ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), *m_CommandBuffers[m_FrameIndex]);
-
-		m_CommandBuffers[m_FrameIndex].endRendering();
-
-		// After rendering, transition the swapchain image to PRESENT_SRC
-		TransitionImageLayout(
-			m_SwapChainImages[imageIndex],
-			vk::ImageLayout::eColorAttachmentOptimal,
-			vk::ImageLayout::ePresentSrcKHR,
-			vk::AccessFlagBits2::eColorAttachmentWrite,
-			{},
-			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-			vk::PipelineStageFlagBits2::eBottomOfPipe,
-			vk::ImageAspectFlagBits::eColor
-		);
-	    
-#if defined(KBR_ENABLE_TRACY)
-	    KBR_TRACY_GPU_COLLECT(GetTracyContext(QueueRole::Graphics), *m_CommandBuffers[m_FrameIndex]);
-#endif
-
-		m_CommandBuffers[m_FrameIndex].end();
 	}
 
 	void VulkanContext::CreateInstance()
@@ -1908,10 +1948,16 @@ namespace Kerberos
 		const vk::CommandBufferAllocateInfo allocInfo{
 			.commandPool = m_GraphicsCommandPool,
 			.level = vk::CommandBufferLevel::ePrimary,
-			.commandBufferCount = VulkanContext::MaxFramesInFlight
+			.commandBufferCount = VulkanContext::MaxFramesInFlight * 2
 		};
 
-		m_CommandBuffers = vk::raii::CommandBuffers(m_Device, allocInfo);
+		vk::raii::CommandBuffers commandBuffers(m_Device, allocInfo);
+		m_SceneCommandBuffers.assign(
+			std::make_move_iterator(commandBuffers.begin()),
+			std::make_move_iterator(commandBuffers.begin() + VulkanContext::MaxFramesInFlight));
+		m_CompositeCommandBuffers.assign(
+			std::make_move_iterator(commandBuffers.begin() + VulkanContext::MaxFramesInFlight),
+			std::make_move_iterator(commandBuffers.end()));
 	}
 
 	void VulkanContext::CreateSyncObjects()
@@ -2058,7 +2104,7 @@ namespace Kerberos
 			.pImageMemoryBarriers = &barrier
 		};
 
-		m_CommandBuffers[m_FrameIndex].pipelineBarrier2(dependencyInfo);
+		m_CompositeCommandBuffers[m_FrameIndex].pipelineBarrier2(dependencyInfo);
 	}
 
 	vk::DescriptorSet VulkanContext::GenerateImGuiDescriptorSet(const vk::raii::Sampler& sampler,

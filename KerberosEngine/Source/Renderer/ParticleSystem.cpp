@@ -43,67 +43,41 @@ struct alignas(16) GPUParticle
     uint8_t _Pad[8];
 };
 
-struct alignas(16) SpawnRequest
+}
+
+namespace Kerberos {
+
+SpawnRequest SpawnRequest::CreateFromEmitter(const ParticleEmitterComponent& emitter,
+                                             const glm::vec3& emitterPosition,
+                                             const uint32_t spawnCount,
+                                             const float frameAspect,
+                                             const uint32_t textureIndex)
 {
-    glm::vec3 emitterPosition; // offset 0
-    uint32_t spawnCount;       // offset 12
+    SpawnRequest request{};
+    request.emitterPosition = emitterPosition;
+    request.spawnCount = spawnCount;
+    request.minLife = emitter.MinLifetime;
+    request.maxLife = emitter.MaxLifetime;
+    request.minVelocity = emitter.MinVelocity;
+    request.maxVelocity = emitter.MaxVelocity;
+    request.minAcceleration = emitter.MinAcceleration;
+    request.maxAcceleration = emitter.MaxAcceleration;
+    // Particle colors are authored in sRGB
+    const glm::vec4 start = SrgbToLinear(emitter.StartColor);
+    request.startColor = glm::vec4(glm::vec3(start) * emitter.EmissiveIntensity, start.a);
+    const glm::vec4 end = SrgbToLinear(emitter.EndColor);
+    request.endColor = glm::vec4(glm::vec3(end) * emitter.EmissiveIntensity, end.a);
+    request.startSize = emitter.StartSize;
+    request.endSize = emitter.EndSize;
+    request.subUVGrid = emitter.SubUVGrid;
+    request.FrameAspect = frameAspect;
+    request.TextureIndex = textureIndex;
+    return request;
+}
 
-    float minLife;         // offset 16
-    float maxLife;         // offset 20
-    uint32_t TextureIndex; // offset 24
-    float FrameAspect;     // offset 28
+}
 
-    glm::vec3 minVelocity; // offset 32
-    [[maybe_unused]]
-    float _pad1; // offset 44
-
-    glm::vec3 maxVelocity; // offset 48
-    [[maybe_unused]]
-    float _pad2; // offset 60
-
-    glm::vec3 minAcceleration; // offset 64
-    [[maybe_unused]]
-    float _pad3; // offset 76
-
-    glm::vec3 maxAcceleration; // offset 80
-    [[maybe_unused]]
-    float _pad4; // offset 92
-
-    glm::vec4 startColor; // offset 96
-    glm::vec4 endColor;   // offset 112
-
-    float startSize;     // offset 128
-    float endSize;       // offset 132
-    glm::vec2 subUVGrid; // offset 136
-
-    static SpawnRequest CreateFromEmitter(const Kerberos::ParticleEmitterComponent& emitter, 
-                                          const glm::vec3& emitterPosition, 
-                                          const uint32_t spawnCount,
-                                          const float frameAspect,
-                                          const uint32_t textureIndex)
-    {
-        SpawnRequest request{};
-        request.emitterPosition = emitterPosition;
-        request.spawnCount = spawnCount;
-        request.minLife = emitter.MinLifetime;
-        request.maxLife = emitter.MaxLifetime;
-        request.minVelocity = emitter.MinVelocity;
-        request.maxVelocity = emitter.MaxVelocity;
-        request.minAcceleration = emitter.MinAcceleration;
-        request.maxAcceleration = emitter.MaxAcceleration;
-        // Particle colors are authored in sRGB
-        const glm::vec4 start = Kerberos::SrgbToLinear(emitter.StartColor);
-        request.startColor = glm::vec4(glm::vec3(start) * emitter.EmissiveIntensity, start.a);
-        const glm::vec4 end = Kerberos::SrgbToLinear(emitter.EndColor);
-        request.endColor = glm::vec4(glm::vec3(end) * emitter.EmissiveIntensity, end.a);
-        request.startSize = emitter.StartSize;
-        request.endSize = emitter.EndSize;
-        request.subUVGrid = emitter.SubUVGrid;
-        request.FrameAspect = frameAspect;
-        request.TextureIndex = textureIndex;
-        return request;
-    }
-};
+namespace {
 
 struct Counters
 {
@@ -204,8 +178,76 @@ void ParticleSystem::Initialize(const vk::Format colorFormat,
     SetupPipelines(colorFormat, depthFormat, reactiveFormat);
 }
 
-void ParticleSystem::Update(const Ref<Scene>& scene,
-                            const float dt,
+ParticleUpdateSnapshot ParticleSystem::GatherSpawnRequests(const Ref<Scene>& scene, const float dt)
+{
+    KBR_TRACY_FUNCTION();
+
+    ParticleUpdateSnapshot snapshot;
+    if (!scene)
+        return snapshot;
+
+    const auto emitterView = scene->m_Registry.view<ParticleEmitterComponent, TransformComponent>();
+    snapshot.Requests.reserve(emitterView.size_hint());
+
+    AssetHandle lastTextureHandle = AssetHandle::Invalid(); // TODO: Use bindless textures here as well
+
+    for (const auto entity : emitterView)
+    {
+        auto& emitter = emitterView.get<ParticleEmitterComponent>(entity);
+        const auto& transform = emitterView.get<TransformComponent>(entity);
+        if (!emitter.IsActive && emitter.BurstCount == 0)
+            continue;
+
+        uint32_t spawnCount = 0;
+        if (emitter.IsActive)
+        {
+            emitter.spawnAccumulator += emitter.SpawnRate * dt;
+            spawnCount = static_cast<uint32_t>(std::floor(emitter.spawnAccumulator));
+            if (spawnCount > 0)
+                emitter.spawnAccumulator -= static_cast<float>(spawnCount);
+        }
+
+        if (emitter.BurstCount > 0)
+        {
+            spawnCount += emitter.BurstCount;
+            emitter.BurstCount = 0;
+        }
+
+        if (spawnCount == 0)
+            continue;
+
+        lastTextureHandle = emitter.ParticleTexture;
+
+        float frameAspect = 1.0f;
+        constexpr uint32_t textureIndex = 0; // TODO: Bindless
+
+        if (AssetManager::IsAssetHandleValid(lastTextureHandle))
+        {
+            const auto& texture = AssetManager::GetAsset<Texture2D>(lastTextureHandle);
+            KBRAssert(texture != nullptr, "Particle texture is invalid for entity {}", static_cast<uint64_t>(entity));
+
+            const float frameWidth = static_cast<float>(texture->width) / emitter.SubUVGrid.x;
+            const float frameHeight = static_cast<float>(texture->height) / emitter.SubUVGrid.y;
+            const float aspect = frameWidth / frameHeight;
+
+            KBRAssert(aspect > 0.0f,
+                      "Particle texture has invalid aspect ratio for entity {}",
+                      static_cast<uint64_t>(entity));
+
+            frameAspect = aspect;
+        }
+
+        snapshot.Requests.push_back(
+            SpawnRequest::CreateFromEmitter(emitter, transform.WorldTransform[3], spawnCount, frameAspect, textureIndex));
+    }
+
+    if (lastTextureHandle.IsValid())
+        snapshot.Texture = AssetManager::GetAsset<Texture2D>(lastTextureHandle);
+
+    return snapshot;
+}
+
+void ParticleSystem::Update(const ParticleUpdateSnapshot& snapshot,
                             const vk::raii::CommandBuffer& cmd,
                             const uint32_t frameIndex,
                             const ParticleFrameData& frameData,
@@ -228,81 +270,24 @@ void ParticleSystem::Update(const Ref<Scene>& scene,
     // Copy the frame data to the GPU buffer
     std::memcpy(m_ParticleFrameBuffers[frameIndex].MappedData, &frameData, sizeof(ParticleFrameData));
 
-    const auto emitterView = scene->m_Registry.view<ParticleEmitterComponent, TransformComponent>();
-
-    std::vector<SpawnRequest> activeRequests;
-    activeRequests.reserve(emitterView.size_hint());
-
-    uint32_t totalParticlesToSpawn = 0;
-    AssetHandle lastTextureHandle = AssetHandle::Invalid(); // TODO: Use bindless textures here as well
-
-    for (const auto entity : emitterView) {
-        auto& emitter = emitterView.get<ParticleEmitterComponent>(entity);
-        const auto& transform = emitterView.get<TransformComponent>(entity);
-        if (!emitter.IsActive && emitter.BurstCount == 0)
-            continue;
-
-        uint32_t spawnCount = 0;
-        if (emitter.IsActive)
-        {
-            emitter.spawnAccumulator += emitter.SpawnRate * dt;
-            spawnCount = static_cast<uint32_t>(std::floor(emitter.spawnAccumulator));
-            if (spawnCount > 0)
-                emitter.spawnAccumulator -= static_cast<float>(spawnCount);
-        }
-
-        if (emitter.BurstCount > 0)
-        {
-            spawnCount += emitter.BurstCount;
-            emitter.BurstCount = 0;
-        }
-
-        if (spawnCount > 0) {
-            totalParticlesToSpawn += spawnCount;
-
-            lastTextureHandle = emitter.ParticleTexture;
-
-            float frameAspect = 1.0f;
-            uint32_t textureIndex = 0; // TODO: Bindless
-
-            if (AssetManager::IsAssetHandleValid(lastTextureHandle)) {
-                const auto& texture = AssetManager::GetAsset<Texture2D>(lastTextureHandle);
-                KBRAssert(texture != nullptr, "Particle texture is invalid for entity {}",static_cast<uint64_t>(entity));
-
-                float frameWidth = static_cast<float>(texture->width) / emitter.SubUVGrid.x;
-                float frameHeight = static_cast<float>(texture->height) / emitter.SubUVGrid.y;
-                float aspect = frameWidth / frameHeight;
-
-                KBRAssert(aspect > 0.0f,
-                          "Particle texture has invalid aspect ratio for entity {}",
-                          static_cast<uint64_t>(entity));
-
-                frameAspect = aspect;
-                textureIndex = 0; // TODO: Bindless
-            }
-
-            activeRequests.push_back(SpawnRequest::CreateFromEmitter(emitter, transform.WorldTransform[3], spawnCount, frameAspect, textureIndex));
-        }
-    }
-
+    const std::vector<SpawnRequest>& activeRequests = snapshot.Requests;
     const uint32_t requestCount = static_cast<uint32_t>(activeRequests.size());
 
-    if (requestCount > 0) {
+    if (requestCount > 0)
+    {
         const size_t dataSize = sizeof(SpawnRequest) * requestCount;
 
         std::memcpy(m_SpawnRequestBuffers[frameIndex].GetMappedData(), activeRequests.data(), dataSize);
         m_SpawnRequestBuffers[frameIndex].Flush(0, dataSize);
 
-        // Log::CoreInfo("ParticleSystem: Spawning {} particles in {} requests", totalParticlesToSpawn, requestCount);
-
-        if (lastTextureHandle.IsValid()) {
-            if (const auto& texture = AssetManager::GetAsset<Texture2D>(lastTextureHandle)) {
-                DescriptorWriter writer(m_TextureLayout, m_TextureSet);
-                writer.WriteSampledImage(0, texture->GetImageView());
-                writer.Flush();
-            }
+        if (snapshot.Texture)
+        {
+            DescriptorWriter writer(m_TextureLayout, m_TextureSet);
+            writer.WriteSampledImage(0, snapshot.Texture->GetImageView());
+            writer.Flush();
         }
     }
+
 
     // Emit pass
     {

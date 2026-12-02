@@ -12,8 +12,10 @@ queue, GPU upload queue, and frame loop. `EditorLayer` owns editor-facing
 project/scene state, cameras, panels/windows, viewport state, selection, and
 editor UI lifecycle.
 
-The application loop polls events, updates layers, builds ImGui, drains
-uploads, records/submits/presents Vulkan work, and advances frames.
+The application loop polls events, updates layers, captures and builds the
+scene `RenderPacket` on the main thread, hands it to `RenderThread` for scene
+recording/submission, builds ImGui, then records/submits/presents the
+swapchain composite on the main thread and advances frames.
 `EditorLayer::OnAttach`, `OnUpdate`, `OnImGuiRender`, and event handlers are
 the primary editor lifecycle points.
 

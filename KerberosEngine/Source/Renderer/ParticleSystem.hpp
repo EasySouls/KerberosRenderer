@@ -16,6 +16,7 @@
 namespace Kerberos {
 
 class Scene;
+struct ParticleEmitterComponent;
 
 struct alignas(16) ParticleFrameData
 {
@@ -43,6 +44,51 @@ static_assert(offsetof(ParticleFrameData, ViewportSize) == 112);
 static_assert(offsetof(ParticleFrameData, FarPlane) == 120);
 static_assert(offsetof(ParticleFrameData, ExposureScale) == 124);
 
+/// CPU-side spawn request. Must stay binary compatible with `SpawnRequest` in
+/// `particles.slang` and the emit shader.
+struct alignas(16) SpawnRequest
+{
+    glm::vec3 emitterPosition; // offset 0
+    uint32_t spawnCount;       // offset 12
+
+    float minLife;         // offset 16
+    float maxLife;         // offset 20
+    uint32_t TextureIndex; // offset 24
+    float FrameAspect;     // offset 28
+
+    glm::vec3 minVelocity; // offset 32
+    float _pad1;           // offset 44
+
+    glm::vec3 maxVelocity; // offset 48
+    float _pad2;           // offset 60
+
+    glm::vec3 minAcceleration; // offset 64
+    float _pad3;               // offset 76
+
+    glm::vec3 maxAcceleration; // offset 80
+    float _pad4;               // offset 92
+
+    glm::vec4 startColor; // offset 96
+    glm::vec4 endColor;   // offset 112
+
+    float startSize;     // offset 128
+    float endSize;       // offset 132
+    glm::vec2 subUVGrid; // offset 136
+
+    static SpawnRequest CreateFromEmitter(const ParticleEmitterComponent& emitter,
+                                          const glm::vec3& emitterPosition,
+                                          uint32_t spawnCount,
+                                          float frameAspect,
+                                          uint32_t textureIndex);
+};
+
+/// Main-thread particle extraction handed to the render thread. 
+struct ParticleUpdateSnapshot
+{
+    std::vector<SpawnRequest> Requests;
+    Ref<Texture2D> Texture = nullptr;
+};
+
 class ParticleSystem
 {
 public:
@@ -55,8 +101,13 @@ public:
                     vk::ImageView sceneDepthImageView,
                     const Owner<DescriptorAllocator>& allocator);
 
-    void Update(const Ref<Scene>& scene,
-                float dt,
+    /// Main thread: scans emitters, advances spawn accumulators, resolves the
+    /// particle texture, and returns the request batch for this frame.
+    ParticleUpdateSnapshot GatherSpawnRequests(const Ref<Scene>& scene, float dt);
+
+    /// Render thread: uploads the snapshot and records the particle compute and
+    /// draw passes. Never touches Scene or AssetManager.
+    void Update(const ParticleUpdateSnapshot& snapshot,
                 const vk::raii::CommandBuffer& cmd,
                 uint32_t frameIndex,
                 const ParticleFrameData& frameData,

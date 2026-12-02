@@ -52,6 +52,12 @@ public:
     uint64_t Submit(std::span<const vk::CommandBufferSubmitInfo> commandBuffers,
                     std::span<const vk::SemaphoreSubmitInfo> waitSemaphores = {},
                     std::span<const vk::SemaphoreSubmitInfo> signalSemaphores = {});
+
+    /**
+     * Presents an image. Routes through the same mutex as Submit() because
+     * vkQueuePresentKHR and vkQueueSubmit2 externally synchronize on VkQueue.
+     */
+    [[nodiscard]] vk::Result Present(const vk::PresentInfoKHR& info);
     
     
     /**

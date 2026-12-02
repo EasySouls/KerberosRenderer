@@ -93,6 +93,19 @@ uint64_t VulkanQueue::Submit(std::span<const vk::CommandBufferSubmitInfo> comman
     return signalValue;
 }
 
+vk::Result VulkanQueue::Present(const vk::PresentInfoKHR& info)
+{
+    KBR_TRACY_FUNCTION();
+
+    KBRAssert(IsValid(), "Cannot present on an uninitialized VulkanQueue");
+    KBRAssert(m_Role == QueueRole::Present || m_Role == QueueRole::Graphics,
+              "Present must go through the present or graphics queue");
+
+    // vkQueuePresentKHR and vkQueueSubmit2 on the same VkQueue must not run concurrently.
+    std::scoped_lock lock{ m_SubmitMutex };
+    return m_Queue.presentKHR(info);
+}
+
 void VulkanQueue::WaitFor(const uint64_t value, const uint64_t timeout) const
 {
     if (value == 0)

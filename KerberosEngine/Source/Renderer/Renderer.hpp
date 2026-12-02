@@ -78,7 +78,12 @@ public:
                             float nearPlane,
                             float farPlane);
     
-    static void RecordQueuedSceneRender(const vk::raii::CommandBuffer& cmd);
+    /// Extracts the scene render request captured by RenderScene() into an
+    /// immutable packet. Runs on the main thread after the frame slot wait.
+    static void BuildRenderPacket(RenderPacket& packet);
+
+    /// Records the packet's scene graph. Runs on the render thread.
+    static void RecordRenderPacket(const RenderPacket& packet, const vk::raii::CommandBuffer& cmd);
 
     static void ResizeResources(uint32_t width, uint32_t height);
 

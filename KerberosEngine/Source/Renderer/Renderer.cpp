@@ -50,6 +50,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
@@ -246,6 +247,11 @@ glm::vec3 GetWorldLightDirection(const glm::mat4& worldTransform, const glm::vec
     }
     return NormalizeOr(basis * localDirection, fallback);
 }
+
+/// Serializes packet building, packet recording, and renderer resource mutations. 
+/// Packet building runs on the main thread and recording on the render thread. 
+/// Both touch RendererData, so they must never overlap.
+static std::recursive_mutex s_FrameDataMutex;
 
 struct ShadowMap
 {
@@ -609,6 +615,21 @@ struct DescriptorSets
     vk::raii::DescriptorSet tonemappingResolve = nullptr;
     vk::raii::DescriptorSet fxaa = nullptr;
 };
+/// Main-thread capture of the scene render call. The full RenderPacket is built
+/// later, after the frame slot wait, so host-visible writes never race the GPU.
+struct PendingSceneRender
+{
+    Ref<Scene> Scene = nullptr;
+    glm::mat4 View{ 1.0f };
+    glm::mat4 Projection{ 1.0f };
+    glm::vec3 CameraPosition{ 0.0f };
+    Renderer::CalcLightSpaceMatricesFunc CalculateLightSpaceMatricesFunc;
+    float DeltaTime = 0.0f;
+    float NearPlane = 0.0f;
+    float FarPlane = 0.0f;
+    bool IsValid = false;
+};
+
 enum class GPUTimestampQuery : uint32_t
 {
     FrameBegin = 0,
@@ -754,7 +775,7 @@ struct RendererData
     vk::DescriptorSet ColorOutputDescriptorSet = nullptr;
     std::array<vk::DescriptorSet, ShadowMap::CascadeCount> ShadowMapDescriptorSet = { nullptr };
 
-    RenderPacket PendingRender{};
+    PendingSceneRender PendingScene{};
     std::unordered_map<uint32_t, glm::mat4> PreviousObjectTransforms;
     glm::mat4 PreviousView{ 1.0f };
     glm::mat4 PreviousProjection{ 1.0f };
@@ -993,26 +1014,57 @@ void Renderer::RenderScene(
     KBR_TRACY_FUNCTION();
     KBR_FRAME_SCOPE(Profiling::FrameScope::SceneRenderQueue);
 
-    KBRAssert(!s_Data->PendingRender.IsValid, "Scene has already been queued for rendering!");
+    KBRAssert(!s_Data->PendingScene.IsValid, "Scene has already been queued for rendering!");
+
+    PendingSceneRender& pending = s_Data->PendingScene;
+    pending = {};
+
+    if (!scene)
+        return;
+
+    pending.Scene = scene;
+    pending.View = view;
+    pending.Projection = projection;
+    pending.CameraPosition = camPos;
+    pending.CalculateLightSpaceMatricesFunc = calculateLightSpaceMatricesFunc;
+    pending.DeltaTime = dt;
+    pending.NearPlane = nearPlane;
+    pending.FarPlane = farPlane;
+    pending.IsValid = true;
+}
+
+void Renderer::BuildRenderPacket(RenderPacket& packet)
+{
+    KBR_TRACY_FUNCTION();
+    KBR_FRAME_SCOPE(Profiling::FrameScope::SceneRenderQueue);
+
+    std::scoped_lock lock{ s_FrameDataMutex };
 
     ApplyDeferredActions();
 
-    if (scene)
-    {
-        UpdateEnvironment(*scene);
-        CreateSkyboxResources();
-    }
+    PendingSceneRender pending = std::move(s_Data->PendingScene);
+    s_Data->PendingScene = {};
 
-    RenderPacket& packet = s_Data->PendingRender;
     packet = RenderPacket{};
 
-    if (!scene)
-    {
+    if (!pending.IsValid || !pending.Scene)
         return;
-    }
+
+    const Ref<Scene>& scene = pending.Scene;
+    const glm::mat4& view = pending.View;
+    const glm::mat4& projection = pending.Projection;
+    const glm::vec3& camPos = pending.CameraPosition;
+    const CalcLightSpaceMatricesFunc& calculateLightSpaceMatricesFunc = pending.CalculateLightSpaceMatricesFunc;
+    const float dt = pending.DeltaTime;
+    const float nearPlane = pending.NearPlane;
+    const float farPlane = pending.FarPlane;
+
+    UpdateEnvironment(*scene);
+    CreateSkyboxResources();
 
     auto& context = VulkanContext::Get();
     packet.Scene = scene;
+    packet.Particles = s_Data->ParticleSystem.GatherSpawnRequests(scene, pending.DeltaTime);
     packet.FrameSlot = context.GetCurrentFrameIndex();
     packet.FrameNumber = context.GetFrameCount();
     packet.TemporalIndex = packet.FrameNumber % RendererData::TemporalSequenceLength + 1;
@@ -1243,8 +1295,7 @@ void Renderer::UpdateParticles(const RenderPacket& packet,
         .ExposureScale = s_Data->GlobalLightingData.lightingParams.x
     };
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::ParticlesSimulateBegin));
-    s_Data->ParticleSystem.Update(packet.Scene,
-                                  packet.DeltaTime,
+    s_Data->ParticleSystem.Update(packet.Particles,
                                   cmd,
                                   frameIndex,
                                   particleFrameData,
@@ -1974,13 +2025,12 @@ void Renderer::ResolveTransparencyPass(const vk::raii::CommandBuffer& cmd, const
     Log::CoreTrace("Transparency resolve pass done!");
 }
 
-void Renderer::RecordQueuedSceneRender(const vk::raii::CommandBuffer& cmd)
+void Renderer::RecordRenderPacket(const RenderPacket& packet, const vk::raii::CommandBuffer& cmd)
 {
     KBR_TRACY_FUNCTION();
 
-    KBRAssert(s_Data->PendingRender.IsValid, "No pending scene render to record!");
+    std::scoped_lock lock{ s_FrameDataMutex };
 
-    RenderPacket& packet = s_Data->PendingRender;
     if (!packet.IsValid || !packet.Scene)
         return;
 
@@ -2035,8 +2085,6 @@ void Renderer::RecordQueuedSceneRender(const vk::raii::CommandBuffer& cmd)
     WriteMissingGPUTimestamps(cmd, frameIndex);
 
     cmd.endQuery(s_Data->PipelineStatisticsQueryPools[frameIndex], 1);
-
-    packet.IsValid = false;
 }
 void Renderer::CreateDefaultMaterials()
 {
@@ -3646,6 +3694,8 @@ void Renderer::ResizeResources(const uint32_t width, const uint32_t height)
 {
     KBR_TRACY_FUNCTION();
 
+    std::scoped_lock lock{ s_FrameDataMutex };
+
     KBRAssert(s_Data != nullptr, "Renderer not initialized!");
 
     // Resize the color and depth image, the shadowmap image can keep its size
@@ -4197,6 +4247,8 @@ void Renderer::RecompileShaders()
 {
     KBR_TRACY_FUNCTION();
 
+    std::scoped_lock lock{ s_FrameDataMutex };
+
     VulkanContext::Get().WaitIdle();
 
     if (const auto& shadowMapPipeline = s_Data->ShadowMap.Pipeline)
@@ -4260,12 +4312,14 @@ void Renderer::RecompileShaders()
 
 void Renderer::MarkGrassFieldDirty(const UUID entity)
 {
+    std::scoped_lock lock{ s_FrameDataMutex };
     if (s_Data)
         s_Data->GrassSystem.MarkFieldDirty(entity);
 }
 
 void Renderer::RebakeGrassFields()
 {
+    std::scoped_lock lock{ s_FrameDataMutex };
     if (s_Data)
         s_Data->GrassSystem.MarkAllDirty();
 }
@@ -4620,12 +4674,15 @@ std::optional<uint32_t> Renderer::GetMousePickingEntityID()
 {
     KBRAssert(s_Data != nullptr, "Renderer not initialized!");
 
+    std::scoped_lock lock{ s_FrameDataMutex };
     return s_Data->MousePickingReadback.LatestEntityID;
 }
 
 bool Renderer::ConsumePendingMousePickingTimelineSignal(vk::Semaphore& semaphore, uint64_t& value)
 {
     KBRAssert(s_Data != nullptr, "Renderer not initialized!");
+
+    std::scoped_lock lock{ s_FrameDataMutex };
 
     if (s_Data->MousePickingReadback.PendingTimelineSignalValue == 0 ||
         s_Data->MousePickingReadback.TimelineSemaphore == nullptr)
@@ -4639,11 +4696,13 @@ bool Renderer::ConsumePendingMousePickingTimelineSignal(vk::Semaphore& semaphore
 
 GPUTimings Renderer::GetLatestGPUTimings()
 {
+    std::scoped_lock lock{ s_FrameDataMutex };
     return s_Data->LatestGPUTimings;
 }
 
 uint64_t Renderer::GetLatestGPUTimingsFrame()
 {
+    std::scoped_lock lock{ s_FrameDataMutex };
     return s_Data->LatestGPUTimingsFrame;
 }
 
@@ -4701,11 +4760,13 @@ RenderSettingsSnapshot Renderer::GetRenderSettingsSnapshot()
 
 RenderStatistics Renderer::GetLatestRenderStatistics()
 {
+    std::scoped_lock lock{ s_FrameDataMutex };
     return s_Data->LatestRenderStatistics;
 }
 
 PipelineStatistics Renderer::GetLatestPipelineStatistics()
 {
+    std::scoped_lock lock{ s_FrameDataMutex };
     return s_Data->LatestPipelineStatistics;
 }
 

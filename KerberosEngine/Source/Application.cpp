@@ -13,6 +13,8 @@
 #include "Events/WindowResizedEvent.hpp"
 #include "Input/InputSystem.hpp"
 #include "Renderer/Renderer.hpp"
+#include "Renderer/RenderThread/RenderPacketRing.hpp"
+#include "Renderer/RenderThread/RenderThread.hpp"
 #include "Renderer/Threading/UploadService.hpp"
 #include "Scripting/ScriptEngine.hpp"
 #include "Profiling/Profilers.hpp"
@@ -25,6 +27,7 @@
 #include <stdexcept>
 #include <iostream>
 #include <filesystem>
+#include <limits>
 
 #include "imgui.h"
 
@@ -160,7 +163,7 @@ namespace Kerberos
 				case GLFW_PRESS:
 				{
 				    Input::OnKey(key, true);
-				    
+
 					auto event = KeyPressedEvent(key, 0);
 					app.OnEvent(event);
 					break;
@@ -169,7 +172,7 @@ namespace Kerberos
 				case GLFW_RELEASE:
 				{
 				    Input::OnKey(key, false);
-				    
+
 					auto event = KeyReleasedEvent(key);
 					app.OnEvent(event);
 					break;
@@ -178,7 +181,7 @@ namespace Kerberos
 				case GLFW_REPEAT:
 				{
 				    Input::OnKeyRepeat(key);
-				    
+
 					auto event = KeyPressedEvent(key, 1);
 					app.OnEvent(event);
 					break;
@@ -205,7 +208,7 @@ namespace Kerberos
 				case GLFW_PRESS:
 				{
 					Input::OnMouseButton(button, true);
-				    
+
 					auto event = MouseButtonPressedEvent(button);
 					app.OnEvent(event);
 					break;
@@ -213,7 +216,7 @@ namespace Kerberos
 				case GLFW_RELEASE:
 				{
 					Input::OnMouseButton(button, false);
-				    
+
 					auto event = MouseButtonReleasedEvent(button);
 					app.OnEvent(event);
 					break;
@@ -228,7 +231,7 @@ namespace Kerberos
 			auto& app = *static_cast<Application*>(glfwGetWindowUserPointer(window));
 
 		    Input::OnMouseScrolled(static_cast<float>(xOffset), static_cast<float>(yOffset));
-		    
+
 			auto event = MouseScrolledEvent(static_cast<float>(xOffset), static_cast<float>(yOffset));
 			app.OnEvent(event);
 		});
@@ -236,7 +239,7 @@ namespace Kerberos
 		glfwSetCursorPosCallback(m_Window, [](GLFWwindow* window, const double xPos, const double yPos)
 		{
 			auto& app = *static_cast<Application*>(glfwGetWindowUserPointer(window));
-		    
+
 		    Input::OnMouseMoved(xPos, yPos);
 
 			auto event = MouseMovedEvent(static_cast<float>(xPos), static_cast<float>(yPos));
@@ -256,7 +259,7 @@ namespace Kerberos
 			auto event = WindowDropEvent(filepaths);
 			app.OnEvent(event);
 		});
-	    
+
 	    glfwSetWindowFocusCallback(m_Window, [](GLFWwindow*, const int focused)
         {
             if (focused == GLFW_FALSE)
@@ -267,11 +270,15 @@ namespace Kerberos
 
 		Renderer::Init();
 		ScriptEngine::Init();
-	    
+
 	    if (!UploadService::Get().Start())
 	    {
 	        Log::CoreWarn("Async GPU uploads are disabled for this device, meshes upload synchronously.");
 	    }
+
+	    m_Packets = CreateOwner<RenderPacketRing>(VulkanContext::MaxFramesInFlight);
+	    m_RenderThread = CreateOwner<RenderThread>(*m_VulkanContext, *m_Packets);
+	    m_RenderThread->Start();
 
 		if (m_Specification.AutomationPort != 0)
 		{
@@ -301,6 +308,10 @@ namespace Kerberos
 			layer->OnDetach();
 		}
 
+		// Stop the render thread before any renderer resource is destroyed.
+		m_RenderThread.reset();
+		m_Packets.reset();
+
 		UploadService::Get().Stop();
 
 		Renderer::Shutdown();
@@ -326,7 +337,7 @@ namespace Kerberos
 #endif
 	}
 
-	void Application::Run() 
+	void Application::Run()
 	{
 		KBR_TRACY_FUNCTION();
 
@@ -343,7 +354,7 @@ namespace Kerberos
 
 			{
 				KBR_FRAME_SCOPE(Profiling::FrameScope::Update);
-			    
+
 			    Input::BeginFrame();
 				glfwPollEvents();
 
@@ -360,6 +371,17 @@ namespace Kerberos
 				}
 			}
 
+		    const uint32_t slot = m_VulkanContext->GetCurrentFrameIndex();
+
+		    // Slot wait and per-frame resource updates on the main thread.
+		    m_VulkanContext->BeginSceneFrame();
+
+		    // Build the immutable scene frame, then hand it to the render thread.
+		    RenderPacket& packet = m_Packets->BeginWrite(slot, m_Packets->CompositeValue(slot));
+		    Renderer::BuildRenderPacket(packet);
+		    m_Packets->Publish(slot);
+		    m_RenderThread->NotifyPacketPublished();
+
 			{
 				KBR_FRAME_SCOPE(Profiling::FrameScope::UiBuild);
 				m_VulkanContext->PrepareImGuiFrame();
@@ -375,16 +397,26 @@ namespace Kerberos
 				m_VulkanContext->RenderImGui();
 			}
 
-			{
-				KBR_FRAME_SCOPE(Profiling::FrameScope::Draw);
-			    
-				m_VulkanContext->Draw();
-			}
+		    // Wait only for the render thread to have submitted the scene, not for
+		    // the GPU. Recording overlaps the UI build above.
+		    m_Packets->WaitRecorded(slot, m_RenderThread->GetStopToken());
+		    m_RenderThread->RethrowIfFailed();
 
-			{
-				KBR_FRAME_SCOPE(Profiling::FrameScope::Present);
-				m_VulkanContext->Present();
-			}
+		    const uint32_t imageIndex = m_VulkanContext->AcquireBackbuffer();
+		    if (imageIndex == std::numeric_limits<uint32_t>::max())
+		    {
+		        // Swapchain recreation happened, keep the packet slot releasable
+		        // and make the next reuse wait on the scene submission.
+		        m_VulkanContext->MarkSceneSubmittedWithoutComposite(slot);
+		        m_Packets->MarkCompositeSubmitted(slot, m_VulkanContext->GetSceneValue(slot));
+		    }
+		    else
+		    {
+		        m_VulkanContext->RecordCompositeCommandBuffer(imageIndex);
+		        const uint64_t compositeValue = m_VulkanContext->SubmitComposite(imageIndex);
+		        m_Packets->MarkCompositeSubmitted(slot, compositeValue);
+		        m_VulkanContext->Present(imageIndex);
+		    }
 
 			Profiling::FrameMetrics::EndFrame();
 			KBR_TRACY_FRAME_MARK();
@@ -399,7 +431,7 @@ namespace Kerberos
 		m_IsRunning = false;
 	}
 
-	void Application::OnEvent(Event& event) 
+	void Application::OnEvent(Event& event)
 	{
 		KBR_TRACY_FUNCTION();
 
@@ -422,7 +454,7 @@ namespace Kerberos
 		}
 	}
 
-	void Application::SubmitToMainThreadQueue(const std::function<void()>& fn) 
+	void Application::SubmitToMainThreadQueue(const std::function<void()>& fn)
 	{
 		KBR_TRACY_FUNCTION();
 
@@ -436,7 +468,7 @@ namespace Kerberos
 		m_BlockEvents = shouldBlock;
 	}
 
-	void Application::ExecuteMainThreadQueue() 
+	void Application::ExecuteMainThreadQueue()
 	{
 		KBR_TRACY_FUNCTION();
 
@@ -454,7 +486,7 @@ namespace Kerberos
 		}
 	}
 
-	bool Application::OnWindowClose(const WindowClosedEvent&) 
+	bool Application::OnWindowClose(const WindowClosedEvent&)
 	{
 		m_IsRunning = false;
 		return true;
