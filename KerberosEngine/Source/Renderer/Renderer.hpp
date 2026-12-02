@@ -2,6 +2,8 @@
 
 #include "DescriptorAllocator.hpp"
 #include "RendererMetricsTypes.hpp"
+#include "RendererSettings.hpp"
+#include "RenderThread/RenderSettingsSnapshot.hpp"
 #include "Scene/Camera/EditorCamera.hpp"
 #include "Scene/Camera/SceneCamera.hpp"
 #include "Scene/Scene.hpp"
@@ -16,19 +18,10 @@
 #include <memory_resource>
 
 namespace Kerberos {
+
 struct GPULight;
 struct LineVertex;
-
-struct DepthBias
-{
-    float ConstantFactor = 1.25f;
-    float SlopeFactor = 1.75f;
-    float Clamp = 0.0f;
-};
-
-struct RendererSettings
-{
-};
+struct RenderPacket;
 
 struct SkinnedDraw
 {
@@ -44,6 +37,10 @@ struct SkinnedDraw
 struct RenderObject
 {
     glm::mat4 Transform{};
+    /// World transform captured for this entity on the previous rendered frame.
+    /// Filled while building the render packet so motion vectors do not read
+    /// the persistent transform history during recording.
+    glm::mat4 PreviousTransform{};
     Ref<Mesh> Mesh = nullptr;
     Ref<Material> Material{};
     uint32_t EntityID = 0;
@@ -54,40 +51,7 @@ struct RenderObject
     std::string_view DebugName{};
 };
 
-struct GTAOConstants
-{
-    glm::mat4 projectionMatrix{ 0.0f };
-    glm::mat4 invProjectionMatrix{ 0.0f };
-    glm::vec2 viewportSize{ 0.0f };
-    float radius = 1.0f;         // World space radius of AO
-    float falloff = 1.0f;        // Distance falloff
-    float sampleCount = 8.0f;    // Steps per direction (usually 4-8)
-    float directionCount = 4.0f; // Number of directions (usually 2-4)
-    float temporalIndex = 1.0f;  // For jittering over time
-};
-
-enum class AntiAliasingMode : std::uint8_t
-{
-    None = 0,
-    FXAA = 1,
-    SMAA = 2,
-    TAA = 3
-};
-
-enum class TonemappingOperator : std::uint8_t
-{
-    Uncharted = 0,
-    Reinhard = 1,
-    ACES = 2,
-    ACESFitted = 3
-};
-
-enum class BloomMode : std::uint8_t
-{
-    Legacy = 0,
-    BrightPassPrefilter = 1
-};
-
+using RenderObjectContainer = std::pmr::vector<RenderObject>;
 
 class Renderer
 {
@@ -193,43 +157,26 @@ public:
     static PipelineStatistics GetLatestPipelineStatistics();
     static bool SupportsGPUTimings();
 
+    static RenderSettingsSnapshot GetRenderSettingsSnapshot();
+
 public:
     static constexpr uint32_t MousePickingReadbackFrameLag = 3;
     static constexpr uint32_t MaxLights = 512;
 
 private:
-    static void UpdateLights(uint32_t currentImage, const std::vector<GPULight>& sceneLights);
-    static void UpdateLightCullingData(uint32_t lightCount);
+    static void UpdateLights(RenderPacket& packet);
+    static void UpdateLightCullingData(RenderPacket& packet);
     static void UpdateEnvironment(const Scene& scene);
     static void UpdateEnvironmentDescriptors();
 
-    static void UpdateSceneUniformBuffers(uint32_t currentImage,
-                                          const Camera* mainCamera,
-                                          uint32_t temporalIndex,
-                                          const std::vector<glm::mat4>& lightSpaceMatrices,
-                                          const glm::vec4& cascadeSplits,
-                                          uint32_t lightCount,
-                                          const glm::vec2& shadowMapSize,
-                                          float deltaTime);
+    static void UpdateSceneUniformBuffers(const RenderPacket& packet);
 
-    static void UpdateSceneUniformBuffers(uint32_t currentImage,
-                                          const glm::mat4& view,
-                                          const glm::mat4& projection,
-                                          const glm::vec3& camPos,
-                                          uint32_t temporalIndex,
-                                          const std::vector<glm::mat4>& lightSpaceMatrices,
-                                          const glm::vec4& cascadeSplits,
-                                          uint32_t lightCount,
-                                          const glm::vec2& shadowMapSize,
-                                          float deltaTime);
-
-    static void UpdatePerObjectUniformBuffer(uint32_t currentImage,
+    static void UpdatePerObjectUniformBuffer(const RenderPacket& packet,
                                              uint32_t objectIndex,
                                              const glm::mat4& model,
+                                             const glm::mat4& previousModel,
                                              const Material& material,
                                              uint32_t entityID);
-
-    using RenderObjectContainer = std::pmr::vector<RenderObject>;
 
     static std::vector<GPULight> GetLightsFromScene(const Scene& scene);
     static std::pair<RenderObjectContainer, std::pmr::set<Ref<Material>>>
@@ -241,52 +188,53 @@ private:
                                                           const Frustum& frustum,
                                                           std::pmr::memory_resource* arena);
 
-    static void CompileAndExecuteRenderGraph(const vk::raii::CommandBuffer& cmd,
+    static void CompileAndExecuteRenderGraph(const RenderPacket& packet,
+                                             const vk::raii::CommandBuffer& cmd,
                                              uint32_t frameIndex,
                                              uint32_t currentImage,
-                                             const RenderObjectContainer& allObjects,
-                                             const RenderObjectContainer& renderObjects,
-                                             std::pmr::memory_resource* frameArena,
-                                             const std::vector<LineVertex>& debugLineVertices);
+                                             std::pmr::memory_resource* frameArena);
 
     static void RenderShadowPass(const vk::raii::CommandBuffer& cmd,
                                  uint32_t frameIndex,
-                                 const RenderObjectContainer& renderObjects,
+                                 const RenderPacket& packet,
                                  std::pmr::memory_resource* arena);
     
     static void RenderOmniShadowPass(const vk::raii::CommandBuffer& cmd,
                                       uint32_t frameIndex,
-                                      const RenderObjectContainer& renderObjects,
+                                      const RenderPacket& packet,
                                       std::pmr::memory_resource* arena);
 
-    static void UpdateParticles(const vk::raii::CommandBuffer& cmd,
+    static void UpdateParticles(const RenderPacket& packet,
+                                const vk::raii::CommandBuffer& cmd,
                                 uint32_t frameIndex,
-                                DescriptorAllocator& frameDescriptorAllocator,
-                                float time,
-                                const glm::mat4& projection);
+                                DescriptorAllocator& frameDescriptorAllocator);
 
     static void RenderPrePass(const vk::raii::CommandBuffer& cmd,
                               uint32_t frameIndex,
-                              const RenderObjectContainer& renderObjects,
+                              const RenderPacket& packet,
                               uint32_t currentImage,
                               std::pmr::memory_resource* arena);
 
-    static void RenderGTAO(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex, uint32_t currentImage);
+    static void RenderGTAO(const vk::raii::CommandBuffer& cmd,
+                           uint32_t frameIndex,
+                           uint32_t currentImage,
+                           const RenderPacket& packet);
     
     static void RenderLightCulling(const vk::raii::CommandBuffer& cmd,
                                     uint32_t frameIndex,
-                                    uint32_t currentImage);
+                                    uint32_t currentImage,
+                                    const RenderPacket& packet);
 
     static void RenderOpaque(const vk::raii::CommandBuffer& cmd,
                              uint32_t frameIndex,
-                             const RenderObjectContainer& renderObjects,
+                             const RenderPacket& packet,
                              uint32_t currentImage,
                              const vk::Viewport& viewport,
                              vk::Rect2D renderArea);
 
     static void RenderTransparent(const vk::raii::CommandBuffer& cmd,
                                   uint32_t frameIndex,
-                                  const RenderObjectContainer& renderObjects,
+                                  const RenderPacket& packet,
                                   uint32_t currentImage,
                                   const vk::Viewport& viewport,
                                   vk::Rect2D renderArea);
@@ -303,31 +251,46 @@ private:
                                         const vk::Viewport& viewport,
                                         vk::Rect2D renderArea);
 
-    static void RenderParticles(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex);
+    static void RenderParticles(const vk::raii::CommandBuffer& cmd,
+                                uint32_t frameIndex,
+                                const RenderPacket& packet);
 
-    static void RenderGrass(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex);
+    static void RenderGrass(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex, const RenderPacket& packet);
 
-    static void ApplyTonemapping(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex);
+    static void ApplyTonemapping(const vk::raii::CommandBuffer& cmd,
+                                 uint32_t frameIndex,
+                                 const RenderPacket& packet);
 
-    static void ApplyAntiAliasing(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex);
+    static void ApplyAntiAliasing(const vk::raii::CommandBuffer& cmd,
+                                  uint32_t frameIndex,
+                                  const RenderPacket& packet);
     static void ApplyFXAA(const vk::raii::CommandBuffer& cmd,
                           uint32_t frameIndex,
                           const vk::Rect2D& renderArea,
-                          const vk::Viewport& viewport);
+                          const vk::Viewport& viewport,
+                          const RenderPacket& packet);
     static void ApplyNoOpPostProcessing(const vk::raii::CommandBuffer& cmd,
                                         uint32_t frameIndex,
                                         const vk::Rect2D& renderArea,
-                                        const vk::Viewport& viewport);
+                                        const vk::Viewport& viewport,
+                                        const RenderPacket& packet);
     static void ApplySMAA(const vk::raii::CommandBuffer& cmd,
                           uint32_t frameIndex,
                           const vk::Rect2D& renderArea,
-                          const vk::Viewport& viewport);
+                          const vk::Viewport& viewport,
+                          const RenderPacket& packet);
 
-    static void ApplyUpscaling(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex);
+    static void ApplyUpscaling(const vk::raii::CommandBuffer& cmd,
+                               uint32_t frameIndex,
+                               const RenderPacket& packet);
 
-    static void ApplyBloom(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex);
+    static void ApplyBloom(const vk::raii::CommandBuffer& cmd,
+                           uint32_t frameIndex,
+                           const RenderPacket& packet);
     
-    static void RenderGameUI(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex);
+    static void RenderGameUI(const vk::raii::CommandBuffer& cmd,
+                             uint32_t frameIndex,
+                             const RenderPacket& packet);
 
     static void WriteGPUTimestamp(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex, uint32_t index);
     static void WriteMissingGPUTimestamps(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex);
@@ -343,10 +306,7 @@ private:
 
     static void RenderMesh(const vk::raii::CommandBuffer& cmd, const RenderObject& renderObject);
     
-    static void AssignOmniShadowCasters(std::vector<GPULight>& lights,
-                                        const glm::mat4& view, 
-                                        const glm::mat4& projection, 
-                                        const glm::vec3& cameraPos);
+    static void AssignOmniShadowCasters(RenderPacket& packet);
 
     static void EnqueueDeferredAction(DeferredAction&& action);
     static void ApplyDeferredActions();

@@ -42,8 +42,22 @@ for a frame or two. Never construct a mesh with `CreateRef<Mesh>` directly;
 through the job.
 
 Scene rendering is queued before `VulkanContext::Draw()` records commands.
-`Renderer::RecordQueuedSceneRender` consumes pending render state and resets
-the current frame descriptor allocator. Descriptors allocated from a
+`Renderer::RenderScene` builds a `RenderPacket`
+(`Renderer/RenderThread/RenderPacket.hpp`) on the calling thread: camera and
+temporal state, `RenderSettingsSnapshot`, visible/all render objects, lights,
+point-shadow casters, light-space matrices, debug lines, UI draw data, and the
+resolved statistics. `Renderer::RecordQueuedSceneRender` and every pass helper
+consume that packet (plus renderer-owned resources) during recording; the
+recording path must not walk the ECS or read the `s_Data` settings globals.
+`RenderPacket::Scene` is a temporary escape hatch for subsystems that still
+resolve scene data at record time (ray tracing and particles) and should be
+removed as those paths become packet-driven.
+
+The packet is built and recorded inline in a single-threaded frame, so a
+`bool&`/`float&` settings getter never spans the boundary. `RenderSettingsSnapshot`
+is the value copy that makes a future render thread safe; add new settings
+there instead of reading getters while recording. `RecordQueuedSceneRender`
+resets the current frame descriptor allocator. Descriptors allocated from a
 frame-local allocator must not outlive that frame slot.
 
 `RenderSceneEditor` takes an editor `Camera`; `RenderSceneRuntime` takes the
@@ -243,8 +257,8 @@ UI into `FinalImage` in a "Game UI" graph pass between `Tonemapping` and
   ImGui image, which alpha-blends; writing the UI's own coverage alpha there
   turned every glyph quad and translucent panel into a black box. Keep the shader
   output straight-alpha (not premultiplied) to match the color factors.
-- World-space labels use `PendingRender.Projection * PendingRender.View`
-  (unjittered), not the FSR3-jittered projection.
+- World-space labels use the packet's unjittered `Projection * View`, not the
+  jittered `CurrentProjection` used for scene rasterization.
 - UI colors are display-referred; the shader writes them without exposure or
   sRGB transfer conversion. Do not tonemap the UI. Image elements are the one
   exception: their textures are sampled through sRGB views (linear texels), so
@@ -281,8 +295,8 @@ transfer is fixed to exact sRGB; there is no runtime gamma control.
 Lighting uses physical units. `DirectionalLight::Intensity` is lux and
 `PointLight`/`SpotLight::Intensity` is candela, attenuated by inverse square
 distance and the range window. Authoring colors are sRGB and are converted to
-linear when uploaded (`Renderer::GetLightsFromScene` and the sun path in
-`RecordQueuedSceneRender`). Scene serialization writes `IntensityUnit`; older
+linear when uploaded (`Renderer::GetLightsFromScene` and the sun path in the
+render-packet build). Scene serialization writes `IntensityUnit`; older
 directional lights without that key are migrated from a relative multiplier to
 lux on load. The renderer does not synthesize a sun when the scene has no
 enabled `DirectionalLightComponent`; `Scene::GetSunlight` returns a disabled
@@ -331,11 +345,12 @@ Cluster layout is tile-major: `tileIndex + slice * (tilesX * tilesY)` where
 `tileIndex = tileY * tilesX + tileX`. `light_clusters.slang` and
 `light_culling.slang` must agree; keep the index math in the shared module.
 
-Camera near/far are sanitized in `RecordQueuedSceneRender` before
-`clusterDepthParams` is written, and `clusterGridSize.z` (slices) is the
+Camera near/far are sanitized while building the render packet
+(`UpdateLightCullingData`) before `clusterDepthParams` is written, and
+`clusterGridSize.z` (slices) is the
 "clustered lighting on" flag: `0` means the lighting shaders must fall back to
 the full light loop. The CPU also gates the graph pass on
-`RendererData::ClusteredLightingActiveThisFrame` (enabled, valid planes, at
+`RenderPacket::ClusteredLightingActiveThisFrame` (enabled, valid planes, at
 least one light), so the grid is only built when it will be consumed.
 
 Cluster regions are deliberately conservative: the screen tile rectangle crossed
@@ -374,7 +389,7 @@ correctly.
 `Renderer` writes `SceneUniformData.clusterGridSize` as
 `{tilesX, tilesY, slices, lightCount}` and sets `slices = 0` whenever
 `UseClusteredLighting` is off or the grid is invalid
-(`clusterGridValid`/`ClusteredLightingActiveThisFrame`). That zero is the
+(`clusterGridValid`/`RenderPacket::ClusteredLightingActiveThisFrame`). That zero is the
 shader-side enable flag (`ClusterEnabled` requires `slices > 0` and non-zero
 tile counts), so the CPU pass gating and the fragment branch always agree.
 Keep the `ClusterEnabled` guard before reading `clusterGrid`/`clusterLightIndices`;
@@ -401,8 +416,9 @@ cube-array layer; a light without a slot still illuminates.
 main-camera frustum, rejects point-light spheres outside it, scores the
 remaining lights with `intensity * range / distanceToCamera^2`, sorts by score,
 clamps to `min(PointShadowMaxCasters, PointShadowMap::MaxCasters)`, and assigns
-slots `0..N-1`. The active casters are copied into `PointShadowCasters` for the
-render pass. Lights beyond the budget keep `ShadowSlot = -1` and illuminate
+slots `0..N-1`. The active casters are copied into the packet's
+`PointShadowCasters` for the render pass. Lights beyond the budget keep
+`ShadowSlot = -1` and illuminate
 without shadows.
 
 If point shadows are disabled, cube arrays are unsupported, or ray-query
@@ -1399,7 +1415,8 @@ resolved per frame in
   solver velocity back for dynamic bodies, so static/kinematic sources fall
   through to auto instead of reporting a stale zero.
 - `AutoCalculateVelocity` derives XZ velocity from the entity's world position
-  delta using `BeginFrame`'s delta time (fed from `PendingRender.DeltaTime`).
+  delta using `BeginFrame`'s delta time (fed from the render packet's
+  `DeltaTime`).
   History is stored per UUID, cleared on scene change, pruned every frame, and
   skipped while paused or when `deltaTime <= 0`; speed is clamped to
   30 m/s and dead-zoned so gizmo drags, respawns, and frame hitches cannot

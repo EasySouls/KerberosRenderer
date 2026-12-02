@@ -1,5 +1,6 @@
 #include "Renderer.hpp"
 #include "Graph.hpp"
+#include "RenderThread/RenderPacket.hpp"
 
 #include "Assets/AssetManager.hpp"
 #include "Buffer.hpp"
@@ -289,15 +290,6 @@ struct PointShadowMap
     std::array<vk::DescriptorSet, LayerCount> PreviewDescriptorSets{};
     
     bool Enabled = true;
-};
-
-struct PointShadowCaster
-{
-    glm::vec3 Position{ 0.0f };
-    float Near = 0.05f;
-    float Far = 0.0f;
-    uint32_t Slot = 0;
-    uint32_t EntityID = 0;
 };
 
 struct Skybox
@@ -617,24 +609,6 @@ struct DescriptorSets
     vk::raii::DescriptorSet tonemappingResolve = nullptr;
     vk::raii::DescriptorSet fxaa = nullptr;
 };
-
-struct PendingSceneRender
-{
-    Ref<Scene> Scene = nullptr;
-    glm::mat4 View{ 1.0f };
-    glm::mat4 Projection{ 1.0f };
-    glm::vec3 CameraPosition{ 0.0f };
-    glm::vec3 CameraUp{ 0.0f, 1.0f, 0.0f };
-    glm::vec3 CameraRight{ 1.0f, 0.0f, 0.0f };
-    std::function<std::pair<std::vector<glm::mat4>, glm::vec4>(const glm::vec3&,
-                                                               const std::function<glm::vec4(float)>&)>
-        CalculateLightSpaceMatricesFunc;
-    float DeltaTime = 0.0f;
-    float NearPlane = 0.0f;
-    float FarPlane = 0.0f;
-    bool IsValid = false;
-};
-
 enum class GPUTimestampQuery : uint32_t
 {
     FrameBegin = 0,
@@ -700,8 +674,6 @@ struct RendererData
 
     PointShadowMap PointShadowMap;
     vk::raii::Sampler PointShadowSampler = nullptr;
-    std::vector<PointShadowCaster> PointShadowCasters;
-    uint32_t PointShadowCandidateCount = 0;
 
     bool PointShadowsEnabled = true;
     bool UseWidePointShadowPCF = true;
@@ -782,7 +754,7 @@ struct RendererData
     vk::DescriptorSet ColorOutputDescriptorSet = nullptr;
     std::array<vk::DescriptorSet, ShadowMap::CascadeCount> ShadowMapDescriptorSet = { nullptr };
 
-    PendingSceneRender PendingRender{};
+    RenderPacket PendingRender{};
     std::unordered_map<uint32_t, glm::mat4> PreviousObjectTransforms;
     glm::mat4 PreviousView{ 1.0f };
     glm::mat4 PreviousProjection{ 1.0f };
@@ -825,6 +797,8 @@ struct RendererData
 
     constexpr static uint32_t TemporalSequenceLength = 8;
 
+    float SceneTime = 0.0f;
+
     Owner<IUpscaler> Upscaler = nullptr;
     RenderGraph::Graph RenderGraph{};
     UpscalerQuality UpscalingQuality = UpscalerQuality::UltraQuality;
@@ -842,9 +816,6 @@ struct RendererData
     bool UseRayQueryAmbientOcclusion = false;
     bool UseGTAO = true;
     bool UseBlurredGTAO = true;
-    /// Resolved per frame: RTAO requires the ray-query PBR path, and the two
-    /// ambient-occlusion sources are mutually exclusive.
-    bool GTAOEnabledThisFrame = true;
 
     bool UseFrustumCulling = true;
     bool FreezeFrustum = false;
@@ -854,7 +825,6 @@ struct RendererData
     uint32_t CulledObjectCount = 0;
     
     bool UseClusteredLighting = true;
-    bool ClusteredLightingActiveThisFrame = false;
 
     AntiAliasingMode AntiAliasingMode = AntiAliasingMode::SMAA;
     TonemappingOperator TonemappingOperator = TonemappingOperator::ACESFitted;
@@ -1033,42 +1003,248 @@ void Renderer::RenderScene(
         CreateSkyboxResources();
     }
 
-    glm::mat4 invView = glm::inverse(view);
+    RenderPacket& packet = s_Data->PendingRender;
+    packet = RenderPacket{};
 
-    s_Data->PendingRender.Scene = scene;
-    s_Data->PendingRender.View = view;
-    s_Data->PendingRender.Projection = projection;
-    s_Data->PendingRender.CameraPosition = camPos;
-    s_Data->PendingRender.CameraRight = glm::normalize(glm::vec3(invView[0]));
-    s_Data->PendingRender.CameraUp = glm::normalize(glm::vec3(invView[1]));
-    s_Data->PendingRender.CalculateLightSpaceMatricesFunc = calculateLightSpaceMatricesFunc;
-    s_Data->PendingRender.DeltaTime = dt;
-    s_Data->PendingRender.NearPlane = nearPlane;
-    s_Data->PendingRender.FarPlane = farPlane;
-    s_Data->PendingRender.IsValid = scene != nullptr;
+    if (!scene)
+    {
+        return;
+    }
+
+    auto& context = VulkanContext::Get();
+    packet.Scene = scene;
+    packet.FrameSlot = context.GetCurrentFrameIndex();
+    packet.FrameNumber = context.GetFrameCount();
+    packet.TemporalIndex = packet.FrameNumber % RendererData::TemporalSequenceLength + 1;
+    packet.RenderSize = s_Data->RenderSize;
+    packet.OutputSize = s_Data->OutputSize;
+    packet.View = view;
+    packet.Projection = projection;
+    packet.CameraPosition = camPos;
+    packet.CameraRight = glm::normalize(glm::vec3(glm::inverse(view)[0]));
+    packet.CameraUp = glm::normalize(glm::vec3(glm::inverse(view)[1]));
+    packet.DeltaTime = dt;
+    packet.NearPlane = nearPlane;
+    packet.FarPlane = farPlane;
+    packet.HasTemporalHistory = s_Data->HasTemporalHistory;
+
+    RenderSettingsSnapshot& settings = packet.Settings;
+    settings = GetRenderSettingsSnapshot();
+
+    const UpscalerFrame upscalerFrame{
+        .frameIndex = packet.FrameNumber,
+        .jitterX = 0.0f,
+        .jitterY = 0.0f,
+        .deltaTime = packet.DeltaTime,
+        .resetHistory = !packet.HasTemporalHistory
+    };
+    s_Data->Upscaler->BeginFrame(upscalerFrame);
+    const glm::vec2 jitter = s_Data->Upscaler->GetJitterOffset();
+
+    packet.PreviousView = packet.HasTemporalHistory ? s_Data->PreviousView : view;
+    packet.PreviousProjection = packet.HasTemporalHistory ? s_Data->PreviousProjection : projection;
+    packet.CurrentProjection = projection;
+    packet.CurrentProjection[2][0] += 2.0f * jitter.x / packet.RenderSize.x;
+    packet.CurrentProjection[2][1] += 2.0f * jitter.y / packet.RenderSize.y;
+
+    s_Data->PreviousView = view;
+    s_Data->PreviousProjection = projection;
+
+    if (s_Data->LastRenderedScene != scene.get())
+    {
+        s_Data->AnimationSystem.Reset();
+        s_Data->SkinningSystem.Reset();
+        s_Data->LastRenderedScene = scene.get();
+    }
+
+    s_Data->AnimationSystem.BeginFrame(scene, packet.FrameSlot);
+    s_Data->SkinningSystem.BeginFrame(scene, s_Data->AnimationSystem.GetSkinningSnapshot(), packet.FrameSlot);
+    s_Data->GrassSystem.BeginFrame(scene, packet.DeltaTime);
+
+    constexpr size_t frameArenaSize = 1024 * 256;       // 256 KB frame budget
+    std::array<std::byte, frameArenaSize> frameArenaBuffer;
+    std::pmr::monotonic_buffer_resource frameArena(frameArenaBuffer.data(), frameArenaBuffer.size());
+
+    auto [allObjects, uniqueMaterials] =
+        GetRenderObjectsAndUniqueMaterialsFromScene(*scene, &frameArena);
+
+    packet.AllObjects.assign(allObjects.begin(), allObjects.end());
+    packet.UniqueMaterials.insert(uniqueMaterials.begin(), uniqueMaterials.end());
+
+    if (settings.DisplayPhysicsColliders)
+    {
+        const std::vector<LineVertex> colliderLines = GetColliderLineVerticesFromScene(*scene);
+        packet.DebugLines.insert(packet.DebugLines.end(), colliderLines.begin(), colliderLines.end());
+    }
+    if (settings.DisplayAIPerception)
+    {
+        const std::vector<LineVertex> perceptionLines = GetAIPerceptionLineVerticesFromScene(*scene);
+        packet.DebugLines.insert(packet.DebugLines.end(), perceptionLines.begin(), perceptionLines.end());
+    }
+    if (settings.DisplayMeshAABBs)
+    {
+        constexpr glm::vec3 debugAABBColor{ 0.1f, 0.9f, 1.0f };
+        for (const RenderObject& renderObject : packet.AllObjects)
+        {
+            const glm::vec3 halfExtents = renderObject.WorldAABB.GetSize() * 0.5f;
+            ColliderDebugHelpers::AddBoxLines(
+                packet.DebugLines,
+                glm::translate(glm::mat4(1.0f), renderObject.WorldAABB.GetCenter()),
+                halfExtents,
+                debugAABBColor);
+        }
+    }
+
+    for (auto& renderObject : packet.AllObjects)
+    {
+        Ref<Kerberos::Material> material = renderObject.Material;
+        if (material == nullptr)
+            material = s_Data->MaterialRegistry.Get("DebugPink");
+
+        const auto [previousIt, inserted] =
+            s_Data->PreviousObjectTransforms.emplace(renderObject.EntityID, renderObject.Transform);
+        renderObject.PreviousTransform = inserted ? renderObject.Transform : previousIt->second;
+        previousIt->second = renderObject.Transform;
+
+        UpdatePerObjectUniformBuffer(packet,
+                                     renderObject.UBOIndex,
+                                     renderObject.Transform,
+                                     renderObject.PreviousTransform,
+                                     *material,
+                                     renderObject.EntityID);
+    }
+
+    if (!settings.UseFrustumCulling)
+    {
+        packet.VisibleObjects = packet.AllObjects;
+    }
+    else
+    {
+        Frustum frustum;
+        if (settings.FreezeFrustum)
+        {
+            frustum = s_Data->FrozenFrustum;
+        }
+        else
+        {
+            frustum = Frustum::CreateFromViewProjection(packet.Projection * packet.View);
+        }
+
+        const std::pmr::vector<RenderObject> culled =
+            FrustumCullRenderObjects(packet.AllObjects, frustum, &frameArena);
+        packet.VisibleObjects.assign(culled.begin(), culled.end());
+
+        s_Data->FrozenFrustum = frustum;
+    }
+
+    s_Data->AllObjectCount = static_cast<uint32_t>(packet.AllObjects.size());
+    s_Data->VisibleObjectCount = static_cast<uint32_t>(packet.VisibleObjects.size());
+    s_Data->CulledObjectCount = s_Data->AllObjectCount - s_Data->VisibleObjectCount;
+
+    RenderStatistics& renderStatistics = packet.Statistics;
+    renderStatistics = {};
+    renderStatistics.RenderObjectCount = static_cast<uint32_t>(packet.VisibleObjects.size());
+    renderStatistics.UniqueMaterialCount = static_cast<uint32_t>(uniqueMaterials.size());
+    renderStatistics.ColliderLineVertexCount = static_cast<uint32_t>(packet.DebugLines.size());
+
+    for (const auto& renderObject : packet.VisibleObjects)
+    {
+        if (!renderObject.Mesh)
+            continue;
+
+        const uint32_t vertexCount = static_cast<uint32_t>(renderObject.Mesh->GetVertices().size());
+        const uint32_t indexCount = static_cast<uint32_t>(renderObject.Mesh->GetIndices().size());
+
+        renderStatistics.VertexCount += vertexCount;
+        renderStatistics.IndexCount += indexCount;
+        renderStatistics.FaceCount += indexCount / 3;
+    }
+    renderStatistics.IsValid = true;
+    packet.Statistics = renderStatistics;
+
+    s_Data->MaterialRegistry.SyncWithCurrentMaterials(uniqueMaterials);
+    s_Data->MaterialRegistry.ResolveAllMaterialIndices(s_Data->TextureManager);
+
+    packet.Sunlight = scene->GetSunlight();
+    const glm::vec3 sunDirection = NormalizeOr(packet.Sunlight.Direction, glm::vec3(0.0f, -1.0f, 0.0f));
+    const float sunLux = packet.Sunlight.IsEnabled
+        ? SanitizeNonNegative(packet.Sunlight.Intensity, "sun")
+        : 0.0f;
+    packet.Sunlight.Direction = sunDirection;
+    packet.Sunlight.Intensity = sunLux;
+
+    const auto getCascadeSplits = [](const float farPlane) -> glm::vec4 {
+        return { farPlane / 25.0f, farPlane / 10.0f, farPlane / 2.0f, farPlane };
+    };
+    std::tie(packet.LightSpaceMatrices, packet.CascadeSplits) =
+        calculateLightSpaceMatricesFunc(sunDirection, getCascadeSplits);
+
+    packet.Lights = GetLightsFromScene(*scene);
+    if (packet.Lights.size() > MaxLights)
+    {
+        static bool warnedAboutLightCount = false;
+        if (!warnedAboutLightCount)
+        {
+            Log::CoreWarn("Scene has {} point/spot lights, but the GPU light buffer supports {}, extra lights are dropped.",
+                          packet.Lights.size(), MaxLights);
+            warnedAboutLightCount = true;
+        }
+        packet.Lights.resize(MaxLights);
+    }
+    packet.LightCount = static_cast<uint32_t>(packet.Lights.size());
+
+    AssignOmniShadowCasters(packet);
+
+    UpdateLights(packet);
+    UpdateLightCullingData(packet);
+
+    s_Data->SceneTime += packet.DeltaTime;
+    packet.Time = s_Data->SceneTime;
+    packet.GTAO = packet.Settings.GTAO;
+
+    UpdateSceneUniformBuffers(packet);
+    s_Data->LatestRenderStatistics = packet.Statistics;
+
+    const glm::mat4 viewProjection = packet.Projection * packet.View;
+    packet.UI = scene->GetUISystem().BuildDrawData(
+        *scene, packet.OutputSize, viewProjection,
+        [](const AssetHandle& handle) -> uint32_t
+        {
+            if (!handle.IsValid())
+                return 0;
+
+            const Ref<Texture2D> texture = AssetManager::GetAsset<Texture2D>(handle);
+            if (!texture)
+                return 0;
+
+            return TextureManager::Pack(s_Data->TextureManager.GetTextureIndex(texture),
+                                        DefaultSampler::LinearClamp);
+        });
+
+    packet.IsValid = true;
+    s_Data->HasTemporalHistory = true;
 }
 
-void Renderer::UpdateParticles(const vk::raii::CommandBuffer& cmd,
+void Renderer::UpdateParticles(const RenderPacket& packet,
+                               const vk::raii::CommandBuffer& cmd,
                                const uint32_t frameIndex,
-                               DescriptorAllocator& frameDescriptorAllocator,
-                               const float time,
-                               const glm::mat4& projection)
+                               DescriptorAllocator& frameDescriptorAllocator)
 {
     const ParticleFrameData particleFrameData{
-        .ViewProj = projection * s_Data->PendingRender.View,
-        .CameraUp = s_Data->PendingRender.CameraUp,
-        .DeltaTime = s_Data->PendingRender.DeltaTime,
-        .CameraRight = s_Data->PendingRender.CameraRight,
-        .Time = time,
-        .CameraPosition = s_Data->PendingRender.CameraPosition,
-        .NearPlane = s_Data->PendingRender.NearPlane,
-        .ViewportSize = s_Data->RenderSize,
-        .FarPlane = s_Data->PendingRender.FarPlane,
+        .ViewProj = packet.CurrentProjection * packet.View,
+        .CameraUp = packet.CameraUp,
+        .DeltaTime = packet.DeltaTime,
+        .CameraRight = packet.CameraRight,
+        .Time = packet.Time,
+        .CameraPosition = packet.CameraPosition,
+        .NearPlane = packet.NearPlane,
+        .ViewportSize = packet.RenderSize,
+        .FarPlane = packet.FarPlane,
         .ExposureScale = s_Data->GlobalLightingData.lightingParams.x
     };
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::ParticlesSimulateBegin));
-    s_Data->ParticleSystem.Update(s_Data->PendingRender.Scene,
-                                  s_Data->PendingRender.DeltaTime,
+    s_Data->ParticleSystem.Update(packet.Scene,
+                                  packet.DeltaTime,
                                   cmd,
                                   frameIndex,
                                   particleFrameData,
@@ -1078,10 +1254,12 @@ void Renderer::UpdateParticles(const vk::raii::CommandBuffer& cmd,
 
 void Renderer::RenderPrePass(const vk::raii::CommandBuffer& cmd,
                              const uint32_t frameIndex,
-                             const RenderObjectContainer& renderObjects,
+                             const RenderPacket& packet,
                              const uint32_t currentImage,
                              std::pmr::memory_resource* arena)
 {
+    const RenderObjectContainer& renderObjects = packet.VisibleObjects;
+
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::DepthPrePassBegin));
 
     /*const vk::ImageMemoryBarrier2 depthBarrier = {
@@ -1174,14 +1352,14 @@ void Renderer::RenderPrePass(const vk::raii::CommandBuffer& cmd,
 
     const vk::Viewport viewport{ .x = 0.0f,
                                  .y = 0.0f,
-                                 .width = s_Data->RenderSize.x,
-                                 .height = s_Data->RenderSize.y,
+                                 .width = packet.RenderSize.x,
+                                 .height = packet.RenderSize.y,
                                  .minDepth = 0.0f,
                                  .maxDepth = 1.0f };
 
     const vk::Rect2D renderArea{ .offset = vk::Offset2D{ .x = 0, .y = 0 },
-                                 .extent = vk::Extent2D{ .width = static_cast<uint32_t>(s_Data->RenderSize.x),
-                                                         .height = static_cast<uint32_t>(s_Data->RenderSize.y) } };
+                                 .extent = vk::Extent2D{ .width = static_cast<uint32_t>(packet.RenderSize.x),
+                                                         .height = static_cast<uint32_t>(packet.RenderSize.y) } };
 
     const vk::RenderingInfo depthPrePassRenderingInfo{ .renderArea = renderArea,
                                                        .layerCount = 1,
@@ -1235,13 +1413,16 @@ void Renderer::RenderPrePass(const vk::raii::CommandBuffer& cmd,
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::DepthPrePassEnd));
 }
 
-void Renderer::RenderGTAO(const vk::raii::CommandBuffer& cmd, const uint32_t frameIndex, const uint32_t currentImage) 
+void Renderer::RenderGTAO(const vk::raii::CommandBuffer& cmd,
+                          const uint32_t frameIndex,
+                          const uint32_t currentImage,
+                          const RenderPacket& packet)
 {
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::AmbientOcclusionPassBegin));
 
-    if (s_Data->GTAOEnabledThisFrame) {
-        const uint32_t groupX = (static_cast<uint32_t>(s_Data->RenderSize.x) + 7) / 8;
-        const uint32_t groupY = (static_cast<uint32_t>(s_Data->RenderSize.y) + 7) / 8;
+    if (packet.GTAOEnabledThisFrame) {
+        const uint32_t groupX = (static_cast<uint32_t>(packet.RenderSize.x) + 7) / 8;
+        const uint32_t groupY = (static_cast<uint32_t>(packet.RenderSize.y) + 7) / 8;
 
         {
             BeginRenderPassDebugLabel(cmd, "GTAO Compute Pass");
@@ -1259,7 +1440,7 @@ void Renderer::RenderGTAO(const vk::raii::CommandBuffer& cmd, const uint32_t fra
             EndRenderPassDebugLabel(cmd);
         }
 
-        if (s_Data->UseBlurredGTAO) {
+        if (packet.Settings.UseBlurredGTAO) {
             // Cross-bilateral blur horizontal pass
 
             {
@@ -1302,7 +1483,7 @@ void Renderer::RenderGTAO(const vk::raii::CommandBuffer& cmd, const uint32_t fra
                                        { s_Data->DescriptorSets[currentImage].crossBilateralBlurHorizontal },
                                        {});
 
-                pushConstants.inverseViewportSize = glm::vec2(1.0f) / s_Data->RenderSize;
+                pushConstants.inverseViewportSize = glm::vec2(1.0f) / packet.RenderSize;
                 pushConstants.direction = { 1.0f, 0.0f };
                 cmd.pushConstants<CrossBilateralBlurConstants>(
                     *s_Data->CrossBilateralBlurPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, { pushConstants });
@@ -1378,7 +1559,7 @@ void Renderer::RenderGTAO(const vk::raii::CommandBuffer& cmd, const uint32_t fra
 
         s_Data->GTAOImage.CurrentLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
         s_Data->GTAOScratchImage.CurrentLayout =
-            s_Data->UseBlurredGTAO ? vk::ImageLayout::eShaderReadOnlyOptimal : vk::ImageLayout::eUndefined;
+            packet.Settings.UseBlurredGTAO ? vk::ImageLayout::eShaderReadOnlyOptimal : vk::ImageLayout::eUndefined;
     }
     else {
         // GTAO disabled (user toggle or RTAO owns the ambient term): fill the
@@ -1403,11 +1584,12 @@ void Renderer::RenderGTAO(const vk::raii::CommandBuffer& cmd, const uint32_t fra
 
 void Renderer::RenderLightCulling(const vk::raii::CommandBuffer& cmd,
                                   const uint32_t frameIndex,
-                                  const uint32_t currentImage)
+                                  const uint32_t currentImage,
+                                  const RenderPacket& packet)
 {
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::LightCullingBegin));
 
-    if (!s_Data->ClusteredLightingActiveThisFrame ||
+    if (!packet.ClusteredLightingActiveThisFrame ||
         currentImage >= s_Data->StorageBuffers.size() ||
         s_Data->StorageBuffers[currentImage].ClusterCounters == nullptr ||
         s_Data->DescriptorSets[currentImage].lightCulling == nullptr ||
@@ -1476,11 +1658,13 @@ void Renderer::RenderLightCulling(const vk::raii::CommandBuffer& cmd,
 
 void Renderer::RenderOpaque(const vk::raii::CommandBuffer& cmd,
                             const uint32_t frameIndex,
-                            const RenderObjectContainer& renderObjects,
+                            const RenderPacket& packet,
                             const uint32_t currentImage,
                             const vk::Viewport& viewport,
                             const vk::Rect2D renderArea)
 {
+    const RenderObjectContainer& renderObjects = packet.VisibleObjects;
+
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::OpaqueBegin));
 
     vk::RenderingAttachmentInfo colorAttachmentInfo{ .imageView = s_Data->ColorImage.ImageView,
@@ -1520,7 +1704,7 @@ void Renderer::RenderOpaque(const vk::raii::CommandBuffer& cmd,
     
     cmd.setScissor(0, renderArea);
     
-    if (s_Data->Skybox.ShowSkybox && s_Data->Skybox.SkyboxMesh) {
+    if (packet.Settings.DisplaySkybox && s_Data->Skybox.SkyboxMesh) {
         s_Data->SkyboxPipeline->Bind(cmd);
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
                                *s_Data->PBRPipelineLayout,
@@ -1532,14 +1716,15 @@ void Renderer::RenderOpaque(const vk::raii::CommandBuffer& cmd,
     }
     
     {
-        if (s_Data->UseRayQueryBasedShadows && s_Data->PBRRayQueryShadowsPipeline) {
-            const auto& pipeline = GetUseRayQueryBasedSoftShadows() ? s_Data->PBRRayQuerySoftShadowsPipeline
+        if (packet.Settings.UseRayQueryBasedShadows && s_Data->PBRRayQueryShadowsPipeline) {
+            const auto& pipeline = packet.Settings.UseRayQueryBasedSoftShadows
+                                       ? s_Data->PBRRayQuerySoftShadowsPipeline
                                        : s_Data->PBRRayQueryShadowsPipeline;
             pipeline->Bind(cmd);
         }
         else {
             const auto& opaquePipeline =
-                GetIsPCFEnabledForShadowMap() ? s_Data->PBROpaquePipelinePCF : s_Data->PBROpaquePipeline;
+                packet.Settings.UsePCF ? s_Data->PBROpaquePipelinePCF : s_Data->PBROpaquePipeline;
             opaquePipeline->Bind(cmd);
         }
     
@@ -1560,7 +1745,7 @@ void Renderer::RenderOpaque(const vk::raii::CommandBuffer& cmd,
         }
     }
     
-    if (s_Data->DisplayDebugNormals) {
+    if (packet.Settings.DisplayDebugNormals) {
         s_Data->NormalDebugPipeline->Bind(cmd);
     
         for (const auto& renderObject : renderObjects) {
@@ -1586,11 +1771,13 @@ void Renderer::RenderOpaque(const vk::raii::CommandBuffer& cmd,
 
 void Renderer::RenderTransparent(const vk::raii::CommandBuffer& cmd,
                                  const uint32_t frameIndex,
-                                 const RenderObjectContainer& renderObjects,
+                                 const RenderPacket& packet,
                                  const uint32_t currentImage,
                                  const vk::Viewport& viewport,
                                  const vk::Rect2D renderArea) 
 {
+    const RenderObjectContainer& renderObjects = packet.VisibleObjects;
+
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::TransparentBegin));
 
     vk::RenderingAttachmentInfo accumulationAttachmentInfo{
@@ -1677,8 +1864,7 @@ void Renderer::RenderDebugLines(const vk::raii::CommandBuffer& cmd,
                                 const vk::Viewport& viewport,
                                 const vk::Rect2D renderArea)
 {
-    if ((!s_Data->DisplayPhysicsColliders && !s_Data->DisplayAIPerception && !s_Data->DisplayMeshAABBs) ||
-        debugLineVertices.empty())
+    if (debugLineVertices.empty())
     {
         return;
     }
@@ -1794,58 +1980,22 @@ void Renderer::RecordQueuedSceneRender(const vk::raii::CommandBuffer& cmd)
 
     KBRAssert(s_Data->PendingRender.IsValid, "No pending scene render to record!");
 
-    if (!s_Data->PendingRender.IsValid || !s_Data->PendingRender.Scene)
+    RenderPacket& packet = s_Data->PendingRender;
+    if (!packet.IsValid || !packet.Scene)
         return;
 
     auto& context = VulkanContext::Get();
-    const uint32_t frameIndex = context.GetCurrentFrameIndex();
-    const uint32_t frameCount = context.GetFrameCount();
-    const uint32_t temporalIndex = frameCount % RendererData::TemporalSequenceLength + 1;
-
-    const UpscalerFrame upscalerFrame{
-        .frameIndex = frameCount,
-        .jitterX = 0.0f,
-        .jitterY = 0.0f,
-        .deltaTime = s_Data->PendingRender.DeltaTime,
-        .resetHistory = !s_Data->HasTemporalHistory
-    };
-    s_Data->Upscaler->BeginFrame(upscalerFrame);
-    const glm::vec2 jitter = s_Data->Upscaler->GetJitterOffset();
-    const glm::mat4 previousView = s_Data->HasTemporalHistory ? s_Data->PreviousView : s_Data->PendingRender.View;
-    const glm::mat4 previousProjection =
-        s_Data->HasTemporalHistory ? s_Data->PreviousProjection : s_Data->PendingRender.Projection;
-
-    // Unjittered projection
-    const glm::mat4 motionProjection = s_Data->PendingRender.Projection;
-    // Jittered projection
-    glm::mat4 currentProjection = motionProjection;
-    currentProjection[2][0] += 2.0f * jitter.x / s_Data->RenderSize.x;
-    currentProjection[2][1] += 2.0f * jitter.y / s_Data->RenderSize.y;
-    s_Data->PreviousView = s_Data->PendingRender.View;
-    s_Data->PreviousProjection = motionProjection;
+    const uint32_t frameIndex = packet.FrameSlot;
+    const uint32_t currentImage = frameIndex;
 
     DescriptorAllocator& frameDescriptorAllocator = *s_Data->FrameDescriptorAllocators[frameIndex];
     frameDescriptorAllocator.Reset();
 
-    constexpr size_t frameArenaSize = 1024 * 256;       // 256 KB frame budget
-    std::array<std::byte, frameArenaSize> frameArenaBuffer;
-    std::pmr::monotonic_buffer_resource frameArena(frameArenaBuffer.data(), frameArenaBuffer.size());
-
-    if (s_Data->LastRenderedScene != s_Data->PendingRender.Scene.get())
+    if (IsUsingAccelerationStructures())
     {
-        s_Data->AnimationSystem.Reset();
-        s_Data->SkinningSystem.Reset();
-        s_Data->LastRenderedScene = s_Data->PendingRender.Scene.get();
-    }
-
-    s_Data->AnimationSystem.BeginFrame(s_Data->PendingRender.Scene, frameIndex);
-    s_Data->SkinningSystem.BeginFrame(s_Data->PendingRender.Scene, s_Data->AnimationSystem.GetSkinningSnapshot(), frameIndex);
-    s_Data->GrassSystem.BeginFrame(s_Data->PendingRender.Scene, s_Data->PendingRender.DeltaTime);
-
-    if (IsUsingAccelerationStructures()) {
-        // TODO: This should happen after animation and skinning passes, so that the acceleration structures are built
-        // with the final vertex positions.
-        s_Data->RayTracingCache.BuildAccelerationStructures(s_Data->PendingRender.Scene, cmd, frameIndex);
+        // TODO: This should happen after animation and skinning passes, so that
+        // the acceleration structures are built with the final vertex positions.
+        s_Data->RayTracingCache.BuildAccelerationStructures(packet.Scene, cmd, frameIndex);
 
         const auto& tlas = s_Data->RayTracingCache.GetTLAS(frameIndex);
         const vk::WriteDescriptorSetAccelerationStructureKHR asInfo{ .accelerationStructureCount = 1,
@@ -1861,92 +2011,9 @@ void Renderer::RecordQueuedSceneRender(const vk::raii::CommandBuffer& cmd)
         context.GetDevice().updateDescriptorSets(asWrite, {});
     }
 
-    auto [allObjects, uniqueMaterials] =
-        GetRenderObjectsAndUniqueMaterialsFromScene(*s_Data->PendingRender.Scene.get(), &frameArena);
-    std::vector<LineVertex> debugLineVertices;
-    if (s_Data->DisplayPhysicsColliders)
-    {
-        const std::vector<LineVertex> colliderLines =
-            GetColliderLineVerticesFromScene(*s_Data->PendingRender.Scene.get());
-        debugLineVertices.insert(debugLineVertices.end(), colliderLines.begin(), colliderLines.end());
-    }
-    if (s_Data->DisplayAIPerception)
-    {
-        const std::vector<LineVertex> perceptionLines =
-            GetAIPerceptionLineVerticesFromScene(*s_Data->PendingRender.Scene.get());
-        debugLineVertices.insert(debugLineVertices.end(), perceptionLines.begin(), perceptionLines.end());
-    }
-    if (s_Data->DisplayMeshAABBs)
-    {
-        constexpr glm::vec3 debugAABBColor{ 0.1f, 0.9f, 1.0f };
-        for (const RenderObject& renderObject : allObjects)
-        {
-            const glm::vec3 halfExtents = renderObject.WorldAABB.GetSize() * 0.5f;
-            ColliderDebugHelpers::AddBoxLines(
-                debugLineVertices,
-                glm::translate(glm::mat4(1.0f), renderObject.WorldAABB.GetCenter()),
-                halfExtents,
-                debugAABBColor);
-        }
-    }
-
-    // Update all per-object uniform buffers once
-    for (const auto& renderObject : allObjects) {
-        Ref<Kerberos::Material> material = renderObject.Material;
-        if (material == nullptr)
-            material = s_Data->MaterialRegistry.Get("DebugPink");
-
-        UpdatePerObjectUniformBuffer(
-            frameIndex, renderObject.UBOIndex, renderObject.Transform, *material, renderObject.EntityID);
-    }
-
-    RenderObjectContainer renderObjects;
-    renderObjects.reserve(allObjects.size());
-
-    if (!s_Data->UseFrustumCulling) {
-        renderObjects = allObjects;
-    }
-    else {
-
-        Frustum frustum;
-        if (s_Data->FreezeFrustum) {
-            frustum = s_Data->FrozenFrustum;
-        }
-        else {
-            frustum = Frustum::CreateFromViewProjection(s_Data->PendingRender.Projection * s_Data->PendingRender.View);
-        }
-
-        renderObjects = FrustumCullRenderObjects(allObjects, frustum, &frameArena);
-
-        s_Data->FrozenFrustum = frustum;
-    }
-
-    s_Data->AllObjectCount = static_cast<uint32_t>(allObjects.size());
-    s_Data->VisibleObjectCount = static_cast<uint32_t>(renderObjects.size());
-    s_Data->CulledObjectCount = s_Data->AllObjectCount - s_Data->VisibleObjectCount;
-
-    auto& renderStatistics = s_Data->LatestRenderStatistics;
-    renderStatistics = {};
-    renderStatistics.RenderObjectCount = static_cast<uint32_t>(renderObjects.size());
-    renderStatistics.UniqueMaterialCount = static_cast<uint32_t>(uniqueMaterials.size());
-    renderStatistics.ColliderLineVertexCount = static_cast<uint32_t>(debugLineVertices.size());
-
-    for (const auto& renderObject : renderObjects) {
-        if (!renderObject.Mesh)
-            continue;
-
-        const uint32_t vertexCount = static_cast<uint32_t>(renderObject.Mesh->GetVertices().size());
-        const uint32_t indexCount = static_cast<uint32_t>(renderObject.Mesh->GetIndices().size());
-
-        renderStatistics.VertexCount += vertexCount;
-        renderStatistics.IndexCount += indexCount;
-        renderStatistics.FaceCount += indexCount / 3;
-    }
-
-    renderStatistics.IsValid = true;
-
-    s_Data->MaterialRegistry.SyncWithCurrentMaterials(uniqueMaterials);
-    s_Data->MaterialRegistry.ResolveAllMaterialIndices(s_Data->TextureManager);
+    constexpr size_t frameArenaSize = 1024 * 256;       // 256 KB frame budget
+    std::array<std::byte, frameArenaSize> frameArenaBuffer;
+    std::pmr::monotonic_buffer_resource frameArena(frameArenaBuffer.data(), frameArenaBuffer.size());
 
     ResolveGPUTimings(frameIndex);
     ResolvePipelineStatistics(frameIndex);
@@ -1959,81 +2026,18 @@ void Renderer::RecordQueuedSceneRender(const vk::raii::CommandBuffer& cmd)
 
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::FrameBegin));
 
-    const uint32_t currentImage = frameIndex;
-
-    const DirectionalLight sunlight = s_Data->PendingRender.Scene->GetSunlight();
-    const glm::vec3 sunDirection = NormalizeOr(sunlight.Direction, glm::vec3(0.0f, -1.0f, 0.0f));
-    const float sunLux = sunlight.IsEnabled
-        ? SanitizeNonNegative(sunlight.Intensity, "sun")
-        : 0.0f;
-
-    s_Data->GlobalLightingData.sunDirection = glm::vec4(
-        sunDirection, (sunlight.IsEnabled && sunLux > 0.0f) ? 1.0f : 0.0f);
-    s_Data->GlobalLightingData.sunColor = glm::vec4(
-        SanitizeLightColor(sunlight.Color, "sun"), sunLux);
-
-    const auto getCascadeSplits = [](const float farPlane) -> glm::vec4 {
-        return { farPlane / 25.0f, farPlane / 10.0f, farPlane / 2.0f, farPlane };
-    };
-
-    const auto [lightSpaceMatrices, cascadeSplits] =
-        s_Data->PendingRender.CalculateLightSpaceMatricesFunc(sunDirection, getCascadeSplits);
-
-    std::vector<GPULight> gpuLights = GetLightsFromScene(*s_Data->PendingRender.Scene.get());
-    
-    if (gpuLights.size() > MaxLights)
-    {
-        static bool warnedAboutLightCount = false;
-        if (!warnedAboutLightCount)
-        {
-            Log::CoreWarn("Scene has {} point/spot lights, but the GPU light buffer supports {}, extra lights are dropped.",
-                          gpuLights.size(), MaxLights);
-            warnedAboutLightCount = true;
-        }
-        gpuLights.resize(MaxLights);
-    }
-    const uint32_t lightCount = static_cast<uint32_t>(gpuLights.size());
-    
-    AssignOmniShadowCasters(gpuLights,
-                            s_Data->PendingRender.View,
-                            currentProjection,
-                            s_Data->PendingRender.CameraPosition);
-
-    UpdateLights(currentImage, gpuLights);
-    s_Data->SceneUniformData.previousView = previousView;
-    s_Data->SceneUniformData.previousProjection = previousProjection;
-    s_Data->SceneUniformData.motionProjection = motionProjection;
-    
-    UpdateLightCullingData(lightCount);
-    
-    UpdateSceneUniformBuffers(currentImage,
-                              s_Data->PendingRender.View,
-                              currentProjection,
-                              s_Data->PendingRender.CameraPosition,
-                              temporalIndex,
-                              lightSpaceMatrices,
-                              cascadeSplits,
-                              lightCount,
-                              { s_Data->ShadowMap.Size, s_Data->ShadowMap.Size },
-                              s_Data->PendingRender.DeltaTime);
-
-    static float time = 0.0f;
-    time += s_Data->PendingRender.DeltaTime;
-
-    UpdateParticles(cmd, frameIndex, frameDescriptorAllocator, time, currentProjection);
+    UpdateParticles(packet, cmd, frameIndex, frameDescriptorAllocator);
 
     CompileAndExecuteRenderGraph(
-        cmd, frameIndex, currentImage, allObjects, renderObjects, &frameArena, debugLineVertices);
+        packet, cmd, frameIndex, currentImage, &frameArena);
 
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::FrameEnd));
     WriteMissingGPUTimestamps(cmd, frameIndex);
 
-    s_Data->HasTemporalHistory = true;
     cmd.endQuery(s_Data->PipelineStatisticsQueryPools[frameIndex], 1);
 
-    s_Data->PendingRender.IsValid = false;
+    packet.IsValid = false;
 }
-
 void Renderer::CreateDefaultMaterials()
 {
     s_Data->MaterialRegistry.Add("Gold",
@@ -4648,6 +4652,53 @@ bool Renderer::SupportsGPUTimings()
     return s_Data != nullptr && s_Data->SupportsGPUTimestamps;
 }
 
+RenderSettingsSnapshot Renderer::GetRenderSettingsSnapshot()
+{
+    KBRAssert(s_Data != nullptr, "Renderer not initialized!");
+
+    RenderSettingsSnapshot settings;
+    settings.DisplayDebugNormals = s_Data->DisplayDebugNormals;
+    settings.DisplayGrassLODColoring = s_Data->DisplayGrassLODColoring;
+    settings.DisplayPhysicsColliders = s_Data->DisplayPhysicsColliders;
+    settings.DisplayAIPerception = s_Data->DisplayAIPerception;
+    settings.DisplayMeshAABBs = s_Data->DisplayMeshAABBs;
+    settings.DisplaySkybox = s_Data->Skybox.ShowSkybox;
+
+    settings.UseGTAO = s_Data->UseGTAO;
+    settings.UseBlurredGTAO = s_Data->UseBlurredGTAO;
+    settings.UseRayQueryBasedShadows = s_Data->UseRayQueryBasedShadows;
+    settings.UseRayQueryBasedSoftShadows = s_Data->UseRayQueryBasedSoftShadows;
+    settings.UseRayQueryAmbientOcclusion = s_Data->UseRayQueryAmbientOcclusion;
+    settings.UseFrustumCulling = s_Data->UseFrustumCulling;
+    settings.FreezeFrustum = s_Data->FreezeFrustum;
+    settings.UseClusteredLighting = s_Data->UseClusteredLighting;
+
+    settings.PointShadowsEnabled = s_Data->PointShadowsEnabled;
+    settings.UseWidePointShadowPCF = s_Data->UseWidePointShadowPCF;
+    settings.UsePCF = s_Data->ShadowMap.EnablePCF;
+    settings.PointShadowMaxCasters = s_Data->PointShadowMaxCasters;
+    settings.ShadowDepthBias = s_Data->DepthBias;
+    settings.PointShadowDepthBias = s_Data->PointShadowDepthBias;
+
+    settings.ExposureEV100 = s_Data->ExposureEV100;
+    settings.ExposureCompensation = s_Data->ExposureCompensation;
+
+    settings.BloomMipLevels = s_Data->Bloom.MipLevels;
+    settings.BloomIntensity = s_Data->Bloom.Intensity;
+    settings.BloomThreshold = s_Data->Bloom.Threshold;
+    settings.BloomKnee = s_Data->Bloom.Knee;
+    settings.BloomMaxBrightness = s_Data->Bloom.MaxBrightness;
+    settings.Bloom = s_Data->Bloom.Mode;
+
+    settings.AntiAliasing = s_Data->AntiAliasingMode;
+    settings.Tonemapping = s_Data->TonemappingOperator;
+    settings.Upscaling = s_Data->UpscalingMode;
+    settings.UpscalingQuality = s_Data->UpscalingQuality;
+
+    settings.GTAO = s_Data->GTAOData;
+    return settings;
+}
+
 RenderStatistics Renderer::GetLatestRenderStatistics()
 {
     return s_Data->LatestRenderStatistics;
@@ -4898,28 +4949,35 @@ void Renderer::GatherProfilingDataFromGPUTimestamps(const GPUTimings& timings)
     KBR_TRACY_PLOT("GPU GameUI Pass Time (ms)", timings.GameUIPassMilliseconds);
 }
 
-void Renderer::UpdateLights(const uint32_t currentImage, const std::vector<GPULight>& sceneLights)
+void Renderer::UpdateLights(RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
-    const float ev100 = std::clamp(s_Data->ExposureEV100, -10.0f, 30.0f);
-    const float compensation = std::clamp(s_Data->ExposureCompensation, -10.0f, 10.0f);
+    const uint32_t currentImage = packet.FrameSlot;
+    const float ev100 = std::clamp(packet.Settings.ExposureEV100, -10.0f, 30.0f);
+    const float compensation = std::clamp(packet.Settings.ExposureCompensation, -10.0f, 10.0f);
     const float exposureScale = 1.0f / (1.2f * std::exp2(ev100 + compensation));
+
+    s_Data->GlobalLightingData.sunDirection = glm::vec4(
+        packet.Sunlight.Direction,
+        (packet.Sunlight.IsEnabled && packet.Sunlight.Intensity > 0.0f) ? 1.0f : 0.0f);
+    s_Data->GlobalLightingData.sunColor = glm::vec4(
+        SanitizeLightColor(packet.Sunlight.Color, "sun"), packet.Sunlight.Intensity);
 
     s_Data->GlobalLightingData.lightingParams.x = exposureScale;
     s_Data->GlobalLightingData.lightingParams.y = std::isfinite(s_Data->Skybox.Intensity)
         ? std::max(s_Data->Skybox.Intensity, 0.0f)
         : DefaultEnvironmentIntensity;
     
-    s_Data->GlobalLightingData.lightingParams.z = s_Data->UseWidePointShadowPCF ? 1.0f : 0.0f;
+    s_Data->GlobalLightingData.lightingParams.z = packet.Settings.UseWidePointShadowPCF ? 1.0f : 0.0f;
 
     // RTAO only exists in the ray-query PBR path. The two AO sources are
     // mutually exclusive for a frame: RTAO replaces GTAO rather than stacking
     // on top of it.
-    const bool useRTAO = s_Data->UseRayQueryAmbientOcclusion &&
-        s_Data->UseRayQueryBasedShadows &&
+    const bool useRTAO = packet.Settings.UseRayQueryAmbientOcclusion &&
+        packet.Settings.UseRayQueryBasedShadows &&
         IsUsingAccelerationStructures();
-    s_Data->GTAOEnabledThisFrame = s_Data->UseGTAO && !useRTAO;
+    packet.GTAOEnabledThisFrame = packet.Settings.UseGTAO && !useRTAO;
     s_Data->GlobalLightingData.lightingParams.w = useRTAO ? 1.0f : 0.0f;
 
     std::memcpy(s_Data->UniformBuffers[currentImage].globalLighting->GetMappedData(),
@@ -4927,30 +4985,30 @@ void Renderer::UpdateLights(const uint32_t currentImage, const std::vector<GPULi
                 sizeof(GlobalLighting));
     s_Data->UniformBuffers[currentImage].globalLighting->Flush(0, sizeof(GlobalLighting));
 
-    const size_t lightCount = std::min<size_t>(sceneLights.size(), MaxLights);
+    const size_t lightCount = std::min<size_t>(packet.Lights.size(), MaxLights);
     std::memcpy(s_Data->StorageBuffers[currentImage].Lights->GetMappedData(),
-                sceneLights.data(),
+                packet.Lights.data(),
                 lightCount * sizeof(GPULight));
     s_Data->StorageBuffers[currentImage].Lights->Flush(0, lightCount * sizeof(GPULight));
 }
 
-void Renderer::UpdateLightCullingData(const uint32_t lightCount)
+void Renderer::UpdateLightCullingData(RenderPacket& packet)
 {
-    uint32_t tilesX = (static_cast<uint32_t>(s_Data->RenderSize.x) + LightClusters::ClusterTileSize - 1) /
+    uint32_t tilesX = (static_cast<uint32_t>(packet.RenderSize.x) + LightClusters::ClusterTileSize - 1) /
                       LightClusters::ClusterTileSize;
-    uint32_t tilesY = (static_cast<uint32_t>(s_Data->RenderSize.y) + LightClusters::ClusterTileSize - 1) /
+    uint32_t tilesY = (static_cast<uint32_t>(packet.RenderSize.y) + LightClusters::ClusterTileSize - 1) /
                       LightClusters::ClusterTileSize;
     
     tilesX = std::min(tilesX, LightClusters::MaxTilesX);
     tilesY = std::min(tilesY, LightClusters::MaxTilesY);
 
     // Sanitize the slice range to avoid division by zero or log(0) in the shader.
-    const float nearZ = std::max(s_Data->PendingRender.NearPlane, 1e-4f);
-    const float farZ = std::max(s_Data->PendingRender.FarPlane, nearZ * 1.001f);
+    const float nearZ = std::max(packet.NearPlane, 1e-4f);
+    const float farZ = std::max(packet.FarPlane, nearZ * 1.001f);
 
-    const bool clusterGridValid = s_Data->UseClusteredLighting &&
-                                  tilesX > 0 && tilesY > 0 && lightCount > 0;
-    s_Data->ClusteredLightingActiveThisFrame = clusterGridValid;
+    const bool clusterGridValid = packet.Settings.UseClusteredLighting &&
+                                  tilesX > 0 && tilesY > 0 && packet.LightCount > 0;
+    packet.ClusteredLightingActiveThisFrame = clusterGridValid;
     
     const uint32_t clusterSlices = clusterGridValid ? LightClusters::ClusterSlicesMax : 0;
     const float clusterSliceScale = clusterGridValid
@@ -4958,76 +5016,44 @@ void Renderer::UpdateLightCullingData(const uint32_t lightCount)
         : 0.0f;
 
     // slices == 0 is the "clustered lighting off" flag 
-    s_Data->SceneUniformData.clusterGridSize = { tilesX, tilesY, clusterSlices, lightCount };
+    s_Data->SceneUniformData.clusterGridSize = { tilesX, tilesY, clusterSlices, packet.LightCount };
     s_Data->SceneUniformData.clusterDepthParams = { nearZ, farZ,
         clusterSliceScale, static_cast<float>(LightClusters::MaxLightsPerCluster) };
 }
 
-void Renderer::UpdateSceneUniformBuffers(const uint32_t currentImage,
-                                         const Camera* mainCamera,
-                                         const uint32_t temporalIndex,
-                                         const std::vector<glm::mat4>& lightSpaceMatrices,
-                                         const glm::vec4& cascadeSplits,
-                                         const uint32_t lightCount,
-                                         const glm::vec2& shadowMapSize,
-                                         const float deltaTime)
+void Renderer::UpdateSceneUniformBuffers(const RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
-    const glm::mat4& projection = mainCamera->GetProjectionMatrix();
-    const glm::mat4& view = mainCamera->GetViewMatrix();
-    const glm::vec3 camPos = mainCamera->GetPosition();
-
-    UpdateSceneUniformBuffers(currentImage,
-                              view,
-                              projection,
-                              camPos,
-                              temporalIndex,
-                              lightSpaceMatrices,
-                              cascadeSplits,
-                              lightCount,
-                              shadowMapSize,
-                              deltaTime);
-}
-
-void Renderer::UpdateSceneUniformBuffers(const uint32_t currentImage,
-                                         const glm::mat4& view,
-                                         const glm::mat4& projection,
-                                         const glm::vec3& camPos,
-                                         uint32_t /*temporalIndex*/,
-                                         const std::vector<glm::mat4>& lightSpaceMatrices,
-                                         const glm::vec4& cascadeSplits,
-                                         const uint32_t lightCount,
-                                         const glm::vec2& shadowMapSize,
-                                         const float deltaTime)
-{
-    KBR_TRACY_FUNCTION();
+    const uint32_t currentImage = packet.FrameSlot;
+    const glm::mat4& view = packet.View;
+    const glm::mat4& projection = packet.CurrentProjection;
 
     s_Data->SceneUniformData.projection = projection;
     s_Data->SceneUniformData.view = view;
-    s_Data->SceneUniformData.camPos = camPos;
-    s_Data->SceneUniformData.cascadeSplits = cascadeSplits;
-    s_Data->SceneUniformData.lightCount = lightCount;
-    s_Data->SceneUniformData.viewportSize = s_Data->RenderSize;
+    s_Data->SceneUniformData.previousView = packet.PreviousView;
+    s_Data->SceneUniformData.previousProjection = packet.PreviousProjection;
+    s_Data->SceneUniformData.motionProjection = packet.Projection;
+    s_Data->SceneUniformData.camPos = packet.CameraPosition;
+    s_Data->SceneUniformData.cascadeSplits = packet.CascadeSplits;
+    s_Data->SceneUniformData.lightCount = packet.LightCount;
+    s_Data->SceneUniformData.viewportSize = packet.RenderSize;
 
     s_Data->SceneUniformData.cameraRight = glm::vec4(view[0][0], view[1][0], view[2][0], 0.0f);
     s_Data->SceneUniformData.cameraUp = glm::vec4(view[0][1], view[1][1], view[2][1], 0.0f);
-    s_Data->SceneUniformData.deltaTime = deltaTime;
-
-    static float time = 0.0f;
-    time += deltaTime;
-    s_Data->SceneUniformData.time = time;
+    s_Data->SceneUniformData.deltaTime = packet.DeltaTime;
+    s_Data->SceneUniformData.time = packet.Time;
 
     for (size_t i = 0; i < s_Data->SceneUniformData.lightSpaceMatrices.size(); ++i) {
-        s_Data->SceneUniformData.lightSpaceMatrices[i] = lightSpaceMatrices[i];
+        s_Data->SceneUniformData.lightSpaceMatrices[i] = packet.LightSpaceMatrices[i];
     }
 
-    if (s_Data->SceneUniformData.lightSpaceMatrices.size() != lightSpaceMatrices.size()) {
+    if (s_Data->SceneUniformData.lightSpaceMatrices.size() != packet.LightSpaceMatrices.size()) {
         Log::CoreError("Number of light space matrices exceeds the maximum supported count of {}",
                        s_Data->SceneUniformData.lightSpaceMatrices.size());
     }
     
-    s_Data->SceneUniformData.shadowMapSize = shadowMapSize;
+    s_Data->SceneUniformData.shadowMapSize = { s_Data->ShadowMap.Size, s_Data->ShadowMap.Size };
 
     std::memcpy(s_Data->UniformBuffers[currentImage].scene->GetMappedData(),
                 &s_Data->SceneUniformData,
@@ -5040,22 +5066,26 @@ void Renderer::UpdateSceneUniformBuffers(const uint32_t currentImage,
     std::memcpy(s_Data->UniformBuffers[currentImage].skybox->GetMappedData(), &s_Data->SkyboxData, sizeof(SkyboxData));
     s_Data->UniformBuffers[currentImage].skybox->Flush(0, sizeof(SkyboxData));
 
+    s_Data->GTAOData = packet.GTAO;
     s_Data->GTAOData.projectionMatrix = projection;
     s_Data->GTAOData.invProjectionMatrix = glm::inverse(projection);
-    s_Data->GTAOData.viewportSize = s_Data->RenderSize;
+    s_Data->GTAOData.viewportSize = packet.RenderSize;
     s_Data->GTAOData.temporalIndex = 1.0f;
-    // s_Data->GTAOData.temporalIndex = static_cast<float>(temporalIndex); // TODO: Add temporal-spatial denoiser
+    // s_Data->GTAOData.temporalIndex = static_cast<float>(packet.TemporalIndex); // TODO: Add temporal-spatial denoiser
     std::memcpy(s_Data->UniformBuffers[currentImage].gtao->GetMappedData(), &s_Data->GTAOData, sizeof(GTAOConstants));
     s_Data->UniformBuffers[currentImage].gtao->Flush(0, sizeof(GTAOConstants));
 }
 
-void Renderer::UpdatePerObjectUniformBuffer(const uint32_t currentImage,
+void Renderer::UpdatePerObjectUniformBuffer(const RenderPacket& packet,
                                             const uint32_t objectIndex,
                                             const glm::mat4& model,
+                                            const glm::mat4& previousModel,
                                             const Material& material,
                                             const uint32_t entityID)
 {
     KBR_TRACY_FUNCTION();
+
+    const uint32_t currentImage = packet.FrameSlot;
 
     Material::UniformBlock materialParams = material.Params;
     if (material.ColorEncoding == ColorEncoding::Srgb)
@@ -5066,15 +5096,7 @@ void Renderer::UpdatePerObjectUniformBuffer(const uint32_t currentImage,
 
     s_Data->PerObjectData = {
         .model = model,
-        .previousModel = [&]() {
-            const auto [it, inserted] = s_Data->PreviousObjectTransforms.emplace(entityID, model);
-            if (inserted)
-                return model;
-
-            const glm::mat4 previous = it->second;
-            it->second = model;
-            return previous;
-        }(),
+        .previousModel = previousModel,
         .worldNormal = glm::inverseTranspose(model),
         .material = materialParams,
         .alphaMode = static_cast<uint32_t>(material.AlphaMode),
@@ -5399,7 +5421,7 @@ std::vector<LineVertex> Renderer::GetColliderLineVerticesFromScene(const Scene& 
     return vertices;
 }
 
-Renderer::RenderObjectContainer Renderer::FrustumCullRenderObjects(const RenderObjectContainer& renderObjects,
+RenderObjectContainer Renderer::FrustumCullRenderObjects(const RenderObjectContainer& renderObjects,
                                                                    const Frustum& frustum,
                                                                    std::pmr::memory_resource* arena)
 {
@@ -5417,21 +5439,21 @@ Renderer::RenderObjectContainer Renderer::FrustumCullRenderObjects(const RenderO
     return culledObjects;
 }
 
-void Renderer::CompileAndExecuteRenderGraph(const vk::raii::CommandBuffer& cmd,
+void Renderer::CompileAndExecuteRenderGraph(const RenderPacket& packet,
+                                            const vk::raii::CommandBuffer& cmd,
                                             const uint32_t frameIndex,
                                             const uint32_t currentImage,
-                                            const RenderObjectContainer& allObjects,
-                                            const RenderObjectContainer& renderObjects,
-                                            std::pmr::memory_resource* frameArena,
-                                            const std::vector<LineVertex>& debugLineVertices)
+                                            std::pmr::memory_resource* frameArena)
 {
     KBR_TRACY_FUNCTION();
 
+    const std::vector<LineVertex>& debugLineVertices = packet.DebugLines;
+
     s_Data->RenderGraph.Clear();
 
-    const vk::Viewport viewport{ .x = 0.0f, .y = 0.0f, .width = s_Data->RenderSize.x, .height = s_Data->RenderSize.y, .minDepth = 0.0f, .maxDepth = 1.0f };
+    const vk::Viewport viewport{ .x = 0.0f, .y = 0.0f, .width = packet.RenderSize.x, .height = packet.RenderSize.y, .minDepth = 0.0f, .maxDepth = 1.0f };
     const vk::Rect2D renderArea{
-        .offset = { .x = 0, .y = 0 }, .extent = { .width = static_cast<uint32_t>(s_Data->RenderSize.x), .height = static_cast<uint32_t>(s_Data->RenderSize.y) }
+        .offset = { .x = 0, .y = 0 }, .extent = { .width = static_cast<uint32_t>(packet.RenderSize.x), .height = static_cast<uint32_t>(packet.RenderSize.y) }
     };
     /*const uint32_t outputWidth = static_cast<uint32_t>(s_Data->OutputSize.x);
     const uint32_t outputHeight = static_cast<uint32_t>(s_Data->OutputSize.y);*/
@@ -5573,7 +5595,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                                                      .layerCount = ShadowMap::CascadeCount };
     const vk::ImageSubresourceRange bloomRange{ .aspectMask = vk::ImageAspectFlagBits::eColor,
                                                 .baseMipLevel = 0,
-                                                .levelCount = s_Data->Bloom.MipLevels,
+                                                .levelCount = packet.Settings.BloomMipLevels,
                                                 .baseArrayLayer = 0,
                                                 .layerCount = 1 };
     constexpr vk::ImageSubresourceRange omniShadowRange{
@@ -5609,7 +5631,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
 
         BufferHandle hClusterGrid{};
         BufferHandle hClusterIndices{};
-        if (s_Data->ClusteredLightingActiveThisFrame)
+        if (packet.ClusteredLightingActiveThisFrame)
         {
             constexpr BufferState computeReadWriteState{
                 .Stages = vk::PipelineStageFlagBits2::eComputeShader,
@@ -5641,8 +5663,8 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                           vk::ImageLayout::eColorAttachmentOptimal,
                           vk::PipelineStageFlagBits2::eColorAttachmentOutput,
                           vk::AccessFlagBits2::eColorAttachmentWrite);
-            return [=](const vk::raii::CommandBuffer& execCmd) {
-                Renderer::RenderPrePass(execCmd, frameIndex, renderObjects, currentImage, frameArena);
+            return [&](const vk::raii::CommandBuffer& execCmd) {
+                Renderer::RenderPrePass(execCmd, frameIndex, packet, currentImage, frameArena);
             };
         });
 
@@ -5652,14 +5674,11 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                           vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
                           vk::AccessFlagBits2::eDepthStencilAttachmentWrite);
             return [=](const vk::raii::CommandBuffer& execCmd) {
-                Renderer::RenderShadowPass(execCmd, frameIndex, allObjects, frameArena);
+                Renderer::RenderShadowPass(execCmd, frameIndex, packet, frameArena);
             };
         });
         
-        const bool omniShadowsActive = s_Data->PointShadowsEnabled &&
-                                       s_Data->PointShadowMap.Enabled &&
-                                       !s_Data->UseRayQueryBasedShadows;
-        if (omniShadowsActive)
+        if (packet.OmniShadowsActive)
         {
             s_Data->RenderGraph.AddPass("Omni Shadow Pass", [&](Graph::PassBuilder& builder) -> PassExecuteFunction
                 {
@@ -5671,13 +5690,13 @@ vk::PipelineStageFlagBits2::eFragmentShader,
 
                     return [=](const vk::raii::CommandBuffer& execCmd)
                     {
-                        Renderer::RenderOmniShadowPass(execCmd, frameIndex, allObjects, frameArena);
+                        Renderer::RenderOmniShadowPass(execCmd, frameIndex, packet, frameArena);
                     };
                 });
         }
 
         s_Data->RenderGraph.AddPass("GTAO Compute", [&](Graph::PassBuilder& builder) -> PassExecuteFunction {
-            if (s_Data->GTAOEnabledThisFrame) {
+            if (packet.GTAOEnabledThisFrame) {
                 builder.Read(hNormal,
                              vk::ImageLayout::eShaderReadOnlyOptimal,
                              vk::PipelineStageFlagBits2::eComputeShader,
@@ -5691,7 +5710,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                               vk::PipelineStageFlagBits2::eComputeShader,
                               vk::AccessFlagBits2::eShaderStorageWrite);
 
-                if (s_Data->UseBlurredGTAO) {
+                if (packet.Settings.UseBlurredGTAO) {
                     builder.Write(hGTAOScratch,
                                   vk::ImageLayout::eGeneral,
                                   vk::PipelineStageFlagBits2::eComputeShader,
@@ -5704,16 +5723,16 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                               vk::PipelineStageFlagBits2::eTransfer,
                               vk::AccessFlagBits2::eTransferWrite);
             }
-            return [=](const vk::raii::CommandBuffer& execCmd) { Renderer::RenderGTAO(execCmd, frameIndex, currentImage); };
+            return [&](const vk::raii::CommandBuffer& execCmd) { Renderer::RenderGTAO(execCmd, frameIndex, currentImage, packet); };
         });
         
-        if (s_Data->ClusteredLightingActiveThisFrame)
+        if (packet.ClusteredLightingActiveThisFrame)
         {
             s_Data->RenderGraph.AddPass("Light Culling", [&](Graph::PassBuilder& builder) -> PassExecuteFunction {
                 builder.Write(hClusterGrid,    vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite);
                 builder.Write(hClusterIndices, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite);
-                return [=](const vk::raii::CommandBuffer& execCmd) {
-                    RenderLightCulling(execCmd, frameIndex, currentImage);
+                return [&](const vk::raii::CommandBuffer& execCmd) {
+                    RenderLightCulling(execCmd, frameIndex, currentImage, packet);
                 };
             });
         }
@@ -5757,7 +5776,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                           vk::AccessFlagBits2::eDepthStencilAttachmentRead);
 
             return [=](const vk::raii::CommandBuffer& execCmd) {
-                Renderer::RenderOpaque(execCmd, frameIndex, renderObjects, currentImage, viewport, renderArea);
+                Renderer::RenderOpaque(execCmd, frameIndex, packet, currentImage, viewport, renderArea);
             };
         });
 
@@ -5789,7 +5808,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                 {
                     execCmd.beginQuery(s_Data->MeshPipelineStatisticsQueryPools[frameIndex], 0, {});
 
-                    RenderGrass(execCmd, frameIndex);
+                    RenderGrass(execCmd, frameIndex, packet);
 
                     execCmd.endQuery(s_Data->MeshPipelineStatisticsQueryPools[frameIndex], 0);
                 }
@@ -5812,7 +5831,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                          vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eFragmentShader,
                          vk::AccessFlagBits2::eDepthStencilAttachmentRead | vk::AccessFlagBits2::eShaderRead);
 
-            return [=](const vk::raii::CommandBuffer& execCmd) { Renderer::RenderParticles(execCmd, frameIndex); };
+            return [&](const vk::raii::CommandBuffer& execCmd) { Renderer::RenderParticles(execCmd, frameIndex, packet); };
         });
 
         s_Data->RenderGraph.AddPass("Transparent", [&](Graph::PassBuilder& builder) -> PassExecuteFunction {
@@ -5863,7 +5882,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                           vk::AccessFlagBits2::eColorAttachmentWrite);
 
             return [=](const vk::raii::CommandBuffer& execCmd) {
-                Renderer::RenderTransparent(execCmd, frameIndex, renderObjects, currentImage, viewport, renderArea);
+                Renderer::RenderTransparent(execCmd, frameIndex, packet, currentImage, viewport, renderArea);
                 Renderer::RenderDebugLines(execCmd, debugLineVertices, currentImage, viewport, renderArea);
             };
         });
@@ -5918,10 +5937,10 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                           vk::PipelineStageFlagBits2::eComputeShader,
                           vk::AccessFlagBits2::eShaderStorageWrite);
 
-            return [=](const vk::raii::CommandBuffer& execCmd) { Renderer::ApplyBloom(execCmd, frameIndex); };
+            return [&](const vk::raii::CommandBuffer& execCmd) { Renderer::ApplyBloom(execCmd, frameIndex, packet); };
         });
 
-        const bool useFsrInput = s_Data->UpscalingMode == UpscalerType::FSR3;
+        const bool useFsrInput = packet.Settings.Upscaling == UpscalerType::FSR3;
         const auto hUpscaleInput = useFsrInput ? hResolve : hComposite;
 
         if (!useFsrInput)
@@ -5937,7 +5956,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                               vk::PipelineStageFlagBits2::eColorAttachmentOutput,
                               vk::AccessFlagBits2::eColorAttachmentWrite);
 
-                if (s_Data->AntiAliasingMode == AntiAliasingMode::SMAA)
+                if (packet.Settings.AntiAliasing == AntiAliasingMode::SMAA)
                 {
                     const auto hSMAAEdges = s_Data->RenderGraph.ImportImage(*s_Data->SMAAResources.EdgesImage.Image, undefinedState, colorRange);
                     const auto hSMAABlend = s_Data->RenderGraph.ImportImage(*s_Data->SMAAResources.BlendImage.Image, undefinedState, colorRange);
@@ -5952,7 +5971,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
                                   vk::AccessFlagBits2::eColorAttachmentWrite);
                 }
 
-                return [=](const vk::raii::CommandBuffer& execCmd) { Renderer::ApplyAntiAliasing(execCmd, frameIndex); };
+                return [&](const vk::raii::CommandBuffer& execCmd) { Renderer::ApplyAntiAliasing(execCmd, frameIndex, packet); };
             });
         }
 
@@ -5982,7 +6001,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
 
             return [=](const vk::raii::CommandBuffer& execCmd)
             {
-                Renderer::ApplyUpscaling(execCmd, frameIndex);
+                Renderer::ApplyUpscaling(execCmd, frameIndex, packet);
             };
         });
 
@@ -6003,7 +6022,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
 
             return [=](const vk::raii::CommandBuffer& execCmd)
             {
-                Renderer::ApplyTonemapping(execCmd, frameIndex);
+                Renderer::ApplyTonemapping(execCmd, frameIndex, packet);
             };
         });
 
@@ -6016,7 +6035,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
 
             return [=](const vk::raii::CommandBuffer& execCmd)
             {
-                RenderGameUI(execCmd, frameIndex);
+                RenderGameUI(execCmd, frameIndex, packet);
             };
         });
 
@@ -6050,7 +6069,7 @@ vk::PipelineStageFlagBits2::eFragmentShader,
 
     s_Data->DepthImage.CurrentLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
     s_Data->NormalImage.CurrentLayout =
-        s_Data->GTAOEnabledThisFrame ? vk::ImageLayout::eShaderReadOnlyOptimal
+        packet.GTAOEnabledThisFrame ? vk::ImageLayout::eShaderReadOnlyOptimal
             : vk::ImageLayout::eColorAttachmentOptimal;
     s_Data->MotionImage.CurrentLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
     s_Data->ShadowMap.CurrentLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
@@ -6067,16 +6086,18 @@ vk::PipelineStageFlagBits2::eFragmentShader,
     s_Data->ResolveImage.CurrentLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
     s_Data->BloomMaskImage.CurrentLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
     s_Data->Bloom.CurrentLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-    if (s_Data->UpscalingMode == UpscalerType::Native)
+    if (packet.Settings.Upscaling == UpscalerType::Native)
         s_Data->CompositeImage.CurrentLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
 }
 
 void Renderer::RenderShadowPass(const vk::raii::CommandBuffer& cmd,
                                 const uint32_t frameIndex,
-                                const RenderObjectContainer& renderObjects,
+                                const RenderPacket& packet,
                                 std::pmr::memory_resource* arena)
 {
     KBR_TRACY_FUNCTION();
+
+    const RenderObjectContainer& renderObjects = packet.AllObjects;
 
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::ShadowBegin));
 
@@ -6107,7 +6128,9 @@ void Renderer::RenderShadowPass(const vk::raii::CommandBuffer& cmd,
     // Bind the default variant once so the pipeline layout is bound before the
     // per-cascade push constants are recorded. Buckets rebind as needed.
     s_Data->ShadowMap.Pipeline->Bind(cmd);
-    cmd.setDepthBias(s_Data->DepthBias.ConstantFactor, s_Data->DepthBias.Clamp, s_Data->DepthBias.SlopeFactor);
+    cmd.setDepthBias(packet.Settings.ShadowDepthBias.ConstantFactor,
+                     packet.Settings.ShadowDepthBias.Clamp,
+                     packet.Settings.ShadowDepthBias.SlopeFactor);
 
     const vk::Rect2D renderArea{ .offset = vk::Offset2D{ .x = 0, .y = 0 },
                                  .extent = vk::Extent2D{ .width = s_Data->ShadowMap.Size,
@@ -6246,10 +6269,12 @@ void Renderer::RenderShadowPass(const vk::raii::CommandBuffer& cmd,
 
 void Renderer::RenderOmniShadowPass(const vk::raii::CommandBuffer& cmd,
                                     uint32_t frameIndex,
-                                    const RenderObjectContainer& renderObjects,
+                                    const RenderPacket& packet,
                                     std::pmr::memory_resource* arena)
 {
     KBR_TRACY_FUNCTION();
+
+    const RenderObjectContainer& renderObjects = packet.AllObjects;
     
     static constexpr std::array<glm::vec3, 6> FaceDirections = {
         glm::vec3( 1.0f,  0.0f,  0.0f),
@@ -6271,10 +6296,7 @@ void Renderer::RenderOmniShadowPass(const vk::raii::CommandBuffer& cmd,
     
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::OmniShadowBegin));
     
-    const bool omniShadowsActive = s_Data->PointShadowsEnabled &&
-                                   s_Data->PointShadowMap.Enabled &&
-                                   !s_Data->UseRayQueryBasedShadows;
-    if (!omniShadowsActive || s_Data->PointShadowCasters.empty())
+    if (!packet.OmniShadowsActive || packet.PointShadowCasters.empty())
     {
         WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::OmniShadowEnd));
         return;
@@ -6287,13 +6309,13 @@ void Renderer::RenderOmniShadowPass(const vk::raii::CommandBuffer& cmd,
     // Bind the default variant once so the pipeline layout is bound before the
     // per-face push constants are recorded. Buckets rebind as needed.
     s_Data->PointShadowMap.Pipeline->Bind(cmd);
-    cmd.setDepthBias(s_Data->PointShadowDepthBias.ConstantFactor,
-                     s_Data->PointShadowDepthBias.Clamp,
-                     s_Data->PointShadowDepthBias.SlopeFactor);
+    cmd.setDepthBias(packet.Settings.PointShadowDepthBias.ConstantFactor,
+                     packet.Settings.PointShadowDepthBias.Clamp,
+                     packet.Settings.PointShadowDepthBias.SlopeFactor);
 
     CasterBuckets lightBuckets(arena);
 
-    for (const PointShadowCaster& caster : s_Data->PointShadowCasters)
+    for (const PointShadowCaster& caster : packet.PointShadowCasters)
     {
         lightBuckets.Opaque.clear();
         lightBuckets.Masked.clear();
@@ -6419,7 +6441,9 @@ void Renderer::RenderOmniShadowPass(const vk::raii::CommandBuffer& cmd,
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::OmniShadowEnd));
 }
 
-void Renderer::RenderParticles(const vk::raii::CommandBuffer& cmd, const uint32_t frameIndex)
+void Renderer::RenderParticles(const vk::raii::CommandBuffer& cmd,
+                               const uint32_t frameIndex,
+                               const RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
@@ -6471,13 +6495,13 @@ void Renderer::RenderParticles(const vk::raii::CommandBuffer& cmd, const uint32_
     };
 
     const vk::Rect2D renderArea{ .offset = vk::Offset2D{ .x = 0, .y = 0 },
-                                 .extent = vk::Extent2D{ .width = static_cast<uint32_t>(s_Data->RenderSize.x),
-                                                         .height = static_cast<uint32_t>(s_Data->RenderSize.y) } };
+                                 .extent = vk::Extent2D{ .width = static_cast<uint32_t>(packet.RenderSize.x),
+                                                         .height = static_cast<uint32_t>(packet.RenderSize.y) } };
 
     const vk::Viewport viewport{ .x = 0.0f,
                                  .y = 0.0f,
-                                 .width = s_Data->RenderSize.x,
-                                 .height = s_Data->RenderSize.y,
+                                 .width = packet.RenderSize.x,
+                                 .height = packet.RenderSize.y,
                                  .minDepth = 0.0f,
                                  .maxDepth = 1.0f };
 
@@ -6522,13 +6546,15 @@ void Renderer::RenderParticles(const vk::raii::CommandBuffer& cmd, const uint32_
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::ParticlesDrawEnd));
 }
 
-void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd, const uint32_t frameIndex)
+void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd,
+                           const uint32_t frameIndex,
+                           const RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::GrassBegin));
 
-    s_Data->GrassSystem.SetDebugLODColoring(s_Data->DisplayGrassLODColoring);
+    s_Data->GrassSystem.SetDebugLODColoring(packet.Settings.DisplayGrassLODColoring);
 
     vk::RenderingAttachmentInfo colorAttachmentInfo{
         .imageView = s_Data->ColorImage.ImageView,
@@ -6554,13 +6580,13 @@ void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd, const uint32_t fr
     const std::array colorAttachments = { colorAttachmentInfo, motionAttachmentInfo };
 
     const vk::Rect2D renderArea{ .offset = vk::Offset2D{ .x = 0, .y = 0 },
-                                 .extent = vk::Extent2D{ .width = static_cast<uint32_t>(s_Data->RenderSize.x),
-                                                         .height = static_cast<uint32_t>(s_Data->RenderSize.y) } };
+                                 .extent = vk::Extent2D{ .width = static_cast<uint32_t>(packet.RenderSize.x),
+                                                         .height = static_cast<uint32_t>(packet.RenderSize.y) } };
 
     const vk::Viewport viewport{ .x = 0.0f,
                                  .y = 0.0f,
-                                 .width = s_Data->RenderSize.x,
-                                 .height = s_Data->RenderSize.y,
+                                 .width = packet.RenderSize.x,
+                                 .height = packet.RenderSize.y,
                                  .minDepth = 0.0f,
                                  .maxDepth = 1.0f };
 
@@ -6628,14 +6654,16 @@ void Renderer::RenderGrass(const vk::raii::CommandBuffer& cmd, const uint32_t fr
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::GrassEnd));
 }
 
-void Renderer::ApplyTonemapping(const vk::raii::CommandBuffer& cmd, uint32_t frameIndex)
+void Renderer::ApplyTonemapping(const vk::raii::CommandBuffer& cmd,
+                                uint32_t frameIndex,
+                                const RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::TonemappingPassBegin));
 
-    const uint32_t outputWidth = static_cast<uint32_t>(s_Data->OutputSize.x);
-    const uint32_t outputHeight = static_cast<uint32_t>(s_Data->OutputSize.y);
+    const uint32_t outputWidth = static_cast<uint32_t>(packet.OutputSize.x);
+    const uint32_t outputHeight = static_cast<uint32_t>(packet.OutputSize.y);
     if (outputWidth == 0 || outputHeight == 0) {
         WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::TonemappingPassEnd));
         return;
@@ -6725,9 +6753,9 @@ void Renderer::ApplyTonemapping(const vk::raii::CommandBuffer& cmd, uint32_t fra
                            {});
 
     TonemappingResolvePushConstants tonemappingConstants;
-    tonemappingConstants.inverseScreenSize = glm::vec2(1.0f) / s_Data->OutputSize;
-    tonemappingConstants.bloomIntensity = s_Data->Bloom.Intensity;
-    tonemappingConstants.tonemapOperator = static_cast<float>(s_Data->TonemappingOperator);
+    tonemappingConstants.inverseScreenSize = glm::vec2(1.0f) / packet.OutputSize;
+    tonemappingConstants.bloomIntensity = packet.Settings.BloomIntensity;
+    tonemappingConstants.tonemapOperator = static_cast<float>(packet.Settings.Tonemapping);
 
     cmd.pushConstants<TonemappingResolvePushConstants>(
         *s_Data->TonemappingResolvePipelineLayout, vk::ShaderStageFlagBits::eFragment, 0, { tonemappingConstants });
@@ -6751,7 +6779,9 @@ void Renderer::ApplyTonemapping(const vk::raii::CommandBuffer& cmd, uint32_t fra
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::TonemappingPassEnd));
 }
 
-void Renderer::ApplyAntiAliasing(const vk::raii::CommandBuffer& cmd, const uint32_t frameIndex)
+void Renderer::ApplyAntiAliasing(const vk::raii::CommandBuffer& cmd,
+                                 const uint32_t frameIndex,
+                                 const RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
@@ -6803,8 +6833,8 @@ void Renderer::ApplyAntiAliasing(const vk::raii::CommandBuffer& cmd, const uint3
         cmd.pipelineBarrier2(dependencyInfo);
     }*/
 
-    const uint32_t outputWidth = static_cast<uint32_t>(s_Data->RenderSize.x);
-    const uint32_t outputHeight = static_cast<uint32_t>(s_Data->RenderSize.y);
+    const uint32_t outputWidth = static_cast<uint32_t>(packet.RenderSize.x);
+    const uint32_t outputHeight = static_cast<uint32_t>(packet.RenderSize.y);
 
     const vk::Rect2D renderArea{ .offset = vk::Offset2D{ .x = 0, .y = 0 },
                                  .extent = vk::Extent2D{ .width = outputWidth, .height = outputHeight } };
@@ -6818,21 +6848,21 @@ void Renderer::ApplyAntiAliasing(const vk::raii::CommandBuffer& cmd, const uint3
 
     //BeginRenderPassDebugLabel(cmd, "Antialiasing Pass");
 
-    if (s_Data->AntiAliasingMode == AntiAliasingMode::None) {
-        ApplyNoOpPostProcessing(cmd, frameIndex, renderArea, viewport);
+    if (packet.Settings.AntiAliasing == AntiAliasingMode::None) {
+        ApplyNoOpPostProcessing(cmd, frameIndex, renderArea, viewport, packet);
     }
-    else if (s_Data->AntiAliasingMode == AntiAliasingMode::FXAA) {
-        ApplyFXAA(cmd, frameIndex, renderArea, viewport);
+    else if (packet.Settings.AntiAliasing == AntiAliasingMode::FXAA) {
+        ApplyFXAA(cmd, frameIndex, renderArea, viewport, packet);
     }
-    else if (s_Data->AntiAliasingMode == AntiAliasingMode::SMAA) {
-        ApplySMAA(cmd, frameIndex, renderArea, viewport);
+    else if (packet.Settings.AntiAliasing == AntiAliasingMode::SMAA) {
+        ApplySMAA(cmd, frameIndex, renderArea, viewport, packet);
     }
-    else if (s_Data->AntiAliasingMode == AntiAliasingMode::TAA) {
+    else if (packet.Settings.AntiAliasing == AntiAliasingMode::TAA) {
         // TODO: TAA is not implemented yet
-        ApplyNoOpPostProcessing(cmd, frameIndex, renderArea, viewport);
+        ApplyNoOpPostProcessing(cmd, frameIndex, renderArea, viewport, packet);
     }
     else {
-        ApplyNoOpPostProcessing(cmd, frameIndex, renderArea, viewport);
+        ApplyNoOpPostProcessing(cmd, frameIndex, renderArea, viewport, packet);
     }
 
     //EndRenderPassDebugLabel(cmd);
@@ -6843,7 +6873,8 @@ void Renderer::ApplyAntiAliasing(const vk::raii::CommandBuffer& cmd, const uint3
 void Renderer::ApplyFXAA(const vk::raii::CommandBuffer& cmd,
                          const uint32_t frameIndex,
                          const vk::Rect2D& renderArea,
-                         const vk::Viewport& viewport)
+                         const vk::Viewport& viewport,
+                         const RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
@@ -6864,7 +6895,7 @@ void Renderer::ApplyFXAA(const vk::raii::CommandBuffer& cmd,
     cmd.setScissor(0, renderArea);
 
     FXAAPushConstants fxaaConstants;
-    fxaaConstants.inverseViewportSize = glm::vec2(1.0f) / s_Data->RenderSize;
+    fxaaConstants.inverseViewportSize = glm::vec2(1.0f) / packet.RenderSize;
 
     s_Data->FXAAPipeline->Bind(cmd);
 
@@ -6882,7 +6913,8 @@ void Renderer::ApplyFXAA(const vk::raii::CommandBuffer& cmd,
 void Renderer::ApplyNoOpPostProcessing(const vk::raii::CommandBuffer& cmd,
                                        const uint32_t frameIndex,
                                        const vk::Rect2D& renderArea,
-                                       const vk::Viewport& viewport)
+                                       const vk::Viewport& viewport,
+                                       const RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
@@ -6903,7 +6935,7 @@ void Renderer::ApplyNoOpPostProcessing(const vk::raii::CommandBuffer& cmd,
     cmd.setScissor(0, renderArea);
 
     FXAAPushConstants fxaaConstants;
-    fxaaConstants.inverseViewportSize = glm::vec2(1.0f) / s_Data->RenderSize;
+    fxaaConstants.inverseViewportSize = glm::vec2(1.0f) / packet.RenderSize;
 
     s_Data->NoopPostProcessPipeline->Bind(cmd);
 
@@ -6921,15 +6953,16 @@ void Renderer::ApplyNoOpPostProcessing(const vk::raii::CommandBuffer& cmd,
 void Renderer::ApplySMAA(const vk::raii::CommandBuffer& cmd,
                          const uint32_t frameIndex,
                          const vk::Rect2D& renderArea,
-                         const vk::Viewport& viewport)
+                         const vk::Viewport& viewport,
+                         const RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
     // Tonemapped image is already shader read-only optimal and composite image is already color attachment optimal
 
     SMAAData::PushConstants smaaPushConstants;
-    smaaPushConstants.InverseViewportSize = glm::vec2(1.0f) / s_Data->RenderSize;
-    smaaPushConstants.ViewportSize = s_Data->RenderSize;
+    smaaPushConstants.InverseViewportSize = glm::vec2(1.0f) / packet.RenderSize;
+    smaaPushConstants.ViewportSize = packet.RenderSize;
     smaaPushConstants.ExposureScale = s_Data->GlobalLightingData.lightingParams.x;
 
     // Transfer edges image to color attachment optimal for the edge detection pass
@@ -7147,12 +7180,14 @@ void Renderer::ApplySMAA(const vk::raii::CommandBuffer& cmd,
     }
 }
 
-void Renderer::ApplyUpscaling(const vk::raii::CommandBuffer &cmd, const uint32_t frameIndex)
+void Renderer::ApplyUpscaling(const vk::raii::CommandBuffer &cmd,
+                              const uint32_t frameIndex,
+                              const RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::UpscalingPassBegin));
-    const bool useFsrInput = s_Data->UpscalingMode == UpscalerType::FSR3;
+    const bool useFsrInput = packet.Settings.Upscaling == UpscalerType::FSR3;
 
     /*const vk::ImageMemoryBarrier2 compositeBarrier{
         .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
@@ -7207,14 +7242,14 @@ void Renderer::ApplyUpscaling(const vk::raii::CommandBuffer &cmd, const uint32_t
                               .layerCount = 1 }
     };
     const vk::ImageMemoryBarrier2 depthInputBarrier{
-        .srcStageMask = s_Data->UseGTAO ? vk::PipelineStageFlagBits2::eComputeShader
+        .srcStageMask = packet.Settings.UseGTAO ? vk::PipelineStageFlagBits2::eComputeShader
                                         : (vk::PipelineStageFlagBits2::eEarlyFragmentTests |
                                            vk::PipelineStageFlagBits2::eLateFragmentTests),
-        .srcAccessMask = s_Data->UseGTAO ? vk::AccessFlagBits2::eShaderRead
+        .srcAccessMask = packet.Settings.UseGTAO ? vk::AccessFlagBits2::eShaderRead
                                          : vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
         .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
         .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
-        .oldLayout = s_Data->UseGTAO ? vk::ImageLayout::eShaderReadOnlyOptimal
+        .oldLayout = packet.Settings.UseGTAO ? vk::ImageLayout::eShaderReadOnlyOptimal
                                      : vk::ImageLayout::eDepthAttachmentOptimal,
         .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -7227,13 +7262,13 @@ void Renderer::ApplyUpscaling(const vk::raii::CommandBuffer &cmd, const uint32_t
                               .layerCount = 1 }
     };
     const vk::ImageMemoryBarrier2 normalInputBarrier{
-        .srcStageMask = s_Data->UseGTAO ? vk::PipelineStageFlagBits2::eFragmentShader
+        .srcStageMask = packet.Settings.UseGTAO ? vk::PipelineStageFlagBits2::eFragmentShader
                                         : vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-        .srcAccessMask = s_Data->UseGTAO ? vk::AccessFlagBits2::eShaderRead
+        .srcAccessMask = packet.Settings.UseGTAO ? vk::AccessFlagBits2::eShaderRead
                                          : vk::AccessFlagBits2::eColorAttachmentWrite,
         .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
         .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
-        .oldLayout = s_Data->UseGTAO ? vk::ImageLayout::eShaderReadOnlyOptimal
+        .oldLayout = packet.Settings.UseGTAO ? vk::ImageLayout::eShaderReadOnlyOptimal
                                      : vk::ImageLayout::eColorAttachmentOptimal,
         .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -7261,8 +7296,8 @@ void Renderer::ApplyUpscaling(const vk::raii::CommandBuffer &cmd, const uint32_t
             .view = useFsrInput ? s_Data->ResolveImage.ImageView : s_Data->CompositeImage.ImageView,
             .format = useFsrInput ? s_Data->ResolveImage.Format : s_Data->CompositeImage.Format,
             .usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
-            .width = static_cast<uint32_t>(s_Data->RenderSize.x),
-            .height = static_cast<uint32_t>(s_Data->RenderSize.y),
+            .width = static_cast<uint32_t>(packet.RenderSize.x),
+            .height = static_cast<uint32_t>(packet.RenderSize.y),
             .currentLayout = vk::ImageLayout::eShaderReadOnlyOptimal
         },
         .inputDepth = {
@@ -7270,8 +7305,8 @@ void Renderer::ApplyUpscaling(const vk::raii::CommandBuffer &cmd, const uint32_t
             .view = s_Data->DepthImage.ImageView,
             .format = s_Data->DepthImage.Format,
             .usage = vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled,
-            .width = static_cast<uint32_t>(s_Data->RenderSize.x),
-            .height = static_cast<uint32_t>(s_Data->RenderSize.y),
+            .width = static_cast<uint32_t>(packet.RenderSize.x),
+            .height = static_cast<uint32_t>(packet.RenderSize.y),
             .currentLayout = vk::ImageLayout::eShaderReadOnlyOptimal
         },
         .inputMotionVectors = {
@@ -7279,8 +7314,8 @@ void Renderer::ApplyUpscaling(const vk::raii::CommandBuffer &cmd, const uint32_t
             .view = s_Data->MotionImage.ImageView,
             .format = s_Data->MotionImage.Format,
             .usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
-            .width = static_cast<uint32_t>(s_Data->RenderSize.x),
-            .height = static_cast<uint32_t>(s_Data->RenderSize.y),
+            .width = static_cast<uint32_t>(packet.RenderSize.x),
+            .height = static_cast<uint32_t>(packet.RenderSize.y),
             .currentLayout = vk::ImageLayout::eShaderReadOnlyOptimal
         },
         .inputReactive = {
@@ -7288,8 +7323,8 @@ void Renderer::ApplyUpscaling(const vk::raii::CommandBuffer &cmd, const uint32_t
             .view = s_Data->ReactiveImage.ImageView,
             .format = s_Data->ReactiveImage.Format,
             .usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
-            .width = static_cast<uint32_t>(s_Data->RenderSize.x),
-            .height = static_cast<uint32_t>(s_Data->RenderSize.y),
+            .width = static_cast<uint32_t>(packet.RenderSize.x),
+            .height = static_cast<uint32_t>(packet.RenderSize.y),
             .currentLayout = vk::ImageLayout::eShaderReadOnlyOptimal
         },
         .outputColor = {
@@ -7298,12 +7333,12 @@ void Renderer::ApplyUpscaling(const vk::raii::CommandBuffer &cmd, const uint32_t
             .format = s_Data->OutputImage.Format,
             .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
                      vk::ImageUsageFlagBits::eTransferDst,
-            .width = static_cast<uint32_t>(s_Data->OutputSize.x),
-            .height = static_cast<uint32_t>(s_Data->OutputSize.y),
+            .width = static_cast<uint32_t>(packet.OutputSize.x),
+            .height = static_cast<uint32_t>(packet.OutputSize.y),
             .currentLayout = vk::ImageLayout::eGeneral
         },
-        .cameraNear = s_Data->PendingRender.NearPlane,
-        .cameraFar = s_Data->PendingRender.FarPlane,
+        .cameraNear = packet.NearPlane,
+        .cameraFar = packet.FarPlane,
         .cameraFovAngleVertical = cameraFovAngleVertical,
         .viewSpaceToMetersFactor = 1.0f,
         .preExposure = s_Data->GlobalLightingData.lightingParams.x
@@ -7331,7 +7366,9 @@ void Renderer::ApplyUpscaling(const vk::raii::CommandBuffer &cmd, const uint32_t
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::UpscalingPassEnd));
 }
 
-void Renderer::ApplyBloom(const vk::raii::CommandBuffer& cmd, const uint32_t frameIndex)
+void Renderer::ApplyBloom(const vk::raii::CommandBuffer& cmd,
+                          const uint32_t frameIndex,
+                          const RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
@@ -7361,7 +7398,7 @@ void Renderer::ApplyBloom(const vk::raii::CommandBuffer& cmd, const uint32_t fra
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = *s_Data->Bloom.Image,
-            .subresourceRange = { .aspectMask = vk::ImageAspectFlagBits::eColor, .baseMipLevel = 0, .levelCount = s_Data->Bloom.MipLevels, .baseArrayLayer = 0, .layerCount = 1 }
+            .subresourceRange = { .aspectMask = vk::ImageAspectFlagBits::eColor, .baseMipLevel = 0, .levelCount = packet.Settings.BloomMipLevels, .baseArrayLayer = 0, .layerCount = 1 }
         };
         const vk::ImageMemoryBarrier2 bloomMaskBarrier = {
             .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
@@ -7397,7 +7434,7 @@ void Renderer::ApplyBloom(const vk::raii::CommandBuffer& cmd, const uint32_t fra
     };
 
     constexpr uint32_t groupSize = 8;
-    const uint32_t mipCount = s_Data->Bloom.MipLevels;
+    const uint32_t mipCount = packet.Settings.BloomMipLevels;
 
     {
         BeginRenderPassDebugLabel(cmd, "Bloom Downsample Pass");
@@ -7413,12 +7450,12 @@ void Renderer::ApplyBloom(const vk::raii::CommandBuffer& cmd, const uint32_t fra
                                    {});
 
             BloomData::DownsamplePushConstants pushConstants;
-            pushConstants.srcTexelSize = 1.0f / s_Data->RenderSize;
-            pushConstants.enablePrefilter = (s_Data->Bloom.Mode == BloomMode::BrightPassPrefilter) ? 1u : 0u;
-            pushConstants.threshold = std::max(s_Data->Bloom.Threshold, 0.0f);
-            pushConstants.knee = std::clamp(s_Data->Bloom.Knee, 0.0f, pushConstants.threshold + 1.0f);
+            pushConstants.srcTexelSize = 1.0f / packet.RenderSize;
+            pushConstants.enablePrefilter = (packet.Settings.Bloom == BloomMode::BrightPassPrefilter) ? 1u : 0u;
+            pushConstants.threshold = std::max(packet.Settings.BloomThreshold, 0.0f);
+            pushConstants.knee = std::clamp(packet.Settings.BloomKnee, 0.0f, pushConstants.threshold + 1.0f);
             pushConstants.isExtract = 1;
-            pushConstants.maxBrightness = s_Data->Bloom.MaxBrightness;
+            pushConstants.maxBrightness = packet.Settings.BloomMaxBrightness;
             pushConstants.exposureScale = s_Data->GlobalLightingData.lightingParams.x;
             cmd.pushConstants<BloomData::DownsamplePushConstants>(
                 *s_Data->Bloom.DownsamplePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, { pushConstants });
@@ -7497,7 +7534,7 @@ void Renderer::ApplyBloom(const vk::raii::CommandBuffer& cmd, const uint32_t fra
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .image = *s_Data->Bloom.Image,
-        .subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, s_Data->Bloom.MipLevels, 0, 1 }
+        .subresourceRange = { vk::ImageAspectFlagBits::eColor, 0, packet.Settings.BloomMipLevels, 0, 1 }
     };
     const vk::DependencyInfo finalDependencyInfo = { .dependencyFlags = {},
                                                      .imageMemoryBarrierCount = 1,
@@ -7507,31 +7544,15 @@ void Renderer::ApplyBloom(const vk::raii::CommandBuffer& cmd, const uint32_t fra
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::BloomPassEnd));
 }
 
-void Renderer::RenderGameUI(const vk::raii::CommandBuffer& cmd, const uint32_t frameIndex)
+void Renderer::RenderGameUI(const vk::raii::CommandBuffer& cmd,
+                            const uint32_t frameIndex,
+                            const RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
 
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::GameUIPassBegin));
 
-    Scene& scene = *s_Data->PendingRender.Scene;
-    const glm::mat4 viewProjection = s_Data->PendingRender.Projection * s_Data->PendingRender.View;
-
-    const UIDrawData& drawData = scene.GetUISystem().BuildDrawData(
-        scene, s_Data->OutputSize, viewProjection,
-        [](const AssetHandle& handle) -> uint32_t
-        {
-            if (!handle.IsValid())
-                return 0;
-
-            const Ref<Texture2D> texture = AssetManager::GetAsset<Texture2D>(handle);
-            if (!texture)
-                return 0;
-
-            return TextureManager::Pack(s_Data->TextureManager.GetTextureIndex(texture),
-                                        DefaultSampler::LinearClamp);
-        });
-
-    if (drawData.Empty())
+    if (packet.UI.Empty())
         return;
 
     const vk::RenderingAttachmentInfo attachmentInfo{
@@ -7543,15 +7564,15 @@ void Renderer::RenderGameUI(const vk::raii::CommandBuffer& cmd, const uint32_t f
 
     const vk::RenderingInfo renderingInfo{
         .renderArea = { .offset = { .x = 0, .y = 0 },
-                        .extent = { .width = static_cast<uint32_t>(s_Data->OutputSize.x),
-                                    .height = static_cast<uint32_t>(s_Data->OutputSize.y) } },
+                        .extent = { .width = static_cast<uint32_t>(packet.OutputSize.x),
+                                    .height = static_cast<uint32_t>(packet.OutputSize.y) } },
         .layerCount = 1,
         .colorAttachmentCount = 1,
         .pColorAttachments = &attachmentInfo
     };
 
     cmd.beginRendering(renderingInfo);
-    s_Data->UIRender.Render(cmd, frameIndex, drawData, s_Data->OutputSize);
+    s_Data->UIRender.Render(cmd, frameIndex, packet.UI, packet.OutputSize);
     cmd.endRendering();
     
     WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::GameUIPassEnd));
@@ -7695,29 +7716,25 @@ void Renderer::RenderMesh(const vk::raii::CommandBuffer& cmd, const Kerberos::Re
     }
 }
 
-void Renderer::AssignOmniShadowCasters(std::vector<GPULight>& lights,
-    const glm::mat4& view,
-    const glm::mat4& projection,
-    const glm::vec3& cameraPos)
+void Renderer::AssignOmniShadowCasters(RenderPacket& packet)
 {
     KBR_TRACY_FUNCTION();
     
-    s_Data->PointShadowCasters.clear();
-    s_Data->PointShadowCandidateCount = 0;
-    s_Data->LatestRenderStatistics.PointShadowCandidateCount = 0;
-    s_Data->LatestRenderStatistics.PointShadowCasterCount = 0;
+    packet.PointShadowCasters.clear();
+    packet.Statistics.PointShadowCandidateCount = 0;
+    packet.Statistics.PointShadowCasterCount = 0;
 
-    for (GPULight& light : lights)
+    for (GPULight& light : packet.Lights)
     {
         light.ShadowSlot = -1;
         light.ShadowNear = 0.05f;
         light.ShadowFar = 0.0f;
     }
 
-    const bool omniShadowsActive = s_Data->PointShadowsEnabled &&
-                                   s_Data->PointShadowMap.Enabled &&
-                                   !s_Data->UseRayQueryBasedShadows;
-    if (!omniShadowsActive)
+    packet.OmniShadowsActive = s_Data->PointShadowMap.Enabled &&
+                               packet.Settings.PointShadowsEnabled &&
+                               !packet.Settings.UseRayQueryBasedShadows;
+    if (!packet.OmniShadowsActive)
         return;
     
     struct Candidate
@@ -7726,18 +7743,16 @@ void Renderer::AssignOmniShadowCasters(std::vector<GPULight>& lights,
         float Score;
     };
     
-    const Frustum cameraFrustum = Frustum::CreateFromViewProjection(projection * view);
-    const uint32_t maxCasters = std::min(s_Data->PointShadowMaxCasters, PointShadowMap::MaxCasters);
+    const Frustum cameraFrustum = Frustum::CreateFromViewProjection(packet.CurrentProjection * packet.View);
+    const uint32_t maxCasters =
+        std::min(packet.Settings.PointShadowMaxCasters, PointShadowMap::MaxCasters);
     
     std::vector<Candidate> candidates;
-    candidates.reserve(lights.size());
+    candidates.reserve(packet.Lights.size());
     
-    for (size_t i = 0; i < lights.size(); ++i)
+    for (size_t i = 0; i < packet.Lights.size(); ++i)
     {
-        GPULight& light = lights[i];
-        light.ShadowSlot = -1;
-        light.ShadowNear = 0.05f;
-        light.ShadowFar = 0.0f;
+        GPULight& light = packet.Lights[i];
         
         if (light.Type != static_cast<uint32_t>(LightType::Point) ||
             light.Intensity <= 0.0f ||
@@ -7749,13 +7764,13 @@ void Renderer::AssignOmniShadowCasters(std::vector<GPULight>& lights,
         if (IsSphereOutsideFrustum(cameraFrustum, light.Position, light.Range))
             continue;
         
-        const glm::vec3 delta = light.Position - cameraPos;
+        const glm::vec3 delta = light.Position - packet.CameraPosition;
         const float distanceSquared = std::max(glm::dot(delta, delta), 1e-4f);
         const float score = light.Intensity * light.Range / distanceSquared;
         candidates.push_back({ .Index = i, .Score = score });
     }
     
-    s_Data->PointShadowCandidateCount = static_cast<uint32_t>(candidates.size());
+    packet.Statistics.PointShadowCandidateCount = static_cast<uint32_t>(candidates.size());
     
     std::ranges::sort(candidates, [](const Candidate& a, const Candidate& b) {
        if (a.Score != b.Score)
@@ -7764,11 +7779,11 @@ void Renderer::AssignOmniShadowCasters(std::vector<GPULight>& lights,
     });
     
     const size_t casterCount = std::min<size_t>(candidates.size(), maxCasters);
-    s_Data->PointShadowCasters.reserve(casterCount);
+    packet.PointShadowCasters.reserve(casterCount);
     
     for (size_t slot = 0; slot < casterCount; ++slot)
     {
-        GPULight& light = lights[candidates[slot].Index];
+        GPULight& light = packet.Lights[candidates[slot].Index];
         const float farValue = light.Range;
         const float nearValue = std::min(std::max(0.05f, farValue * 0.001f), farValue * 0.5f);
 
@@ -7776,7 +7791,7 @@ void Renderer::AssignOmniShadowCasters(std::vector<GPULight>& lights,
         light.ShadowNear = nearValue;
         light.ShadowFar = farValue;
 
-        s_Data->PointShadowCasters.push_back(
+        packet.PointShadowCasters.push_back(
             { .Position = light.Position,
               .Near = nearValue,
               .Far = farValue,
@@ -7784,9 +7799,8 @@ void Renderer::AssignOmniShadowCasters(std::vector<GPULight>& lights,
               .EntityID = light.ShadowCasterEntityID });
     }
     
-    s_Data->LatestRenderStatistics.PointShadowCandidateCount = s_Data->PointShadowCandidateCount;
-    s_Data->LatestRenderStatistics.PointShadowCasterCount = static_cast<uint32_t>(s_Data->PointShadowCasters.size());
-
+    packet.Statistics.PointShadowCasterCount =
+        static_cast<uint32_t>(packet.PointShadowCasters.size());
 }
 
 void Renderer::EnqueueDeferredAction(DeferredAction&& action)
