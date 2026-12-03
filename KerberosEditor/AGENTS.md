@@ -13,9 +13,11 @@ project/scene state, cameras, panels/windows, viewport state, selection, and
 editor UI lifecycle.
 
 The application loop polls events, updates layers, captures and builds the
-scene `RenderPacket` on the main thread, hands it to `RenderThread` for scene
-recording/submission, builds ImGui, then records/submits/presents the
-swapchain composite on the main thread and advances frames.
+scene `RenderPacket` on the main thread, hands it to `RenderThread`, builds
+ImGui, then hands the finished draw data to the render thread. The render
+thread records/submits the scene and owns main-swapchain acquire, composite,
+submit, and present; main handles platform windows, swapchain recreation, and
+frame-slot advancement.
 `EditorLayer::OnAttach`, `OnUpdate`, `OnImGuiRender`, and event handlers are
 the primary editor lifecycle points.
 

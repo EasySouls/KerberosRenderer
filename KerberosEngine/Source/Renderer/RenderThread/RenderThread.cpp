@@ -139,9 +139,42 @@ void RenderThread::Run(const std::stop_token& stopToken)
                 break;
             }
 
+            const uint32_t slot = packet->FrameSlot;
+
             m_Context.RecordSceneCommandBuffer(*packet);
             m_Context.SubmitScene(*packet);
-            m_PacketRing.MarkRecorded(packet->FrameSlot);
+            m_PacketRing.MarkRecorded(slot);
+
+            m_PacketRing.WaitUIReady(slot, stopToken);
+            if (stopToken.stop_requested() || m_PacketRing.IsAborted())
+                break;
+
+            m_Context.PaceBeforeAcquire(stopToken);
+            if (stopToken.stop_requested())
+                break;
+
+            const uint32_t imageIndex = m_Context.AcquireBackbuffer(stopToken);
+            if (imageIndex == VulkanContext::InvalidSwapchainImageIndex)
+            {
+                // Out of date. Keep the slot releasable, but make the next
+                // reuse wait on the scene submission.
+                m_Context.MarkSceneSubmittedWithoutComposite(slot);
+                m_PacketRing.MarkPresented(slot, m_Context.GetSceneValue(slot));
+                continue;
+            }
+
+            m_Context.RecordCompositeCommandBuffer(imageIndex);
+
+            if (!m_Context.SubmitComposite(imageIndex))
+            {
+                m_Context.MarkSceneSubmittedWithoutComposite(slot);
+                m_PacketRing.MarkPresented(slot, m_Context.GetSceneValue(slot));
+                throw std::runtime_error("Failed to submit composite command buffer");
+            }
+
+            const uint64_t compositeValue = m_Context.GetFramePendingValue(slot);
+            m_Context.Present(imageIndex);
+            m_PacketRing.MarkPresented(slot, compositeValue);
         }
 
         DrainCommands();

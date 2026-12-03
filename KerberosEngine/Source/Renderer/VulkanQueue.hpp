@@ -57,7 +57,7 @@ public:
      * Presents an image. Routes through the same mutex as Submit() because
      * vkQueuePresentKHR and vkQueueSubmit2 externally synchronize on VkQueue.
      */
-    [[nodiscard]] vk::Result Present(const vk::PresentInfoKHR& info);
+    [[nodiscard]] vk::Result Present(const vk::PresentInfoKHR& info) const;
     
     
     /**

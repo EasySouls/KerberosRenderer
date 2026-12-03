@@ -26,12 +26,13 @@ Relevant ownership is in `KerberosEngine/Source/Application.cpp`,
 ## Frame and thread model
 
 The main loop polls events, updates layers, builds the scene packet and ImGui,
-drains GPU upload jobs, and records/submits/presents the swapchain composite.
-Scene graph recording/submission runs on `RenderThread`; the main thread keeps
-acquire, composite, present, ImGui, the swapchain, and resource creation.
-`VulkanQueue` serializes submissions from both threads. Worker threads may
-enqueue main-thread functions and GPU upload jobs, but renderer state is only
-safe under the `s_FrameDataMutex` / packet-handoff rules below.
+and drains GPU upload jobs. `RenderThread` records/submits the scene graph and
+then owns acquire, composite, submit, and present for the main swapchain. Main
+keeps ImGui/NewFrame, platform-window presentation, resource creation, and
+swapchain recreation handling. `VulkanQueue` serializes submissions and present
+calls from both threads. Worker threads may enqueue main-thread functions and
+GPU upload jobs, but renderer state is only safe under the `s_FrameDataMutex` /
+packet-handoff rules below.
 
 Asset mesh loading is split across threads. `TaskPool` (asset import) parses
 artifacts and never calls Vulkan. `UploadService` owns one `TransferStream` and
@@ -62,12 +63,21 @@ instance data becomes packet-driven.
 `RenderThread` and `RenderPacketRing`
 (`Renderer/RenderThread/RenderThread.*`, `RenderPacketRing.*`) own the
 handoff. Main writes one slot per frame in flight, publishes it, builds ImGui,
-then waits for the slot to be recorded before recording and submitting the
-swapchain/ImGui composite. A slot is released only after its composite is
-submitted, which pins the packet's `Ref<Mesh>`/`Ref<Material>` until the GPU is
-done. `s_FrameDataMutex` serializes packet build, packet recording, and
+then marks the slot UI-ready. The render thread records/submits the scene,
+waits for UI readiness, acquires/composites/presents, and marks the slot
+presented; main releases the slot only after presentation. That handshake pins
+the packet's `Ref<Mesh>`/`Ref<Material>` and the ImGui draw data until they are
+consumed. `s_FrameDataMutex` serializes packet build, packet recording, and
 renderer resource mutations (`ResizeResources`, `RecompileShaders`, grass
 dirtying) because both threads touch `RendererData`.
+
+Presentation pacing is encapsulated in `Renderer/PresentPacing.*`. It selects
+`VK_KHR_present_id` + `VK_KHR_present_wait`, then
+`VK_KHR_swapchain_maintenance1` fences, then FIFO/timeline fallback, and
+handles present ids, fences, and swapchain-reset state. The main swapchain is
+owned by the render thread; out-of-date/suboptimal results only raise
+`VulkanContext::RequestSwapchainRecreate`, which main handles between frames.
+`KBR_PRESENT_PACING=none|fence|wait` forces a tier for validation.
 
 `RenderSettingsSnapshot` is the value copy that keeps recording independent of
 the `bool&`/`float&` editor getters; add new settings there instead of reading

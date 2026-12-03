@@ -9,11 +9,14 @@
 #include "Renderer/VulkanQueue.hpp"
 #include "Renderer/VirtualBufferPool.hpp"
 
+#include <atomic>
 #include <optional>
 #include <vector>
 #include <type_traits>
 #include <functional>
 #include <array>
+#include <limits>
+#include <stop_token>
 
 struct GLFWwindow;
 
@@ -21,6 +24,7 @@ namespace Kerberos
 {
     class PendingOwnershipTransfers;
     class DeferredReclaimer;
+    class PresentPacing;
     struct RenderPacket;
 
 	class VulkanContext final
@@ -42,22 +46,42 @@ namespace Kerberos
 
 	    /// Main thread: waits for the frame slot's previous composite, reclaims
 	    /// deferred resources, and starts a new virtual-buffer frame slot.
-	    void BeginSceneFrame();
+	    void BeginSceneFrame() const;
 
 	    /// Render thread: records the scene graph for a packet.
 	    void RecordSceneCommandBuffer(const RenderPacket& packet);
 	    /// Render thread: submits the recorded scene command buffer.
 	    uint64_t SubmitScene(const RenderPacket& packet);
 
-	    /// Main thread: acquires the next swapchain image. Returns
-	    /// std::numeric_limits<uint32_t>::max() when the swapchain is out of date.
-	    uint32_t AcquireBackbuffer();
-	    /// Main thread: records the swapchain/ImGui composite.
+	    static constexpr uint32_t InvalidSwapchainImageIndex =
+	        std::numeric_limits<uint32_t>::max();
+
+	    /// Render thread: waits for the pacing tier, then acquires the next
+	    /// swapchain image. Returns InvalidSwapchainImageIndex when out of date
+	    /// or when stop was requested.
+	    uint32_t AcquireBackbuffer(const std::stop_token& stopToken);
+	    /// Render thread: records the swapchain/ImGui composite.
 	    void RecordCompositeCommandBuffer(uint32_t imageIndex);
-	    /// Main thread: submits the composite and records its timeline value.
-	    uint64_t SubmitComposite(uint32_t imageIndex);
-	    /// Main thread: presents the image and advances the frame slot.
+	    /// Render thread: submits the composite and records its timeline value.
+	    bool SubmitComposite(uint32_t imageIndex);
+	    /// Render thread: presents the image. Does not advance the frame slot.
 	    void Present(uint32_t imageIndex);
+
+	    /// Render thread: paces before acquiring the next image.
+	    void PaceBeforeAcquire(const std::stop_token& stopToken) const;
+
+	    /// Main thread: ImGui platform-window presentation. Runs while the
+	    /// render thread is idle after WaitPresented().
+	    void PresentPlatformWindows();
+
+	    /// Main thread: handles an out-of-date/suboptimal swapchain between
+	    /// frames. Render-thread paths only raise the request flag.
+	    void HandleSwapchainRecreateOnMain();
+	    void RequestSwapchainRecreate();
+	    [[nodiscard]] bool IsSwapchainRecreateRequested() const;
+
+	    /// Main thread: advances to the next frame slot after presentation.
+	    void AdvanceFrame();
 
 	    [[nodiscard]] uint64_t GetSceneValue(uint32_t slot) const { return m_SceneValues[slot]; }
 	    [[nodiscard]] uint64_t GetFramePendingValue(uint32_t slot) const { return m_FramePendingValues[slot]; }
@@ -281,7 +305,7 @@ namespace Kerberos
 	    vk::Extent2D ChooseSwapExtent(const vk::SurfaceCapabilitiesKHR& capabilities) const;
 	    static bool HasStencilComponent(vk::Format format);
 	    static vk::SampleCountFlagBits GetMaxUsableSampleCount(const vk::raii::PhysicalDevice& physicalDevice);
-	    static std::vector<char const*> GetRequiredExtensions();
+	    std::vector<char const*> GetRequiredExtensions();
 
         static QueueSelection SelectQueues(const vk::raii::PhysicalDevice& physicalDevice, const vk::raii::SurfaceKHR& surface);
 
@@ -292,6 +316,7 @@ namespace Kerberos
 	    vk::raii::DebugUtilsMessengerEXT m_DebugMessenger = nullptr;
 
 	    std::vector<const char*> m_ActiveDeviceExtensions;
+	    bool m_SurfaceMaintenance1Enabled = false;
 
 	    vk::raii::PhysicalDevice m_PhysicalDevice = nullptr;
 	    std::string m_PhysicalDeviceName;
@@ -305,10 +330,14 @@ namespace Kerberos
             vk::PhysicalDeviceRayQueryFeaturesKHR,
             vk::PhysicalDeviceDescriptorBufferFeaturesEXT,
             vk::PhysicalDeviceMeshShaderFeaturesEXT,
-            vk::PhysicalDeviceShaderObjectFeaturesEXT> m_SupportedFeatures;
+            vk::PhysicalDeviceShaderObjectFeaturesEXT,
+            vk::PhysicalDevicePresentIdFeaturesKHR,
+            vk::PhysicalDevicePresentWaitFeaturesKHR,
+            vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR> m_SupportedFeatures;
 	    
 	    vk::raii::Device m_Device = nullptr;
-	    
+	    Owner<PresentPacing> m_PresentPacing;
+
 	    mutable VulkanQueue m_GraphicsQueue{};
 		mutable VulkanQueue m_PresentQueue{};
 		mutable VulkanQueue m_ComputeQueue{};
@@ -365,7 +394,7 @@ namespace Kerberos
 		std::vector<vk::raii::Semaphore> m_PresentCompleteSemaphores;
 		std::vector<vk::raii::Semaphore> m_RenderFinishedSemaphores;
 
-		bool m_FramebufferResized = false;
+		std::atomic<bool> m_SwapchainRecreateRequested{ false };
 
 		uint32_t m_FrameIndex = 0;
 		uint32_t m_CurrentImageIndex = 0;

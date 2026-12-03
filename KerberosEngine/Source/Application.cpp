@@ -27,7 +27,6 @@
 #include <stdexcept>
 #include <iostream>
 #include <filesystem>
-#include <limits>
 
 #include "imgui.h"
 
@@ -371,6 +370,10 @@ namespace Kerberos
 				}
 			}
 
+		    // A resize or out-of-date result from the previous frame is handled
+		    // here, while the render thread is idle between packets.
+		    m_VulkanContext->HandleSwapchainRecreateOnMain();
+
 		    const uint32_t slot = m_VulkanContext->GetCurrentFrameIndex();
 
 		    // Slot wait and per-frame resource updates on the main thread.
@@ -397,26 +400,23 @@ namespace Kerberos
 				m_VulkanContext->RenderImGui();
 			}
 
-		    // Wait only for the render thread to have submitted the scene, not for
-		    // the GPU. Recording overlaps the UI build above.
+		    // The scene recording overlaps the UI build above. Once both are
+		    // done, the render thread owns acquire/composite/present.
 		    m_Packets->WaitRecorded(slot, m_RenderThread->GetStopToken());
 		    m_RenderThread->RethrowIfFailed();
 
-		    const uint32_t imageIndex = m_VulkanContext->AcquireBackbuffer();
-		    if (imageIndex == std::numeric_limits<uint32_t>::max())
-		    {
-		        // Swapchain recreation happened, keep the packet slot releasable
-		        // and make the next reuse wait on the scene submission.
-		        m_VulkanContext->MarkSceneSubmittedWithoutComposite(slot);
-		        m_Packets->MarkCompositeSubmitted(slot, m_VulkanContext->GetSceneValue(slot));
-		    }
-		    else
-		    {
-		        m_VulkanContext->RecordCompositeCommandBuffer(imageIndex);
-		        const uint64_t compositeValue = m_VulkanContext->SubmitComposite(imageIndex);
-		        m_Packets->MarkCompositeSubmitted(slot, compositeValue);
-		        m_VulkanContext->Present(imageIndex);
-		    }
+		    m_Packets->MarkUIReady(slot);
+		    m_Packets->WaitPresented(slot, m_RenderThread->GetStopToken());
+		    m_RenderThread->RethrowIfFailed();
+
+		    if (m_Packets->IsAborted() || m_RenderThread->GetStopToken().stop_requested())
+		        break;
+
+		    m_VulkanContext->PresentPlatformWindows();
+		    m_VulkanContext->HandleSwapchainRecreateOnMain();
+
+		    m_Packets->MarkCompositeSubmitted(slot, m_Packets->CompositeValue(slot));
+		    m_VulkanContext->AdvanceFrame();
 
 			Profiling::FrameMetrics::EndFrame();
 			KBR_TRACY_FRAME_MARK();

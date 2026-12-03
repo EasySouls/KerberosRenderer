@@ -7,6 +7,7 @@
 #include "Renderer/Renderer.hpp"
 #include "Renderer/RenderThread/RenderPacket.hpp"
 #include "Renderer/RenderThread/RenderThread.hpp"
+#include "Renderer/PresentPacing.hpp"
 #include "Renderer/DeferredReclaimer.hpp"
 #include "Renderer/Threading/PendingOwnershipTransfers.hpp"
 #include "Profiling/Profilers.hpp"
@@ -62,6 +63,10 @@ static constexpr std::array optionalDeviceExtensions = {
 	vk::KHRBufferDeviceAddressExtensionName,
 	vk::KHRDeferredHostOperationsExtensionName,
 	vk::KHRRayQueryExtensionName,
+	// Optional present pacing
+	vk::KHRPresentIdExtensionName,
+	vk::KHRPresentWaitExtensionName,
+	vk::KHRSwapchainMaintenance1ExtensionName,
 #ifdef KBR_DEBUG
 	vk::KHRShaderNonSemanticInfoExtensionName,
 	vk::GOOGLEHlslFunctionality1ExtensionName,
@@ -355,12 +360,13 @@ namespace Kerberos
 		ImGui::Render();
 	}
 
-	void VulkanContext::BeginSceneFrame()
-	{
+	void VulkanContext::BeginSceneFrame() const
+    {
 		KBR_TRACY_FUNCTION();
 
 		const uint32_t slot = m_FrameIndex;
 		m_GraphicsQueue.WaitFor(m_FramePendingValues[slot]);
+		m_PresentPacing->WaitForSlot(slot);
 		m_DeferredReclaimer->Collect(*this);
 		m_VirtualBufferPool->BeginFrameSlot(slot);
 	}
@@ -430,39 +436,46 @@ namespace Kerberos
 		return sceneValue;
 	}
 
-	uint32_t VulkanContext::AcquireBackbuffer()
+	uint32_t VulkanContext::AcquireBackbuffer(const std::stop_token& stopToken)
 	{
 		KBR_TRACY_FUNCTION();
-		KBRAssert(!RenderThread::IsRenderThread(), "Acquire must run on the main thread");
+		KBRAssert(RenderThread::IsRenderThread(), "Acquire must run on the render thread");
 
-		uint32_t imageIndex = 0;
+        for (;;)
 		{
-			KBR_FRAME_SCOPE(Profiling::FrameScope::VkAcquire);
+            if (stopToken.stop_requested())
+				return InvalidSwapchainImageIndex;
+            
+            constexpr uint64_t acquireTimeoutNanoseconds = 100'000'000ull; // 100 ms
+
 			const auto [result, acquiredImageIndex] = m_SwapChain.acquireNextImage(
-				std::numeric_limits<uint64_t>::max(),
+				acquireTimeoutNanoseconds,
 				*m_PresentCompleteSemaphores[m_FrameIndex],
 				nullptr);
 
-			if (result == vk::Result::eErrorOutOfDateKHR)
+			if (result == vk::Result::eSuccess || result == vk::Result::eSuboptimalKHR)
 			{
-				RecreateSwapchain();
-				return std::numeric_limits<uint32_t>::max();
+				m_CurrentImageIndex = acquiredImageIndex;
+				return acquiredImageIndex;
 			}
 
-			if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR)
-				throw std::runtime_error("failed to acquire swap chain image!");
+			if (result == vk::Result::eTimeout)
+				continue;
 
-			imageIndex = acquiredImageIndex;
+			if (result == vk::Result::eErrorOutOfDateKHR)
+			{
+				RequestSwapchainRecreate();
+				return InvalidSwapchainImageIndex;
+			}
+
+			throw std::runtime_error("failed to acquire swap chain image!");
 		}
-
-		m_CurrentImageIndex = imageIndex;
-		return imageIndex;
 	}
 
 	void VulkanContext::RecordCompositeCommandBuffer(const uint32_t imageIndex)
 	{
 		KBR_TRACY_FUNCTION();
-		KBRAssert(!RenderThread::IsRenderThread(), "Composite recording must run on the main thread");
+		KBRAssert(RenderThread::IsRenderThread(), "Composite recording must run on the render thread");
 
 		vk::raii::CommandBuffer& cmd = m_CompositeCommandBuffers[m_FrameIndex];
 		cmd.reset();
@@ -566,10 +579,10 @@ namespace Kerberos
 		cmd.end();
 	}
 
-	uint64_t VulkanContext::SubmitComposite(const uint32_t imageIndex)
+	bool VulkanContext::SubmitComposite(const uint32_t imageIndex)
 	{
 		KBR_TRACY_FUNCTION();
-		KBRAssert(!RenderThread::IsRenderThread(), "Composite submission must run on the main thread");
+		KBRAssert(RenderThread::IsRenderThread(), "Composite submission must run on the render thread");
 
 		const std::array<vk::CommandBufferSubmitInfo, 1> commands{
 			vk::CommandBufferSubmitInfo{ .commandBuffer = *m_CompositeCommandBuffers[m_FrameIndex] }
@@ -596,7 +609,7 @@ namespace Kerberos
 		m_FrameCount++;
 
 		m_MemoryBudget.UpdateMemoryBudgetInfo();
-		return compositeValue;
+		return true;
 	}
 
 	void VulkanContext::MarkSceneSubmittedWithoutComposite(const uint32_t slot)
@@ -605,19 +618,19 @@ namespace Kerberos
 		m_FramePendingValues[slot] = m_SceneValues[slot];
 	}
 
+	void VulkanContext::PaceBeforeAcquire(const std::stop_token& stopToken) const
+    {
+		KBR_TRACY_FUNCTION();
+		KBRAssert(RenderThread::IsRenderThread(), "Present pacing must run on the render thread");
+		m_PresentPacing->PaceBeforeAcquire(stopToken);
+	}
+
 	void VulkanContext::Present(const uint32_t imageIndex)
 	{
 		KBR_TRACY_FUNCTION();
-		KBRAssert(!RenderThread::IsRenderThread(), "Present must run on the main thread");
+		KBRAssert(RenderThread::IsRenderThread(), "Present must run on the render thread");
 
-		const ImGuiIO& io = ImGui::GetIO();
-		if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
-		{
-			ImGui::UpdatePlatformWindows();
-			ImGui::RenderPlatformWindowsDefault();
-		}
-
-		const vk::PresentInfoKHR presentInfo{
+		vk::PresentInfoKHR presentInfo{
 			.waitSemaphoreCount = 1,
 			.pWaitSemaphores = &*m_RenderFinishedSemaphores[imageIndex],
 			.swapchainCount = 1,
@@ -625,24 +638,64 @@ namespace Kerberos
 			.pImageIndices = &imageIndex
 		};
 
+		m_PresentPacing->PreparePresent(presentInfo, m_FrameIndex);
+
 		try
 		{
 			const vk::Result result = m_PresentQueue.Present(presentInfo);
-			if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR || m_FramebufferResized)
+			if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR)
 			{
-				m_FramebufferResized = false;
-				RecreateSwapchain();
+				m_PresentPacing->OnPresentFailed(m_FrameIndex);
+				RequestSwapchainRecreate();
 			}
 			else if (result != vk::Result::eSuccess)
 			{
+				m_PresentPacing->OnPresentFailed(m_FrameIndex);
 				throw std::runtime_error("failed to present swap chain image!");
 			}
 		}
 		catch (const vk::OutOfDateKHRError&)
 		{
-			RecreateSwapchain();
+			m_PresentPacing->OnPresentFailed(m_FrameIndex);
+			RequestSwapchainRecreate();
 		}
+	}
 
+	void VulkanContext::PresentPlatformWindows()
+	{
+		KBR_TRACY_FUNCTION();
+		KBRAssert(!RenderThread::IsRenderThread(), "Platform windows must present on the main thread");
+
+		const ImGuiIO& io = ImGui::GetIO();
+		if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+		{
+			ImGui::UpdatePlatformWindows();
+			ImGui::RenderPlatformWindowsDefault();
+		}
+	}
+
+	void VulkanContext::RequestSwapchainRecreate()
+	{
+		m_SwapchainRecreateRequested.store(true, std::memory_order_release);
+	}
+
+	bool VulkanContext::IsSwapchainRecreateRequested() const
+	{
+		return m_SwapchainRecreateRequested.load(std::memory_order_acquire);
+	}
+
+	void VulkanContext::HandleSwapchainRecreateOnMain()
+	{
+		KBR_TRACY_FUNCTION();
+		KBRAssert(!RenderThread::IsRenderThread(), "Swapchain recreation must run on the main thread");
+
+		if (m_SwapchainRecreateRequested.exchange(false, std::memory_order_acq_rel))
+			RecreateSwapchain();
+	}
+
+	void VulkanContext::AdvanceFrame()
+	{
+		KBRAssert(!RenderThread::IsRenderThread(), "Frame advancement must run on the main thread");
 		m_FrameIndex = (m_FrameIndex + 1) % VulkanContext::MaxFramesInFlight;
 	}
 
@@ -1149,7 +1202,7 @@ namespace Kerberos
 
     void VulkanContext::FramebufferResized(uint32_t /*width*/, uint32_t /*height*/)
 	{
-		m_FramebufferResized = true;
+		RequestSwapchainRecreate();
 	}
 
 	void VulkanContext::CreateInstance()
@@ -1328,6 +1381,12 @@ namespace Kerberos
 
 			for (const auto& optExt : optionalDeviceExtensions)
 			{
+				if (optExt == vk::KHRSwapchainMaintenance1ExtensionName &&
+				    !m_SurfaceMaintenance1Enabled)
+				{
+					continue;
+				}
+
 				auto it = std::ranges::find_if(availableExtensions, [&optExt](const auto& ext)
 					{
 						return strcmp(ext.extensionName, optExt) == 0;
@@ -1351,7 +1410,10 @@ namespace Kerberos
 				vk::PhysicalDeviceRayQueryFeaturesKHR,
 				vk::PhysicalDeviceDescriptorBufferFeaturesEXT,
 				vk::PhysicalDeviceMeshShaderFeaturesEXT,
-				vk::PhysicalDeviceShaderObjectFeaturesEXT>();
+				vk::PhysicalDeviceShaderObjectFeaturesEXT,
+				vk::PhysicalDevicePresentIdFeaturesKHR,
+				vk::PhysicalDevicePresentWaitFeaturesKHR,
+				vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR>();
 
 			return;
 		}
@@ -1368,6 +1430,21 @@ namespace Kerberos
 
 		if (enableValidationLayers) {
 			extensions.push_back(vk::EXTDebugUtilsExtensionName);
+		}
+
+		const auto availableInstanceExtensions = m_Context.enumerateInstanceExtensionProperties();
+		const auto surfaceMaintenance1 = std::ranges::find_if(
+			availableInstanceExtensions,
+			[](const vk::ExtensionProperties& extension)
+			{
+				return std::strcmp(extension.extensionName,
+				                   vk::KHRSurfaceMaintenance1ExtensionName) == 0;
+			});
+
+		if (surfaceMaintenance1 != availableInstanceExtensions.end())
+		{
+			extensions.push_back(vk::KHRSurfaceMaintenance1ExtensionName);
+			m_SurfaceMaintenance1Enabled = true;
 		}
 
 		return extensions;
@@ -1737,6 +1814,18 @@ namespace Kerberos
 		 {
 			 featureChain.unlink<vk::PhysicalDeviceRayQueryFeaturesKHR>();
 		 }
+		 if (!IsExtensionActive(vk::KHRPresentIdExtensionName))
+		 {
+			 featureChain.unlink<vk::PhysicalDevicePresentIdFeaturesKHR>();
+		 }
+		 if (!IsExtensionActive(vk::KHRPresentWaitExtensionName))
+		 {
+			 featureChain.unlink<vk::PhysicalDevicePresentWaitFeaturesKHR>();
+		 }
+		 if (!IsExtensionActive(vk::KHRSwapchainMaintenance1ExtensionName))
+		 {
+			 featureChain.unlink<vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR>();
+		 }
 	
 		 const vk::DeviceCreateInfo deviceCreateInfo{
 			 .pNext = &featureChain.get<vk::PhysicalDeviceFeatures2>(),
@@ -1786,6 +1875,23 @@ namespace Kerberos
              m_QueueSelection.AsyncCompute, m_QueueSelection.SeparateCompute,
              m_QueueSelection.Transfer.FamilyIndex, m_QueueSelection.Transfer.QueueIndex,
              m_QueueSelection.SeparateTransfer, m_QueueSelection.DedicatedTransfer);
+
+	     const PresentPacing::Capabilities presentPacingCapabilities{
+	         .PresentId = IsExtensionActive(vk::KHRPresentIdExtensionName) &&
+	                      m_SupportedFeatures.get<vk::PhysicalDevicePresentIdFeaturesKHR>().presentId,
+	         .PresentWait = IsExtensionActive(vk::KHRPresentWaitExtensionName) &&
+	                        m_SupportedFeatures.get<vk::PhysicalDevicePresentWaitFeaturesKHR>().presentWait,
+	         .SwapchainMaintenance1 =
+	             IsExtensionActive(vk::KHRSwapchainMaintenance1ExtensionName) &&
+	             m_SupportedFeatures.get<vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR>()
+	                 .swapchainMaintenance1
+	     };
+
+	     m_PresentPacing = CreateOwner<PresentPacing>(
+	         m_Device,
+	         MaxFramesInFlight,
+	         presentPacingCapabilities,
+	         PresentPacing::ForcedModeFromEnvironment());
 	 }
 
 	void VulkanContext::CreateAllocator()
@@ -1896,6 +2002,9 @@ namespace Kerberos
 		m_SwapChainExtent = extent;
 
 		m_SwapChainImages = m_SwapChain.getImages();
+
+		if (m_PresentPacing)
+			m_PresentPacing->SetSwapchain(*m_SwapChain);
 
 		Log::CoreInfo("Swapchain created with {} images, format: {}, extent: {}x{}, present mode: {}",
                       m_SwapChainImages.size(),
@@ -2046,21 +2155,26 @@ namespace Kerberos
 			glfwWaitEvents();
 		}
 
+		if (m_PresentPacing)
+			m_PresentPacing->WaitForAllPresented();
+
 		m_Device.waitIdle();
 
 		CleanupSwapChain();
 
 		CreateSwapChain();
 		CreateSwapChainImageViews();
+
+		m_SwapchainRecreateRequested.store(false, std::memory_order_release);
 	    
-		if (m_RenderFinishedSemaphores.size() != m_SwapChainImages.size())
+		// A failed/suboptimal present may leave a binary semaphore in an
+		// unknown state. Recreate them on every swapchain rebuild rather than
+		// only when the image count changes.
+		m_RenderFinishedSemaphores.clear();
+		m_RenderFinishedSemaphores.reserve(m_SwapChainImages.size());
+		for (size_t i = 0; i < m_SwapChainImages.size(); ++i)
 		{
-			m_RenderFinishedSemaphores.clear();
-			m_RenderFinishedSemaphores.reserve(m_SwapChainImages.size());
-			for (size_t i = 0; i < m_SwapChainImages.size(); ++i)
-			{
-				m_RenderFinishedSemaphores.emplace_back(m_Device, vk::SemaphoreCreateInfo());
-			}
+			m_RenderFinishedSemaphores.emplace_back(m_Device, vk::SemaphoreCreateInfo());
 		}
 
 		CreateColorResources();

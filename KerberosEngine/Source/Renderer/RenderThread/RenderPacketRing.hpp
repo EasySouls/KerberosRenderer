@@ -22,10 +22,12 @@ class RenderPacketRing final
 public:
     enum class State : uint8_t
     {
-        Free,
-        Published,
-        Recording,
-        Recorded,
+        Free,       // Slot is available for writing
+        Published,  // Main thread has finished writing, waiting for render thread to acquire
+        Recording,  // Render thread owns the packet and is recording it
+        Recorded,   // Scene submitted, waiting for UI draw data
+        UIReady,    // Main thread has finished ImGui::Render()
+        Presented,  // Render thread presented, waiting for main to release the slot
     };
 
     explicit RenderPacketRing(uint32_t slotCount);
@@ -60,6 +62,16 @@ public:
 
     [[nodiscard]] uint64_t CompositeValue(uint32_t slot) const;
 
+    /// Main thread: the current ImGui draw data is complete and may be recorded.
+    void MarkUIReady(uint32_t slot);
+    /// Render thread: waits until main has finished ImGui::Render().
+    void WaitUIReady(uint32_t slot, const std::stop_token& stopToken = {});
+
+    /// Render thread: presentation is complete for this slot.
+    void MarkPresented(uint32_t slot, uint64_t compositeValue);
+    /// Main thread: waits until the render thread has presented the slot.
+    void WaitPresented(uint32_t slot, const std::stop_token& stopToken = {});
+
     /// Wakes every waiter. Used when the render thread stops or fails.
     void Abort();
     [[nodiscard]] bool IsAborted() const;
@@ -74,7 +86,7 @@ private:
 
     Slot& GetSlot(uint32_t slot);
     const Slot& GetSlot(uint32_t slot) const;
-    
+
 private:
     std::vector<Slot> m_Slots;
     uint32_t m_NextToRecord = 0;
@@ -84,6 +96,8 @@ private:
     mutable std::mutex m_Mutex;
     std::condition_variable_any m_Published;
     std::condition_variable_any m_Recorded;
+    std::condition_variable_any m_UiReady;
+    std::condition_variable_any m_Presented;
     std::condition_variable_any m_Free;
 };
 

@@ -93,7 +93,7 @@ uint64_t VulkanQueue::Submit(std::span<const vk::CommandBufferSubmitInfo> comman
     return signalValue;
 }
 
-vk::Result VulkanQueue::Present(const vk::PresentInfoKHR& info)
+vk::Result VulkanQueue::Present(const vk::PresentInfoKHR& info) const
 {
     KBR_TRACY_FUNCTION();
 

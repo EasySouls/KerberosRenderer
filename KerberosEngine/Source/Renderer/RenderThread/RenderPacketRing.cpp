@@ -106,7 +106,11 @@ void RenderPacketRing::Wake()
         m_Woken = true;
     }
 
+    // The render thread may be waiting in Acquire(), WaitUIReady(), or
+    // WaitPresented() when a command is posted.
     m_Published.notify_all();
+    m_UiReady.notify_all();
+    m_Presented.notify_all();
 }
 
 void RenderPacketRing::MarkRecorded(const uint32_t slot)
@@ -135,7 +139,7 @@ void RenderPacketRing::MarkCompositeSubmitted(const uint32_t slot, const uint64_
     {
         std::scoped_lock lock{ m_Mutex };
         Slot& target = GetSlot(slot);
-        KBRAssert(target.CurrentState == State::Recorded, "RenderPacketRing slot {} has not been recorded", slot);
+        KBRAssert(target.CurrentState == State::Presented, "RenderPacketRing slot {} has not been presented", slot);
         target.CompositeValue = compositeValue;
         target.CurrentState = State::Free;
     }
@@ -149,6 +153,51 @@ uint64_t RenderPacketRing::CompositeValue(const uint32_t slot) const
     return GetSlot(slot).CompositeValue;
 }
 
+void RenderPacketRing::MarkUIReady(const uint32_t slot)
+{
+    {
+        std::scoped_lock lock{ m_Mutex };
+        Slot& target = GetSlot(slot);
+        KBRAssert(target.CurrentState == State::Recorded,
+                  "RenderPacketRing slot {} is not waiting for UI draw data", slot);
+        target.CurrentState = State::UIReady;
+    }
+
+    m_UiReady.notify_all();
+}
+
+void RenderPacketRing::WaitUIReady(const uint32_t slot, const std::stop_token& stopToken)
+{
+    std::unique_lock lock{ m_Mutex };
+    m_UiReady.wait(lock, stopToken, [&]
+    {
+        return m_Aborted || GetSlot(slot).CurrentState == State::UIReady;
+    });
+}
+
+void RenderPacketRing::MarkPresented(const uint32_t slot, const uint64_t compositeValue)
+{
+    {
+        std::scoped_lock lock{ m_Mutex };
+        Slot& target = GetSlot(slot);
+        KBRAssert(target.CurrentState == State::UIReady,
+                  "RenderPacketRing slot {} is not ready for presentation", slot);
+        target.CompositeValue = compositeValue;
+        target.CurrentState = State::Presented;
+    }
+
+    m_Presented.notify_all();
+}
+
+void RenderPacketRing::WaitPresented(const uint32_t slot, const std::stop_token& stopToken)
+{
+    std::unique_lock lock{ m_Mutex };
+    m_Presented.wait(lock, stopToken, [&]
+    {
+        return m_Aborted || GetSlot(slot).CurrentState == State::Presented;
+    });
+}
+
 void RenderPacketRing::Abort()
 {
     {
@@ -158,6 +207,8 @@ void RenderPacketRing::Abort()
 
     m_Published.notify_all();
     m_Recorded.notify_all();
+    m_UiReady.notify_all();
+    m_Presented.notify_all();
     m_Free.notify_all();
 }
 
