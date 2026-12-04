@@ -351,8 +351,6 @@ namespace Kerberos
 		ImGui::NewFrame();
 
 		ImGuizmo::BeginFrame();
-
-		ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
 	}
 
 	void VulkanContext::RenderImGui()

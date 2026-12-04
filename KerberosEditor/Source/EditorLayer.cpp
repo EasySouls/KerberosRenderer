@@ -28,6 +28,7 @@
 #include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <imgui/imgui.h>
+#include <imgui/imgui_internal.h>
 #include <ImGuizmo/src/ImGuizmo.h>
 
 #include <limits>
@@ -145,6 +146,70 @@ Thumbs.db
 
 			std::ofstream file(projectDirectory / ".gitignore");
 			file << gitignoreTemplate;
+		}
+
+		/// Builds the editor's default dock layout. This runs when the saved
+		/// layout does not contain the editor's panels (first launch, or an
+		/// imgui.ini written by an older editor layout), so panel placement does
+		/// not rely on ini contents.
+		void BuildDefaultDockLayout(const ImGuiID dockspaceId)
+		{
+			const ImGuiViewport* viewport = ImGui::GetMainViewport();
+
+			ImGui::DockBuilderRemoveNode(dockspaceId);
+			ImGui::DockBuilderAddNode(dockspaceId, ImGuiDockNodeFlags_DockSpace);
+			ImGui::DockBuilderSetNodeSize(dockspaceId, viewport->WorkSize);
+
+			/// The toolbar is a dedicated strip above the viewport. Its height is
+			/// derived from the same 5% control size it draws for the transport
+			/// buttons, plus the tab bar, so the buttons never get clipped.
+			const float buttonSize = ImClamp(viewport->WorkSize.y * 0.05f, 24.0f, 72.0f);
+			const float toolbarHeight = buttonSize + ImGui::GetFrameHeight() + 10.0f;
+			const float toolbarRatio = toolbarHeight / viewport->WorkSize.y;
+
+			ImGuiID center = dockspaceId;
+			ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.26f, nullptr, &center);
+			const ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.20f, nullptr, &center);
+			const ImGuiID toolbar = ImGui::DockBuilderSplitNode(center, ImGuiDir_Up, toolbarRatio, nullptr, &center);
+			const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.25f, nullptr, &center);
+			const ImGuiID leftBottom = ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.30f, nullptr, &left);
+
+			ImGui::DockBuilderDockWindow("Toolbar", toolbar);
+			ImGui::DockBuilderDockWindow("Hierarchy", left);
+			ImGui::DockBuilderDockWindow("Properties", leftBottom);
+			ImGui::DockBuilderDockWindow("Assets", bottom);
+			ImGui::DockBuilderDockWindow("Console", bottom);
+			ImGui::DockBuilderDockWindow("Debug", right);
+			ImGui::DockBuilderDockWindow("Viewport", center);
+			ImGui::DockBuilderFinish(dockspaceId);
+		}
+
+		/// Returns true when every editor panel is docked under the given
+		/// dockspace. Layouts saved by an older editor (for example the removed
+		/// viewport-wide dockspace) fail this test and are rebuilt.
+		bool HasEditorDockLayout(const ImGuiID dockspaceId)
+		{
+			static constexpr const char* panels[] = {
+				"Toolbar", "Hierarchy", "Properties", "Assets", "Console", "Debug", "Viewport"
+			};
+
+			for (const char* panel : panels)
+			{
+				const ImGuiWindowSettings* settings = ImGui::FindWindowSettingsByID(ImHashStr(panel));
+				if (settings == nullptr || settings->DockId == 0)
+					return false;
+
+				const ImGuiDockNode* node = ImGui::DockBuilderGetNode(settings->DockId);
+				if (node == nullptr)
+					return false;
+
+				while (node->ParentNode)
+					node = node->ParentNode;
+				if (node->ID != dockspaceId)
+					return false;
+			}
+
+			return true;
 		}
 	}
 
@@ -414,6 +479,7 @@ Thumbs.db
 
 		static bool dockspaceOpen = true;
 		static ImGuiDockNodeFlags dockspaceFlags = ImGuiDockNodeFlags_None;
+		static bool layoutBuilt = false;
 
 		ImGuiWindowFlags windowFlags = ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoDocking;
 
@@ -447,6 +513,16 @@ Thumbs.db
 		{
 			const ImGuiID dockspaceId = ImGui::GetID("MyDockspace");
 			ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f), dockspaceFlags);
+
+			/// The menu bar is part of this dockspace window, so the panels must
+			/// live in this dockspace rather than a second viewport-wide one.
+			/// Build a default layout when the saved one is missing or stale.
+			if (!layoutBuilt)
+			{
+				layoutBuilt = true;
+				if (!HasEditorDockLayout(dockspaceId))
+					BuildDefaultDockLayout(dockspaceId);
+			}
 		}
 
 		DrawMenuBar();
@@ -474,7 +550,7 @@ Thumbs.db
 
 		DrawDebugWindow();
 
-		DrawUIToolbar();
+		DrawToolbar();
 
 		m_NotificationManager.RenderNotifications();
 
@@ -1258,129 +1334,101 @@ Thumbs.db
 			}));
 	}
 
-	void EditorLayer::DrawUIToolbar()
+	void EditorLayer::DrawToolbar()
 	{
 		KBR_TRACY_FUNCTION();
 
-		constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+		constexpr float margin = 8.0f;
+		constexpr float spacing = 4.0f;
+		constexpr float framePadding = 6.0f;
 
-		const auto &colors = ImGui::GetStyle().Colors;
-		const auto &buttonHovered = colors[ImGuiCol_ButtonHovered];
-		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(buttonHovered.x, buttonHovered.y, buttonHovered.z, 0.5f));
-		const auto &buttonActive = colors[ImGuiCol_ButtonActive];
-		ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(buttonActive.x, buttonActive.y, buttonActive.z, 0.5f));
+		/// Square controls sized relative to the editor height so the glyphs stay
+		/// legible at any window size, clamped for very small or large windows.
+		const float buttonSize = ImClamp(ImGui::GetMainViewport()->Size.y * 0.05f, 24.0f, 72.0f);
+		const float imageSize = ImMax(buttonSize - framePadding * 2.0f, 8.0f);
 
+		constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoScrollbar |
+			ImGuiWindowFlags_NoScrollWithMouse;
+
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(margin, 4.0f));
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(framePadding, framePadding));
 		ImGui::Begin("Toolbar", nullptr, flags);
 
-		const float size = ImGui::GetWindowHeight() - 4.0f;
+		const float contentY = ImGui::GetCursorPosY();
+
+		const auto iconButton = [&](const char *id, const EditorIcon icon, const bool active,
+		                            const char *tooltip) -> bool
+		{
+			const bool pressed = EditorIcons::ImageButton(id, icon, imageSize, active);
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("%s", tooltip);
+			return pressed;
+		};
+
+		/// Gizmo mode controls sit on the left side of the toolbar.
+		const bool gizmosAvailable = m_SceneState == SceneState::Edit || m_SceneState == SceneState::Simulate;
+		if (gizmosAvailable)
+		{
+			const auto gizmoButton = [&](const char *id, const EditorIcon icon, const GizmoType type,
+			                             const char *tooltip)
+			{
+				if (iconButton(id, icon, m_GizmoType == type, tooltip))
+					m_GizmoType = type;
+				ImGui::SameLine(0.0f, spacing);
+			};
+
+			gizmoButton("##ToolbarSelectGizmo", EditorIcon::GizmoSelect, GizmoType::None, "Select (Q)");
+			gizmoButton("##ToolbarTranslateGizmo", EditorIcon::GizmoTranslate, GizmoType::Translate, "Translate (W)");
+			gizmoButton("##ToolbarScaleGizmo", EditorIcon::GizmoScale, GizmoType::Scale, "Scale (E)");
+			gizmoButton("##ToolbarRotateGizmo", EditorIcon::GizmoRotate, GizmoType::Rotate, "Rotate (R)");
+		}
+
+		// Transport controls are centred in the toolbar.
+		constexpr int transportCount = 2;
+		const float transportWidth = transportCount * buttonSize + (transportCount - 1) * spacing;
+		float x = ImMax(margin, (ImGui::GetWindowSize().x - transportWidth) * 0.5f);
+
+		const auto transportButton = [&](const char *id, const EditorIcon icon, const char *tooltip) -> bool
+		{
+			ImGui::SetCursorPos(ImVec2(x, contentY));
+			const bool pressed = iconButton(id, icon, false, tooltip);
+			x += buttonSize + spacing;
+			return pressed;
+		};
 
 		if (m_SceneState == SceneState::Edit)
 		{
-			constexpr int columns = 6;
-			ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(2.0f, 2.0f));
-			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 2.0f));
-			constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_Resizable;
-			ImGui::BeginTable("##ToolbarButtonTable", columns, tableFlags, ImVec2(ImGui::GetWindowWidth(), size));
-			ImGui::PopStyleVar(2);
-
-			const auto gizmoButton = [&](const char* id, const EditorIcon icon, const GizmoType type,
-			                             const char* tooltip)
-			{
-				ImGui::TableNextColumn();
-				if (EditorIcons::ImageButton(id, icon, size, m_GizmoType == type))
-					m_GizmoType = type;
-				if (ImGui::IsItemHovered())
-					ImGui::SetTooltip("%s", tooltip);
-			};
-
-			gizmoButton("SelectGizmoButton", EditorIcon::GizmoSelect, GizmoType::None, "Select (Q)");
-			gizmoButton("TranslateGizmoButton", EditorIcon::GizmoTranslate, GizmoType::Translate, "Translate (W)");
-			gizmoButton("ScaleGizmoButton", EditorIcon::GizmoScale, GizmoType::Scale, "Scale (E)");
-			gizmoButton("RotateGizmoButton", EditorIcon::GizmoRotate, GizmoType::Rotate, "Rotate (R)");
-
-			ImGui::TableNextColumn();
-
-			if (EditorIcons::ImageButton("PlayButton", EditorIcon::TransportPlay, size))
-			{
+			if (transportButton("##ToolbarPlay", EditorIcon::TransportPlay, "Play (Ctrl + P)"))
 				OnScenePlay();
-			}
-			if (ImGui::IsItemHovered())
-			{
-				ImGui::SetTooltip("Play (Ctrl + P)");
-			}
-
-			ImGui::TableNextColumn();
-
-			if (EditorIcons::ImageButton("SimulateButton", EditorIcon::TransportSimulate, size))
-			{
+			if (transportButton("##ToolbarSimulate", EditorIcon::TransportSimulate, "Simulate (Ctrl + L)"))
 				OnSceneSimulate();
-			}
-			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-			{
-				ImGui::SetTooltip("Simulate (Ctrl + L)");
-			}
-
-			ImGui::EndTable();
 		}
 		else
 		{
-			ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(0.0f, 0.0f));
-			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 2.0f));
-
-			constexpr int columns = 2;
-			constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_None;
-			ImGui::BeginTable("##ToolbarButtonTable", columns, tableFlags);
-
-			ImGui::TableNextColumn();
-
 			if (m_IsEditorPaused)
 			{
-				if (EditorIcons::ImageButton("ResumeButton", EditorIcon::TransportResume, size))
+				if (transportButton("##ToolbarResume", EditorIcon::TransportResume, "Resume"))
 				{
 					m_IsEditorPaused = false;
 					m_ActiveScene->SetEditorPaused(m_IsEditorPaused);
 				}
-				if (ImGui::IsItemHovered())
-				{
-					ImGui::SetTooltip("Resume");
-				}
 			}
 			else
 			{
-				if (EditorIcons::ImageButton("PauseButton", EditorIcon::TransportPause, size))
+				if (transportButton("##ToolbarPause", EditorIcon::TransportPause, "Pause"))
 				{
 					m_IsEditorPaused = true;
 					m_ActiveScene->SetEditorPaused(m_IsEditorPaused);
 				}
-				if (ImGui::IsItemHovered())
-				{
-					ImGui::SetTooltip("Pause");
-				}
 			}
 
-			ImGui::TableNextColumn();
-
-			if (EditorIcons::ImageButton("StopButton", EditorIcon::TransportStop, size))
-			{
+			const char *stopTooltip = m_SceneState == SceneState::Play ? "Stop (Ctrl + P)" : "Stop Simulation (Ctrl + L)";
+			if (transportButton("##ToolbarStop", EditorIcon::TransportStop, stopTooltip))
 				OnSceneStop();
-			}
-
-			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-			{
-				if (m_SceneState == SceneState::Play)
-					ImGui::SetTooltip("Stop (Ctrl + P)");
-				else if (m_SceneState == SceneState::Simulate)
-					ImGui::SetTooltip("Stop Simulation (Ctrl + L)");
-			}
-
-			ImGui::EndTable();
-
-			ImGui::PopStyleVar(2);
 		}
 
-		ImGui::PopStyleColor(2);
-
 		ImGui::End();
+		ImGui::PopStyleVar(2);
 	}
 
 	void EditorLayer::DrawMenuBar()

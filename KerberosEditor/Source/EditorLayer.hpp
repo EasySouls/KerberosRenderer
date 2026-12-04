@@ -86,7 +86,7 @@ namespace Kerberos
 		void DrawViewport();
 		void DrawViewportContent();
 		void DrawFullscreenViewport();
-		void DrawUIToolbar();
+		void DrawToolbar();
 		void DrawMenuBar();
 		void DrawDebugWindow() const;
 
