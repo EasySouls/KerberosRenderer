@@ -175,6 +175,7 @@ void RenderThread::Run(const std::stop_token& stopToken)
             const uint64_t compositeValue = m_Context.GetFramePendingValue(slot);
             m_Context.Present(imageIndex);
             m_PacketRing.MarkPresented(slot, compositeValue);
+            m_Context.CompleteWindowCapture(compositeValue);
         }
 
         DrainCommands();

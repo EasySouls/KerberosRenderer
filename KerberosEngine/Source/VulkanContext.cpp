@@ -13,6 +13,8 @@
 #include "Profiling/Profilers.hpp"
 #include "Profiling/TracyGpuInstrumentation.hpp"
 #include "Utils.hpp"
+#include "Buffer.hpp"
+#include "Utils/ScreenshotWriter.hpp"
 
 #include "imgui.h"
 #include "backends/imgui_impl_glfw.h"
@@ -560,15 +562,7 @@ namespace Kerberos
 		ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), *cmd);
 		cmd.endRendering();
 
-		TransitionImageLayout(
-			m_SwapChainImages[imageIndex],
-			vk::ImageLayout::eColorAttachmentOptimal,
-			vk::ImageLayout::ePresentSrcKHR,
-			vk::AccessFlagBits2::eColorAttachmentWrite,
-			{},
-			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-			vk::PipelineStageFlagBits2::eBottomOfPipe,
-			vk::ImageAspectFlagBits::eColor);
+		RecordWindowCapture(cmd, imageIndex);
 
 #if defined(KBR_ENABLE_TRACY)
 		KBR_TRACY_GPU_COLLECT(GetTracyContext(QueueRole::Graphics), *cmd);
@@ -657,6 +651,189 @@ namespace Kerberos
 			m_PresentPacing->OnPresentFailed(m_FrameIndex);
 			RequestSwapchainRecreate();
 		}
+	}
+
+	void VulkanContext::RequestWindowCapture(std::filesystem::path path)
+	{
+		KBRAssert(!RenderThread::IsRenderThread(), "Window capture requests must come from the main thread");
+
+		const vk::Extent2D extent = m_SwapChainExtent;
+		if (extent.width == 0 || extent.height == 0)
+			throw std::runtime_error("Cannot capture the window: the swapchain has a zero size");
+		if (m_SwapChainImageFormat != vk::Format::eB8G8R8A8Unorm &&
+			m_SwapChainImageFormat != vk::Format::eR8G8B8A8Unorm)
+			throw std::runtime_error("Cannot capture the window: unsupported swapchain format");
+
+		const vk::DeviceSize size = static_cast<vk::DeviceSize>(extent.width) * extent.height * 4;
+
+		std::scoped_lock lock{ m_WindowCaptureMutex };
+		if (m_WindowCaptureRequested || m_WindowCaptureInFlight)
+			throw std::runtime_error("A window capture is already pending");
+
+		m_WindowCaptureBuffer = nullptr;
+		m_WindowCaptureMemory = nullptr;
+		::CreateBuffer(m_Device,
+		               size,
+		               vk::BufferUsageFlagBits::eTransferDst,
+		               vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
+		               m_WindowCaptureBuffer,
+		               m_WindowCaptureMemory);
+
+		m_WindowCapturePath = std::move(path);
+		m_WindowCaptureWidth = extent.width;
+		m_WindowCaptureHeight = extent.height;
+		m_WindowCaptureFormat = m_SwapChainImageFormat;
+		m_WindowCaptureError.clear();
+		m_WindowCaptureRequested = true;
+	}
+
+	VulkanContext::WindowCaptureStatus VulkanContext::GetWindowCaptureStatus() const
+	{
+		std::scoped_lock lock{ m_WindowCaptureMutex };
+		return WindowCaptureStatus{
+			.Pending = m_WindowCaptureRequested || m_WindowCaptureInFlight,
+			.Path = m_WindowCapturePath.generic_string(),
+			.Error = m_WindowCaptureError,
+			.Width = m_WindowCaptureWidth,
+			.Height = m_WindowCaptureHeight,
+			.Serial = m_WindowCaptureSerial,
+		};
+	}
+
+	void VulkanContext::RecordWindowCapture(const vk::raii::CommandBuffer& cmd, const uint32_t imageIndex)
+	{
+		bool capture = false;
+		uint32_t width = 0;
+		uint32_t height = 0;
+		{
+			std::scoped_lock lock{ m_WindowCaptureMutex };
+			capture = m_WindowCaptureRequested;
+			if (capture)
+			{
+				m_WindowCaptureRequested = false;
+				m_WindowCaptureInFlight = true;
+				width = m_WindowCaptureWidth;
+				height = m_WindowCaptureHeight;
+			}
+		}
+
+		if (!capture)
+		{
+			TransitionImageLayout(
+				m_SwapChainImages[imageIndex],
+				vk::ImageLayout::eColorAttachmentOptimal,
+				vk::ImageLayout::ePresentSrcKHR,
+				vk::AccessFlagBits2::eColorAttachmentWrite,
+				{},
+				vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+				vk::PipelineStageFlagBits2::eBottomOfPipe,
+				vk::ImageAspectFlagBits::eColor);
+			return;
+		}
+
+		if (width != m_SwapChainExtent.width || height != m_SwapChainExtent.height ||
+			*m_WindowCaptureBuffer == nullptr)
+		{
+			std::scoped_lock lock{ m_WindowCaptureMutex };
+			m_WindowCaptureError = "The window size changed before the capture was recorded";
+			m_WindowCaptureInFlight = false;
+			TransitionImageLayout(
+				m_SwapChainImages[imageIndex],
+				vk::ImageLayout::eColorAttachmentOptimal,
+				vk::ImageLayout::ePresentSrcKHR,
+				vk::AccessFlagBits2::eColorAttachmentWrite,
+				{},
+				vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+				vk::PipelineStageFlagBits2::eBottomOfPipe,
+				vk::ImageAspectFlagBits::eColor);
+			return;
+		}
+
+		TransitionImageLayout(
+			m_SwapChainImages[imageIndex],
+			vk::ImageLayout::eColorAttachmentOptimal,
+			vk::ImageLayout::eTransferSrcOptimal,
+			vk::AccessFlagBits2::eColorAttachmentWrite,
+			vk::AccessFlagBits2::eTransferRead,
+			vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+			vk::PipelineStageFlagBits2::eTransfer,
+			vk::ImageAspectFlagBits::eColor);
+
+		const vk::BufferImageCopy copyRegion{
+			.bufferOffset = 0,
+			.bufferRowLength = 0,
+			.bufferImageHeight = 0,
+			.imageSubresource = { .aspectMask = vk::ImageAspectFlagBits::eColor,
+			                      .mipLevel = 0,
+			                      .baseArrayLayer = 0,
+			                      .layerCount = 1 },
+			.imageOffset = { .x = 0, .y = 0, .z = 0 },
+			.imageExtent = { .width = width, .height = height, .depth = 1 }
+		};
+		cmd.copyImageToBuffer(m_SwapChainImages[imageIndex],
+		                      vk::ImageLayout::eTransferSrcOptimal,
+		                      *m_WindowCaptureBuffer,
+		                      copyRegion);
+
+		TransitionImageLayout(
+			m_SwapChainImages[imageIndex],
+			vk::ImageLayout::eTransferSrcOptimal,
+			vk::ImageLayout::ePresentSrcKHR,
+			vk::AccessFlagBits2::eTransferRead,
+			{},
+			vk::PipelineStageFlagBits2::eTransfer,
+			vk::PipelineStageFlagBits2::eBottomOfPipe,
+			vk::ImageAspectFlagBits::eColor);
+	}
+
+	void VulkanContext::CompleteWindowCapture(const uint64_t compositeTimelineValue)
+	{
+		KBRAssert(RenderThread::IsRenderThread(), "Window captures must complete on the render thread");
+
+		std::filesystem::path path;
+		uint32_t width = 0;
+		uint32_t height = 0;
+		vk::Format format = vk::Format::eUndefined;
+		{
+			std::scoped_lock lock{ m_WindowCaptureMutex };
+			if (!m_WindowCaptureInFlight)
+				return;
+			path = m_WindowCapturePath;
+			width = m_WindowCaptureWidth;
+			height = m_WindowCaptureHeight;
+			format = m_WindowCaptureFormat;
+		}
+
+		m_GraphicsQueue.WaitFor(compositeTimelineValue);
+
+		std::string error;
+		std::vector<uint8_t> rgba;
+		bool written = false;
+		if (*m_WindowCaptureMemory == nullptr || width == 0 || height == 0)
+		{
+			error = "The window capture buffer is not available";
+		}
+		else
+		{
+			const vk::DeviceSize size = static_cast<vk::DeviceSize>(width) * height * 4;
+			const void* mapped = m_WindowCaptureMemory.mapMemory(0, size);
+			const auto* pixels = static_cast<const uint8_t*>(mapped);
+			if (format == vk::Format::eB8G8R8A8Unorm)
+				rgba = BgraToRgba(pixels, static_cast<size_t>(width) * height);
+			else
+				rgba.assign(pixels, pixels + size);
+			m_WindowCaptureMemory.unmapMemory();
+			written = WriteScreenshotPng(path, width, height, rgba, error);
+		}
+
+		std::scoped_lock lock{ m_WindowCaptureMutex };
+		if (!written && error.empty())
+			error = "Unknown screenshot failure";
+		m_WindowCaptureError = written ? std::string{} : error;
+		m_WindowCaptureBuffer = nullptr;
+		m_WindowCaptureMemory = nullptr;
+		m_WindowCaptureInFlight = false;
+		++m_WindowCaptureSerial;
 	}
 
 	void VulkanContext::PresentPlatformWindows()

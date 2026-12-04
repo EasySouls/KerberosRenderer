@@ -252,12 +252,64 @@ baseline variant, and can also be regenerated from the raw results:
 .\Scripts\Automation\Kbr.ps1 set renderer.gtao.enabled=false
 .\Scripts\Automation\Kbr.ps1 camera frame
 .\Scripts\Automation\Kbr.ps1 viewport 1920 1080
+.\Scripts\Automation\Kbr.ps1 entities Player
+.\Scripts\Automation\Kbr.ps1 select Player
+.\Scripts\Automation\Kbr.ps1 shot out\shots\editor.png window
+.\Scripts\Automation\Kbr.ps1 shot out\shots\viewport.png viewport
 .\Scripts\Automation\Kbr.ps1 bench --warmup 120 --frames 600 --out Benchmarks\results\cli.csv
 .\Scripts\Automation\Kbr.ps1 quit
 ```
 
 The default port is `45454`; use `-Port` or `-PortFile` to target another
 instance.
+
+## Screenshots
+
+The endpoint can write PNG screenshots without a desktop capture tool. Two
+sources are available:
+
+| Command | Description |
+|---|---|
+| `screenshot.capture` | `{path, source}`; `source` is `viewport` (default) or `window`. |
+| `screenshot.status` | Pending/path/error/size of the last window capture. |
+
+`source = "viewport"` reads the display-referred composited output image
+including the game UI overlay. It is independent of the editor window, so
+`viewport.set` can pin a 2560x1440 or 4K render for crops. The command returns
+the written image size.
+
+`source = "window"` captures the next composited swapchain frame including the
+whole editor ImGui layout. It is asynchronous: the handler queues the capture
+and returns `queued: true`; poll `screenshot.status` until `pending` is false
+and check `error` and `width`/`height`. The PNG is written to a temporary file
+and renamed, so a watcher never sees a partial image.
+
+Supporting editor commands for reproducible figure layout:
+
+| Command | Description |
+|---|---|
+| `window.set_size` | `{width, height}`; resizes the client area. |
+| `ui.layout` | `{preset}`; `default` or `screenshot` dock layout. |
+| `ui.panel` | `{name, visible}`; shows/hides `Debug` or `Console`. |
+| `ui.window_rect` | `{title, x, y, width, height}`; places a floating window. |
+| `ui.open_material_editor` | `{path}`; opens a `.kbrmat` source in the material editor. |
+| `ui.open_ai_editor` | Optional `{path}`; opens the AI state-tree editor. |
+| `ui.asset_browser` | `{path}`; sets the asset-browser directory. |
+| `scene.entities` | Optional `{filter}`; name, UUID, transform, component tags and parent. |
+| `entity.select` | `{name \| uuid}`; selects an entity in the hierarchy. |
+| `entity.transform` | `{name \| uuid, translation?, rotation?, scale?}`; recalculates transforms. |
+
+The thesis figure driver uses these commands end to end:
+
+```powershell
+.\Scripts\Thesis\Capture-Figures.ps1
+.\Scripts\Thesis\Capture-Figures.ps1 -Only editor-overview,material-editor
+```
+
+It launches the editor, prepares the screenshot layout, captures the mandatory
+and recommended figures, and writes them to the thesis figures folder. Use the
+Release build and pass `-EditorExe`, `-ProjectPath` or `-OutputDirectory` when
+the defaults do not match the machine.
 
 ## Measurement caveats
 
@@ -284,3 +336,5 @@ instance.
 5. Toggle `viewport.set`/`reset` and confirm the reported render size changes.
 6. Verify settings and fixed timestep are restored after a run.
 7. Check `KerberosRenderer.log` for Vulkan validation errors after a matrix run.
+8. Capture `source: viewport` and `source: window` screenshots and verify the
+   PNG dimensions match the pinned output size and the swapchain extent.

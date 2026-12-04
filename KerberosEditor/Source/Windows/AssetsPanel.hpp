@@ -8,9 +8,11 @@
 #include "../Notification/NotificationManager.hpp"
 
 #include <imgui/imgui.h>
+#include <glm/glm.hpp>
 
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <utility>
 #include <vector>
 #include <map>
@@ -56,6 +58,25 @@ namespace Kerberos
 
 		void ClearSelection();
 
+		/// Opens (or focuses) the floating material editor for a .kbrmat source.
+		void OpenMaterialEditor(const std::filesystem::path& materialPath);
+
+		/// Places and sizes an already open material editor on its next Begin.
+		/// Returns false when the material editor is not open.
+		bool SetMaterialEditorWindowRect(const std::filesystem::path& materialPath,
+		                                 const glm::vec2& position,
+		                                 const glm::vec2& size);
+
+		/// Updates the in-editor working copy's alpha mode and cutoff without
+		/// saving the source. Used by screenshot automation to expose the mask
+		/// cutoff control. Returns false when the material editor is not open.
+		bool SetMaterialEditorAlphaMode(const std::filesystem::path& materialPath,
+		                                AlphaMode mode,
+		                                float cutoff);
+
+		/// Closes every floating material editor.
+		void CloseMaterialEditors() { m_OpenMaterialEditors.clear(); }
+
 		/// Called when an AI state tree asset is opened from the asset browser.
 		void SetOnAIStateTreeActivated(
 			std::function<void(AssetHandle, const std::filesystem::path&)> callback)
@@ -98,7 +119,6 @@ namespace Kerberos
 
 	    void HandleAssetDragAndDrop(AssetHandle handle, const std::filesystem::path& filename, const AssetMetadata& metadata);
 
-		void OpenMaterialEditor(const std::filesystem::path& materialPath);
 		void RenderMaterialEditors();
         static void DrawMaterialTextureField(const char* label, Ref<Texture2D>& texture);
 
@@ -117,6 +137,8 @@ namespace Kerberos
 			Ref<Material> WorkingCopy;
 			MaterialPreviewMesh PreviewMesh = MaterialPreviewMesh::Sphere;
 			bool Open = true;
+			std::optional<glm::vec2> PendingPosition;
+			std::optional<glm::vec2> PendingSize;
 		};
 
 	private:

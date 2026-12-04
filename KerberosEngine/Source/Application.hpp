@@ -93,6 +93,13 @@ namespace Kerberos
 		static Application& Get() { return *s_Instance; }
 
 		GLFWwindow* GetWindow() const { return m_Window; }
+		/// Requests a client-area size change on the main thread. The swapchain
+		/// follows through the normal framebuffer resize path.
+		void SetWindowSize(int width, int height);
+		/// Switches the main window to a borderless capture window at the top-left
+		/// corner. Used by screenshot automation so the client area can match the
+		/// display resolution exactly (a decorated window loses title-bar height).
+		void SetCaptureWindowSize(int width, int height);
 		AudioManager* GetAudioManager() const { return m_AudioManager.get(); }
 		const ApplicationSpecification& GetSpecification() const { return m_Specification; }
 

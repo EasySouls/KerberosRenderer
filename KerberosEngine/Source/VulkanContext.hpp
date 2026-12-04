@@ -10,7 +10,10 @@
 #include "Renderer/VirtualBufferPool.hpp"
 
 #include <atomic>
+#include <filesystem>
+#include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
 #include <type_traits>
 #include <functional>
@@ -66,6 +69,27 @@ namespace Kerberos
 	    bool SubmitComposite(uint32_t imageIndex);
 	    /// Render thread: presents the image. Does not advance the frame slot.
 	    void Present(uint32_t imageIndex);
+
+	    struct WindowCaptureStatus
+	    {
+	        bool Pending = false;
+	        std::string Path;
+	        std::string Error;
+	        uint32_t Width = 0;
+	        uint32_t Height = 0;
+	        uint64_t Serial = 0;
+	    };
+
+	    /// Main thread: queues a screenshot of the next composited window frame,
+	    /// including the editor ImGui overlay. The PNG is written on the render
+	    /// thread after the composite submission completes. Throws when a
+	    /// capture is already pending.
+	    void RequestWindowCapture(std::filesystem::path path);
+	    [[nodiscard]] WindowCaptureStatus GetWindowCaptureStatus() const;
+
+	    /// Render thread: after Present, waits for the composite submission and
+	    /// writes the queued window capture.
+	    void CompleteWindowCapture(uint64_t compositeTimelineValue);
 
 	    /// Render thread: paces before acquiring the next image.
 	    void PaceBeforeAcquire(const std::stop_token& stopToken) const;
@@ -287,6 +311,7 @@ namespace Kerberos
 
 	    void CleanupSwapChain();
 	    void RecreateSwapchain();
+	    void RecordWindowCapture(const vk::raii::CommandBuffer& cmd, uint32_t imageIndex);
 
 	    void TransitionImageLayout(
             vk::Image image,
@@ -395,6 +420,18 @@ namespace Kerberos
 		std::vector<vk::raii::Semaphore> m_RenderFinishedSemaphores;
 
 		std::atomic<bool> m_SwapchainRecreateRequested{ false };
+
+		mutable std::mutex m_WindowCaptureMutex;
+		std::filesystem::path m_WindowCapturePath;
+		std::string m_WindowCaptureError;
+		bool m_WindowCaptureRequested = false;
+		bool m_WindowCaptureInFlight = false;
+		uint32_t m_WindowCaptureWidth = 0;
+		uint32_t m_WindowCaptureHeight = 0;
+		vk::Format m_WindowCaptureFormat = vk::Format::eUndefined;
+		uint64_t m_WindowCaptureSerial = 0;
+		vk::raii::Buffer m_WindowCaptureBuffer = nullptr;
+		vk::raii::DeviceMemory m_WindowCaptureMemory = nullptr;
 
 		uint32_t m_FrameIndex = 0;
 		uint32_t m_CurrentImageIndex = 0;

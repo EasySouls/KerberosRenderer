@@ -36,11 +36,23 @@ a file dialog or project creation.
 Engine-level commands (`app.info`, `app.quit`, `app.fixed_timestep`,
 `settings.*`, `profiler.snapshot`) live in
 `KerberosEngine/Source/Automation/AutomationCommands.*`. Editor commands
-(`scene.*`, `camera.*`, `viewport.*`, `benchmark.*`) live in
+(`scene.*`, `camera.*`, `viewport.*`, `benchmark.*`, `screenshot.*`, `window.*`,
+`ui.*`, `entity.*`) live in
 `KerberosEditor/Source/Automation/EditorAutomation.*`; it is a friend of
 `EditorLayer` so it can reuse the real scene/camera/mode lifecycle rather than
 duplicating it. Keep new command handlers on the main thread; a handler must not
 assume it runs during idle time.
+
+`screenshot.capture` has two sources: `viewport` synchronously reads
+`Renderer::CaptureOutputImage` (the display-referred `FinalImage`, including the
+game UI overlay) at the pinned output resolution, while `window` queues the next
+swapchain composite through `VulkanContext::RequestWindowCapture`, includes the
+editor ImGui overlay, and completes asynchronously on the render thread. Poll
+`screenshot.status` for the window source. `ui.window_rect` only affects
+floating windows and is applied after the panels are submitted, so scripts
+should allow a frame before capturing. `ui.layout` and `ui.panel` rebuild the
+dockspace or toggle the Debug/Console windows for reproducible figures; the
+`Scripts/Thesis/Capture-Figures.ps1` driver uses this surface end to end.
 
 `Automation::BenchmarkController` owns one benchmark run: it applies scene,
 camera, settings, optional fixed delta time and optional render-size override,

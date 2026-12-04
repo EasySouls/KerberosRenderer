@@ -6,7 +6,9 @@
 
 namespace Kerberos {
 
+class Entity;
 class EditorLayer;
+class Scene;
 
 namespace Automation {
 
@@ -30,6 +32,8 @@ private:
     [[nodiscard]] std::string ModeName() const;
     [[nodiscard]] Json BuildSceneInfo() const;
     [[nodiscard]] Json CameraToJson() const;
+    [[nodiscard]] Scene& RequireActiveScene() const;
+    [[nodiscard]] Entity FindEntity(const Json& args) const;
     void RequireEditCamera() const;
     void ApplySceneMode(const std::string& mode) const;
 

@@ -774,6 +774,19 @@ enum labels, defaults and device-availability reasons (`IsRayTracingSupported`,
 `IsPointShadowSupported`). New renderer toggles should be registered there when
 they are useful for experiments.
 
+`Renderer::CaptureOutputImage` is the in-app screenshot path for the composited
+viewport: on the main thread it takes the frame-data mutex, waits for the
+device to become idle, blits `FinalImage` (which carries the game UI overlay)
+into an 8-bit capture image, copies it to a host-visible buffer, and writes an
+RGBA PNG through `Utils/ScreenshotWriter`. `FinalImage` therefore carries
+`eTransferSrc` usage; keep the layout restored to `eShaderReadOnlyOptimal`
+after the copy because the next frame's graph imports it in that state. The
+window variant lives in `VulkanContext`: `RequestWindowCapture` allocates the
+readback buffer and `RecordCompositeCommandBuffer` copies the post-ImGui
+swapchain image into it, then `CompleteWindowCapture` waits for the composite
+timeline and writes the PNG on the render thread. Neither path includes a GPU
+readback in the normal frame loop.
+
 `Profiling::FrameMetrics` is an opt-in, allocation-free-per-scope CPU timer used
 by benchmark runs. `Application` brackets the frame phases, `VulkanContext`
 brackets fence wait/acquire/record/submit, `Renderer::RenderScene` measures the

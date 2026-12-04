@@ -41,6 +41,7 @@
 #include "Scene/Components/AnimationComponents.hpp"
 #include "UI/UIFontLibrary.hpp"
 #include "UI/UIRenderer.hpp"
+#include "Utils/ScreenshotWriter.hpp"
 
 #include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -4642,6 +4643,175 @@ uint64_t Renderer::GetCompositedOutputImageID()
                     "ImGui descriptor set is not created for composited color output image!");
 
     return reinterpret_cast<uint64_t>(static_cast<VkDescriptorSet>(s_Data->ColorOutputDescriptorSet));
+}
+
+bool Renderer::CaptureOutputImage(const std::filesystem::path& path, std::string& error)
+{
+    error.clear();
+    KBRAssert(s_Data != nullptr, "Renderer not initialized!");
+
+    std::scoped_lock lock{ s_FrameDataMutex };
+
+    if (*s_Data->FinalImage.Image == nullptr)
+    {
+        error = "The renderer has no composited output image yet";
+        return false;
+    }
+    if (s_Data->FinalImage.CurrentLayout == vk::ImageLayout::eUndefined)
+    {
+        error = "The composited output image has not been rendered yet";
+        return false;
+    }
+
+    const uint32_t width = static_cast<uint32_t>(s_Data->OutputSize.x);
+    const uint32_t height = static_cast<uint32_t>(s_Data->OutputSize.y);
+    if (width == 0 || height == 0)
+    {
+        error = "The composited output image has a zero size";
+        return false;
+    }
+
+    auto& context = VulkanContext::Get();
+    const auto& device = context.GetDevice();
+
+    const vk::FormatProperties sourceProperties =
+        context.GetFormatProperties(s_Data->FinalImage.Format).formatProperties;
+    if (!(sourceProperties.optimalTilingFeatures & vk::FormatFeatureFlagBits::eBlitSrc))
+    {
+        error = "The composited output format does not support image blits";
+        return false;
+    }
+    
+    context.WaitIdle();
+
+    // Blit the HDR output image into an 8-bit format so the GPU performs the
+    // float to UNORM conversion exactly like presentation does.
+    vk::Format targetFormat = vk::Format::eUndefined;
+    try
+    {
+        targetFormat = context.FindSupportedFormat(
+            { vk::Format::eB8G8R8A8Unorm, vk::Format::eR8G8B8A8Unorm },
+            vk::ImageTiling::eOptimal,
+            vk::FormatFeatureFlagBits::eBlitDst | vk::FormatFeatureFlagBits::eTransferSrc |
+                vk::FormatFeatureFlagBits::eTransferDst);
+    }
+    catch (const std::exception& exception)
+    {
+        error = std::format("No supported screenshot format: {}", exception.what());
+        return false;
+    }
+
+    vk::raii::Image captureImage = nullptr;
+    vk::raii::DeviceMemory captureImageMemory = nullptr;
+    CreateImage(device,
+                width,
+                height,
+                1,
+                vk::SampleCountFlagBits::e1,
+                targetFormat,
+                vk::ImageTiling::eOptimal,
+                vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc,
+                vk::MemoryPropertyFlagBits::eDeviceLocal,
+                captureImage,
+                captureImageMemory);
+    context.SetObjectDebugName(captureImage, "Screenshot Capture Image");
+
+    const vk::DeviceSize readbackSize = static_cast<vk::DeviceSize>(width) * height * 4;
+    vk::raii::Buffer readbackBuffer = nullptr;
+    vk::raii::DeviceMemory readbackMemory = nullptr;
+    ::CreateBuffer(device,
+                   readbackSize,
+                   vk::BufferUsageFlagBits::eTransferDst,
+                   vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
+                   readbackBuffer,
+                   readbackMemory);
+    context.SetObjectDebugName(readbackBuffer, "Screenshot Readback Buffer");
+
+    const vk::ImageSubresourceRange range{ .aspectMask = vk::ImageAspectFlagBits::eColor,
+                                           .baseMipLevel = 0,
+                                           .levelCount = 1,
+                                           .baseArrayLayer = 0,
+                                           .layerCount = 1 };
+
+    const auto cmd = context.BeginSingleTimeCommands();
+    VulkanContext::TransitionImageLayout(cmd,
+                                         s_Data->FinalImage.Image,
+                                         s_Data->FinalImage.CurrentLayout,
+                                         vk::ImageLayout::eTransferSrcOptimal,
+                                         range,
+                                         vk::PipelineStageFlagBits2::eAllCommands,
+                                         vk::PipelineStageFlagBits2::eTransfer);
+    VulkanContext::TransitionImageLayout(cmd,
+                                         captureImage,
+                                         vk::ImageLayout::eUndefined,
+                                         vk::ImageLayout::eTransferDstOptimal,
+                                         range,
+                                         vk::PipelineStageFlagBits2::eTopOfPipe,
+                                         vk::PipelineStageFlagBits2::eTransfer);
+
+    vk::ImageBlit scaledBlit{};
+    scaledBlit.srcSubresource = { .aspectMask = vk::ImageAspectFlagBits::eColor,
+                                  .mipLevel = 0,
+                                  .baseArrayLayer = 0,
+                                  .layerCount = 1 };
+    scaledBlit.srcOffsets[0] = vk::Offset3D{ 0, 0, 0 };
+    scaledBlit.srcOffsets[1] = vk::Offset3D{ static_cast<int32_t>(width), static_cast<int32_t>(height), 1 };
+    scaledBlit.dstSubresource = { .aspectMask = vk::ImageAspectFlagBits::eColor,
+                                  .mipLevel = 0,
+                                  .baseArrayLayer = 0,
+                                  .layerCount = 1 };
+    scaledBlit.dstOffsets[0] = vk::Offset3D{ 0, 0, 0 };
+    scaledBlit.dstOffsets[1] = vk::Offset3D{ static_cast<int32_t>(width), static_cast<int32_t>(height), 1 };
+    const std::array blits{ scaledBlit };
+    cmd.blitImage(*s_Data->FinalImage.Image,
+                  vk::ImageLayout::eTransferSrcOptimal,
+                  *captureImage,
+                  vk::ImageLayout::eTransferDstOptimal,
+                  blits,
+                  vk::Filter::eNearest);
+
+    VulkanContext::TransitionImageLayout(cmd,
+                                         captureImage,
+                                         vk::ImageLayout::eTransferDstOptimal,
+                                         vk::ImageLayout::eTransferSrcOptimal,
+                                         range,
+                                         vk::PipelineStageFlagBits2::eTransfer,
+                                         vk::PipelineStageFlagBits2::eTransfer);
+
+    const vk::BufferImageCopy copyRegion{
+        .bufferOffset = 0,
+        .bufferRowLength = 0,
+        .bufferImageHeight = 0,
+        .imageSubresource = { .aspectMask = vk::ImageAspectFlagBits::eColor,
+                              .mipLevel = 0,
+                              .baseArrayLayer = 0,
+                              .layerCount = 1 },
+        .imageOffset = { .x = 0, .y = 0, .z = 0 },
+        .imageExtent = { .width = width, .height = height, .depth = 1 }
+    };
+    cmd.copyImageToBuffer(*captureImage, vk::ImageLayout::eTransferSrcOptimal, *readbackBuffer, copyRegion);
+
+    VulkanContext::TransitionImageLayout(cmd,
+                                         s_Data->FinalImage.Image,
+                                         vk::ImageLayout::eTransferSrcOptimal,
+                                         vk::ImageLayout::eShaderReadOnlyOptimal,
+                                         range,
+                                         vk::PipelineStageFlagBits2::eTransfer,
+                                         vk::PipelineStageFlagBits2::eAllCommands);
+    context.EndSingleTimeCommands(cmd);
+
+    s_Data->FinalImage.CurrentLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+
+    const void* mapped = readbackMemory.mapMemory(0, readbackSize);
+    const auto* pixels = static_cast<const uint8_t*>(mapped);
+    std::vector<uint8_t> rgba;
+    if (targetFormat == vk::Format::eB8G8R8A8Unorm)
+        rgba = BgraToRgba(pixels, static_cast<size_t>(width) * height);
+    else
+        rgba.assign(pixels, pixels + readbackSize);
+    readbackMemory.unmapMemory();
+
+    return WriteScreenshotPng(path, width, height, rgba, error);
 }
 
 uint64_t Renderer::GetShadowMapDepthImageID(uint32_t index)
@@ -9428,7 +9598,8 @@ void Renderer::CreateFinalImage(const uint32_t width, const uint32_t height)
                 vk::SampleCountFlagBits::e1,
                 s_Data->CompositeImage.Format,
                 vk::ImageTiling::eOptimal,
-                vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
+                vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled |
+                    vk::ImageUsageFlagBits::eTransferSrc,
                 vk::MemoryPropertyFlagBits::eDeviceLocal,
                 s_Data->FinalImage.Image,
                 s_Data->FinalImage.ImageMemory);

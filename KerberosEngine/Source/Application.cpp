@@ -336,6 +336,24 @@ namespace Kerberos
 #endif
 	}
 
+	void Application::SetWindowSize(const int width, const int height)
+	{
+		if (m_Window == nullptr)
+			return;
+
+		glfwSetWindowSize(m_Window, width, height);
+	}
+
+	void Application::SetCaptureWindowSize(const int width, const int height)
+	{
+		if (m_Window == nullptr)
+			return;
+
+		glfwSetWindowAttrib(m_Window, GLFW_DECORATED, GLFW_FALSE);
+		glfwSetWindowPos(m_Window, 0, 0);
+		glfwSetWindowSize(m_Window, width, height);
+	}
+
 	void Application::Run()
 	{
 		KBR_TRACY_FUNCTION();

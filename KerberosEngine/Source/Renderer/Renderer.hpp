@@ -10,9 +10,11 @@
 #include "Upscaling/UpscalerTypes.hpp"
 #include "Vulkan.hpp"
 
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <set>
+#include <string>
 #include <string_view>
 #include <vector>
 #include <memory_resource>
@@ -93,6 +95,12 @@ public:
     static void MarkGrassFieldDirty(UUID entity);
     /// Marks every authored grass field for rebake.
     static void RebakeGrassFields();
+    
+    /// Main thread: reads the composited, display-referred output image
+    /// (including the game UI overlay) into an RGBA PNG. The capture is
+    /// independent of the window size, so it can supersample the viewport at a
+    /// pinned render resolution. Waits for the device to become idle.
+    [[nodiscard]] static bool CaptureOutputImage(const std::filesystem::path& path, std::string& error);
 
     static glm::vec3 GetLightPositionForShadowMapCalculation();
     static DepthBias& GetShadowMapDepthBiasSettings();

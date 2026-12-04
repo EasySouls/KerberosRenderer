@@ -1,18 +1,24 @@
 #include "Automation/EditorAutomation.hpp"
 
+#include "Application.hpp"
 #include "Automation/BenchmarkController.hpp"
 #include "Automation/Json.hpp"
 #include "Automation/RemoteControlServer.hpp"
+#include "Assets/EditorAssetManager.hpp"
 #include "EditorLayer.hpp"
 #include "Project/Project.hpp"
 #include "Renderer/Renderer.hpp"
 #include "Scene/Camera/FirstPersonCamera.hpp"
 #include "Scene/Components.hpp"
+#include "Scene/Components/AIComponents.hpp"
 #include "Scene/Components/AnimationComponents.hpp"
 #include "Scene/Components/ParticleComponents.hpp"
 #include "Scene/Components/TerrainComponents.hpp"
+#include "Scene/Components/UIComponents.hpp"
+#include "VulkanContext.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <format>
@@ -67,6 +73,36 @@ std::string RequireString(const Json& args, const std::string_view key)
     if (!args.is_object() || !args.contains(std::string(key)) || !args[std::string(key)].is_string())
         throw std::runtime_error(std::format("Missing string argument '{}'", key));
     return args[std::string(key)].get<std::string>();
+}
+
+std::filesystem::path ResolveAssetPath(const std::string& asset)
+{
+    const std::filesystem::path requested(asset);
+    if (requested.is_absolute())
+        return requested;
+
+    if (Project::GetActive() != nullptr)
+        return Project::GetAssetDirectory() / requested;
+
+    return requested;
+}
+
+std::string ToLower(std::string value)
+{
+    std::ranges::transform(value, value.begin(), [](const unsigned char character)
+    {
+        return static_cast<char>(std::tolower(character));
+    });
+    return value;
+}
+
+Json TransformToJson(const TransformComponent& transform)
+{
+    return Json{
+        { "translation", Vector3ToJson(transform.Translation) },
+        { "rotation", Vector3ToJson(transform.Rotation) },
+        { "scale", Vector3ToJson(transform.Scale) },
+    };
 }
 
 }
@@ -166,6 +202,91 @@ void EditorAutomation::ApplySceneMode(const std::string& mode) const
     m_Owner.OnScenePlay();
 }
 
+Scene& EditorAutomation::RequireActiveScene() const
+{
+    if (m_Owner.m_ActiveScene == nullptr)
+        throw std::runtime_error("No active scene");
+    return *m_Owner.m_ActiveScene;
+}
+
+Entity EditorAutomation::FindEntity(const Json& args) const
+{
+    Scene& scene = RequireActiveScene();
+
+    if (args.contains("uuid"))
+    {
+        uint64_t value = 0;
+        if (args["uuid"].is_string())
+            value = std::stoull(args["uuid"].get<std::string>());
+        else if (args["uuid"].is_number_unsigned() || args["uuid"].is_number_integer())
+            value = args["uuid"].get<uint64_t>();
+        else
+            throw std::runtime_error("'uuid' must be a string or an unsigned integer");
+
+        Entity entity = scene.TryGetEntityByUUID(UUID(value));
+        if (!entity)
+            throw std::runtime_error(std::format("No entity with UUID {}", value));
+        return entity;
+    }
+
+    if (args.contains("name") && args["name"].is_string())
+    {
+        Entity entity = scene.FindEntityByName(args["name"].get<std::string>());
+        if (!entity)
+            throw std::runtime_error(std::format("No entity named '{}'", args["name"].get<std::string>()));
+        return entity;
+    }
+
+    throw std::runtime_error("Provide 'name' or 'uuid'");
+}
+
+namespace {
+
+Json EntityToJson(const Entity& entity)
+{
+    Json result{
+        { "uuid", std::format("{}", static_cast<uint64_t>(entity.GetUUID())) },
+        { "name", std::string(entity.GetName()) },
+    };
+
+    if (entity.HasComponent<TransformComponent>())
+        result["transform"] = TransformToJson(entity.GetComponent<TransformComponent>());
+
+    if (entity.HasComponent<HierarchyComponent>())
+    {
+        const auto& hierarchy = entity.GetComponent<HierarchyComponent>();
+        result["parent"] = hierarchy.Parent.IsValid() ? std::format("{}", hierarchy.Parent) : std::string{};
+        result["child_count"] = hierarchy.Children.size();
+    }
+
+    Json components = Json::array();
+    const auto add = [&components](const bool present, const char* name)
+    {
+        if (present)
+            components.push_back(name);
+    };
+    add(entity.HasComponent<StaticMeshComponent>(), "StaticMesh");
+    add(entity.HasComponent<SkinnedMeshComponent>(), "SkinnedMesh");
+    add(entity.HasComponent<CameraComponent>(), "Camera");
+    add(entity.HasComponent<DirectionalLightComponent>(), "DirectionalLight");
+    add(entity.HasComponent<PointLightComponent>(), "PointLight");
+    add(entity.HasComponent<GrassFieldComponent>(), "GrassField");
+    add(entity.HasComponent<GrassInteractorComponent>(), "GrassInteractor");
+    add(entity.HasComponent<ParticleEmitterComponent>(), "ParticleEmitter");
+    add(entity.HasComponent<AIStateMachineComponent>(), "AIStateMachine");
+    add(entity.HasComponent<AIBlackboardComponent>(), "AIBlackboard");
+    add(entity.HasComponent<AIControllerComponent>(), "AIController");
+    add(entity.HasComponent<AIPerceptionComponent>(), "AIPerception");
+    add(entity.HasComponent<AnimatorComponent>(), "Animator");
+    add(entity.HasComponent<UICanvasComponent>(), "UICanvas");
+    add(entity.HasComponent<UIElementComponent>(), "UIElement");
+    result["components"] = std::move(components);
+
+    return result;
+}
+
+}
+
 EditorAutomation::EditorAutomation(EditorLayer& owner, BenchmarkController& benchmark)
     : m_Owner(owner)
     , m_Benchmark(benchmark)
@@ -260,6 +381,284 @@ void EditorAutomation::RegisterCommands(RemoteControlServer& server) const
                                if (m_Owner.m_SceneState != EditorLayer::SceneState::Edit)
                                    m_Owner.OnSceneStop();
                                return Json{ { "ok", true }, { "result", BuildSceneInfo() } };
+                           });
+
+    server.RegisterCommand("scene.entities", "Lists entities with their UUID, name, transform and component tags.",
+                           [this](const Json& args)
+                           {
+                               Scene& scene = RequireActiveScene();
+                               const std::string filter = ToLower(args.value("filter", std::string{}));
+                               Json entities = Json::array();
+
+                               for (const entt::entity handle : scene.GetRegistry().view<TagComponent>())
+                               {
+                                   Entity entity(handle, &scene);
+                                   const std::string name(entity.GetName());
+                                   if (!filter.empty() && ToLower(name).find(filter) == std::string::npos)
+                                       continue;
+                                   entities.push_back(EntityToJson(entity));
+                               }
+
+                               std::sort(entities.begin(), entities.end(), [](const Json& left, const Json& right)
+                               {
+                                   return left.value("name", std::string{}) < right.value("name", std::string{});
+                               });
+                               return Json{ { "ok", true }, { "result", entities } };
+                           });
+
+    server.RegisterCommand("entity.select", "Selects an entity by name or UUID and shows it in the inspector.",
+                           [this](const Json& args)
+                           {
+                               const Entity entity = FindEntity(args);
+                               m_Owner.m_HierarchyPanel.SetSelectedEntity(entity);
+                               return Json{ { "ok", true }, { "result", EntityToJson(entity) } };
+                           });
+
+    server.RegisterCommand("entity.transform",
+                           "Sets an entity's local translation/rotation/scale and recalculates its transforms.",
+                           [this](const Json& args)
+                           {
+                               const Entity entity = FindEntity(args);
+                               if (!entity.HasComponent<TransformComponent>())
+                                   throw std::runtime_error("The entity has no TransformComponent");
+
+                               TransformComponent& transform = entity.GetComponent<TransformComponent>();
+                               if (args.contains("translation"))
+                               {
+                                   const Json& value = args["translation"];
+                                   if (!value.is_array() || value.size() != 3)
+                                       throw std::runtime_error("'translation' must be an array of three numbers");
+                                   transform.Translation = glm::vec3(value[0].get<float>(),
+                                                                     value[1].get<float>(),
+                                                                     value[2].get<float>());
+                               }
+                               if (args.contains("rotation"))
+                               {
+                                   const Json& value = args["rotation"];
+                                   if (!value.is_array() || value.size() != 3)
+                                       throw std::runtime_error("'rotation' must be an array of three numbers");
+                                   transform.Rotation = glm::vec3(value[0].get<float>(),
+                                                                  value[1].get<float>(),
+                                                                  value[2].get<float>());
+                               }
+                               if (args.contains("scale"))
+                               {
+                                   const Json& value = args["scale"];
+                                   if (!value.is_array() || value.size() != 3)
+                                       throw std::runtime_error("'scale' must be an array of three numbers");
+                                   transform.Scale = glm::vec3(value[0].get<float>(),
+                                                               value[1].get<float>(),
+                                                               value[2].get<float>());
+                               }
+
+                               Scene& scene = RequireActiveScene();
+                               scene.MarkTransformDirty(entity);
+                               scene.CalculateEntityTransform(entity);
+                               return Json{ { "ok", true }, { "result", EntityToJson(entity) } };
+                           });
+
+    server.RegisterCommand("ui.panel", "Shows or hides an editor panel ('Debug' or 'Console').",
+                           [this](const Json& args)
+                           {
+                               const std::string name = RequireString(args, "name");
+                               const bool visible = args.value("visible", true);
+                               if (name == "Debug")
+                                   m_Owner.m_ShowDebugWindow = visible;
+                               else if (name == "Console")
+                                   m_Owner.m_ShowConsolePanel = visible;
+                               else
+                                   throw std::runtime_error("Panel must be 'Debug' or 'Console'");
+                               return Json{ { "ok", true }, { "result", Json{ { "name", name }, { "visible", visible } } } };
+                           });
+
+    server.RegisterCommand("ui.layout", "Rebuilds the dock layout ('default' or 'screenshot').",
+                           [this](const Json& args)
+                           {
+                               const std::string preset = RequireString(args, "preset");
+                               if (preset == "default")
+                                   m_Owner.m_PendingDockLayout = EditorLayer::DockLayoutPreset::Default;
+                               else if (preset == "screenshot")
+                                   m_Owner.m_PendingDockLayout = EditorLayer::DockLayoutPreset::Screenshot;
+                               else
+                                   throw std::runtime_error("Layout preset must be 'default' or 'screenshot'");
+                               return Json{ { "ok", true }, { "result", Json{ { "preset", preset } } } };
+                           });
+
+    server.RegisterCommand("ui.window_rect", "Places and sizes a floating editor window by title.",
+                           [this](const Json& args)
+                           {
+                               EditorLayer::PendingWindowRect rect;
+                               rect.Title = RequireString(args, "title");
+                               rect.Position = glm::vec2(args.value("x", 0.0f), args.value("y", 0.0f));
+                               rect.Size = glm::vec2(args.value("width", 0.0f), args.value("height", 0.0f));
+                               if (rect.Size.x <= 0.0f || rect.Size.y <= 0.0f)
+                                   throw std::runtime_error("'width' and 'height' must be positive");
+                               m_Owner.m_PendingWindowRects.push_back(rect);
+                               return Json{ { "ok", true }, { "result", Json{ { "title", rect.Title } } } };
+                           });
+
+    server.RegisterCommand("ui.open_material_editor", "Opens the material editor for a .kbrmat source asset.",
+                           [this](const Json& args)
+                           {
+                               const std::string path = RequireString(args, "path");
+                               const std::filesystem::path resolved = ResolveAssetPath(path);
+                               m_Owner.m_AssetsPanel->OpenMaterialEditor(resolved);
+                               return Json{ { "ok", true }, { "result", Json{ { "path", resolved.generic_string() } } } };
+                           });
+
+    server.RegisterCommand("ui.material_editor_rect",
+                           "Opens the material editor for a .kbrmat source and places its window.",
+                           [this](const Json& args)
+                           {
+                               const std::string path = RequireString(args, "path");
+                               const std::filesystem::path resolved = ResolveAssetPath(path);
+                               m_Owner.m_AssetsPanel->OpenMaterialEditor(resolved);
+
+                               const glm::vec2 position(args.value("x", 0.0f), args.value("y", 0.0f));
+                               const glm::vec2 size(args.value("width", 640.0f), args.value("height", 900.0f));
+                               if (!m_Owner.m_AssetsPanel->SetMaterialEditorWindowRect(resolved, position, size))
+                                   throw std::runtime_error("Could not place the material editor");
+                               return Json{ { "ok", true }, { "result", Json{
+                                   { "path", resolved.generic_string() },
+                                   { "position", Json::array({ position.x, position.y }) },
+                                   { "size", Json::array({ size.x, size.y }) } } } };
+                           });
+
+    server.RegisterCommand("ui.close_material_editors", "Closes every floating material editor.",
+                           [this](const Json&)
+                           {
+                               m_Owner.m_AssetsPanel->CloseMaterialEditors();
+                               return Json{ { "ok", true }, { "result", Json{ { "closed", true } } } };
+                           });
+
+    server.RegisterCommand("ui.material_editor_alpha",
+                           "Sets the material editor working copy's alpha mode for a screenshot.",
+                           [this](const Json& args)
+                           {
+                               const std::string path = RequireString(args, "path");
+                               const std::string mode = args.value("mode", std::string("mask"));
+                               AlphaMode alphaMode = AlphaMode::Mask;
+                               if (mode == "opaque")
+                                   alphaMode = AlphaMode::Opaque;
+                               else if (mode == "mask")
+                                   alphaMode = AlphaMode::Mask;
+                               else if (mode == "blend")
+                                   alphaMode = AlphaMode::Blend;
+                               else
+                                   throw std::runtime_error("Alpha mode must be opaque, mask or blend");
+
+                               const float cutoff = args.value("cutoff", 0.5f);
+                               const std::filesystem::path resolved = ResolveAssetPath(path);
+                               if (!m_Owner.m_AssetsPanel->SetMaterialEditorAlphaMode(resolved, alphaMode, cutoff))
+                                   throw std::runtime_error("The material editor is not open for that material");
+                               return Json{ { "ok", true }, { "result", Json{ { "mode", mode }, { "cutoff", cutoff } } } };
+                           });
+
+    server.RegisterCommand("ui.open_ai_editor", "Opens the AI state-tree editor, optionally on a .kbrai asset.",
+                           [this](const Json& args)
+                           {
+                               m_Owner.m_AIEditorPanel.SetOpen(true);
+                               Json result{ { "open", true } };
+                               if (args.contains("path") && args["path"].is_string())
+                               {
+                                   const std::filesystem::path resolved = ResolveAssetPath(args["path"].get<std::string>());
+                                   const Ref<EditorAssetManager> assetManager =
+                                       Project::GetActive()->GetEditorAssetManager();
+                                   if (!assetManager)
+                                       throw std::runtime_error("No editor asset manager");
+                                   const AssetHandle handle = assetManager->ImportAsset(resolved);
+                                   if (!handle.IsValid() || !m_Owner.m_AIEditorPanel.OpenAsset(handle))
+                                       throw std::runtime_error("Could not open the AI state tree");
+                                   result["path"] = resolved.generic_string();
+                                   result["asset"] = std::format("{}", static_cast<uint64_t>(handle));
+                               }
+                               return Json{ { "ok", true }, { "result", result } };
+                           });
+
+    server.RegisterCommand("ui.asset_browser", "Sets the directory shown by the asset browser.",
+                           [this](const Json& args)
+                           {
+                               const std::string path = RequireString(args, "path");
+                               const std::filesystem::path resolved = ResolveAssetPath(path);
+                               m_Owner.m_AssetsPanel->SetCurrentDir(resolved);
+                               m_Owner.m_AssetsPanel->RequestRefresh();
+                               return Json{ { "ok", true }, { "result", Json{ { "path", resolved.generic_string() } } } };
+                           });
+
+    server.RegisterCommand("window.set_size", "Resizes the editor window (client area).",
+                           [this](const Json& args)
+                           {
+                               const int width = args.value("width", 0);
+                               const int height = args.value("height", 0);
+                               if (width < 320 || height < 240)
+                                   throw std::runtime_error("Window size must be at least 320x240");
+                               Application::Get().SetWindowSize(width, height);
+                               const vk::Extent2D extent = VulkanContext::Get().GetSwapchainExtent();
+                               return Json{ { "ok", true }, { "result", Json{
+                                   { "requested", Json::array({ width, height }) },
+                                   { "swapchain_extent", Json::array({ extent.width, extent.height }) } } } };
+                           });
+
+    server.RegisterCommand("window.set_capture_size",
+                           "Makes the window borderless at the top-left corner and resizes its client area.",
+                           [this](const Json& args)
+                           {
+                               const int width = args.value("width", 0);
+                               const int height = args.value("height", 0);
+                               if (width < 320 || height < 240)
+                                   throw std::runtime_error("Window size must be at least 320x240");
+                               Application::Get().SetCaptureWindowSize(width, height);
+                               const vk::Extent2D extent = VulkanContext::Get().GetSwapchainExtent();
+                               return Json{ { "ok", true }, { "result", Json{
+                                   { "requested", Json::array({ width, height }) },
+                                   { "swapchain_extent", Json::array({ extent.width, extent.height }) } } } };
+                           });
+
+    server.RegisterCommand("screenshot.capture",
+                           "Captures the viewport (render image) or the whole window (with the editor UI) to a PNG.",
+                           [this](const Json& args)
+                           {
+                               const std::string path = RequireString(args, "path");
+                               const std::string source = args.value("source", std::string("viewport"));
+                               const std::filesystem::path resolved = std::filesystem::absolute(path);
+
+                               if (source == "window")
+                               {
+                                   VulkanContext::Get().RequestWindowCapture(resolved);
+                                   return Json{ { "ok", true }, { "result", Json{
+                                       { "queued", true },
+                                       { "source", source },
+                                       { "path", resolved.generic_string() } } } };
+                               }
+                               if (source != "viewport")
+                                   throw std::runtime_error("'source' must be 'viewport' or 'window'");
+
+                               std::string error;
+                               if (!Renderer::CaptureOutputImage(resolved, error))
+                                   throw std::runtime_error(error);
+
+                               const glm::vec2 outputSize = Renderer::GetOutputImageSize();
+                               return Json{ { "ok", true }, { "result", Json{
+                                   { "queued", false },
+                                   { "source", source },
+                                   { "path", resolved.generic_string() },
+                                   { "width", outputSize.x },
+                                   { "height", outputSize.y } } } };
+                           });
+
+    server.RegisterCommand("screenshot.status", "Returns the state of the last window capture.",
+                           [this](const Json&)
+                           {
+                               const auto status = VulkanContext::Get().GetWindowCaptureStatus();
+                               const glm::vec2 viewportSize = Renderer::GetOutputImageSize();
+                               return Json{ { "ok", true }, { "result", Json{
+                                   { "pending", status.Pending },
+                                   { "path", status.Path },
+                                   { "error", status.Error },
+                                   { "width", status.Width },
+                                   { "height", status.Height },
+                                   { "serial", status.Serial },
+                                   { "viewport_size", Json::array({ viewportSize.x, viewportSize.y }) } } } };
                            });
 
     server.RegisterCommand("camera.get", "Returns the editor camera pose.",

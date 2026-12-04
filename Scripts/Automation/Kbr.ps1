@@ -95,6 +95,40 @@ switch ($verb) {
             Show-Json (Send-KbrCommand -Port $Port -Command 'viewport.reset')
         }
     }
+    'shot' {
+        if ($rest.Count -eq 0) { throw 'Usage: shot <path> [window|viewport]' }
+        $path = $rest[0]
+        $source = 'viewport'
+        if ($rest.Count -ge 2) { $source = $rest[1] }
+        if (-not [System.IO.Path]::IsPathRooted($path)) {
+            $path = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $path))
+        }
+        $result = Send-KbrCommand -Port $Port -Command 'screenshot.capture' `
+            -Arguments @{ path = $path; source = $source } -TimeoutMilliseconds $TimeoutMilliseconds
+        if ($source -eq 'window') {
+            for ($i = 0; $i -lt 300; $i++) {
+                $status = Send-KbrCommand -Port $Port -Command 'screenshot.status'
+                if (-not $status.pending) {
+                    if ($status.error) { throw "Screenshot failed: $($status.error)" }
+                    break
+                }
+                Start-Sleep -Milliseconds 100
+            }
+            Show-Json $status
+        }
+        else {
+            Show-Json $result
+        }
+    }
+    'entities' {
+        $entityArguments = @{}
+        if ($rest.Count -gt 0) { $entityArguments.filter = $rest[0] }
+        Show-Json (Send-KbrCommand -Port $Port -Command 'scene.entities' -Arguments $entityArguments)
+    }
+    'select' {
+        if ($rest.Count -eq 0) { throw 'Usage: select <name>' }
+        Show-Json (Send-KbrCommand -Port $Port -Command 'entity.select' -Arguments @{ name = ($rest -join ' ') })
+    }
     'bench' {
         $warmup = 120
         $frames = 600
@@ -137,6 +171,6 @@ switch ($verb) {
         Show-Json (Send-KbrCommand -Port $Port -Command 'help')
     }
     default {
-        throw "Unknown command '$verb'. Use status, scenes, scene, settings, get, set, camera, viewport, bench, request or quit."
+        throw "Unknown command '$verb'. Use status, scenes, scene, settings, get, set, camera, viewport, shot, entities, select, bench, request or quit."
     }
 }

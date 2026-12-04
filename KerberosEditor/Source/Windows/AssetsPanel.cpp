@@ -901,6 +901,34 @@ std::string AssetStatusLabel(const AssetHandle handle,
         }
     }
 
+	bool AssetsPanel::SetMaterialEditorWindowRect(const std::filesystem::path& materialPath,
+	                                              const glm::vec2& position,
+	                                              const glm::vec2& size)
+	{
+		const std::string key = std::filesystem::absolute(materialPath).string();
+		const auto it = m_OpenMaterialEditors.find(key);
+		if (it == m_OpenMaterialEditors.end())
+			return false;
+
+		it->second.PendingPosition = position;
+		it->second.PendingSize = size;
+		return true;
+	}
+
+	bool AssetsPanel::SetMaterialEditorAlphaMode(const std::filesystem::path& materialPath,
+	                                             const AlphaMode mode,
+	                                             const float cutoff)
+	{
+		const std::string key = std::filesystem::absolute(materialPath).string();
+		const auto it = m_OpenMaterialEditors.find(key);
+		if (it == m_OpenMaterialEditors.end() || !it->second.WorkingCopy)
+			return false;
+
+		it->second.WorkingCopy->AlphaMode = mode;
+		it->second.WorkingCopy->AlphaCutoff = cutoff;
+		return true;
+	}
+
 	void AssetsPanel::DrawMaterialTextureField(const char* label, Ref<Texture2D>& texture)
     {
         const std::string_view name(label);
@@ -971,6 +999,16 @@ std::string AssetStatusLabel(const AssetHandle handle,
                 std::string("Material Editor - ") + state.Filepath.filename().string() + "##" + key;
 
             bool beginWasCalled = false;
+
+            if (state.PendingPosition.has_value() && state.PendingSize.has_value())
+            {
+                ImGui::SetNextWindowPos(ImVec2(state.PendingPosition->x, state.PendingPosition->y),
+                                        ImGuiCond_Always);
+                ImGui::SetNextWindowSize(ImVec2(state.PendingSize->x, state.PendingSize->y),
+                                         ImGuiCond_Always);
+                state.PendingPosition.reset();
+                state.PendingSize.reset();
+            }
 
             if (open ? ImGui::Begin(windowTitle.c_str(), &open) : false)
             {

@@ -152,7 +152,7 @@ Thumbs.db
 		/// layout does not contain the editor's panels (first launch, or an
 		/// imgui.ini written by an older editor layout), so panel placement does
 		/// not rely on ini contents.
-		void BuildDefaultDockLayout(const ImGuiID dockspaceId)
+		void BuildEditorDockLayout(const ImGuiID dockspaceId, const bool screenshotLayout)
 		{
 			const ImGuiViewport* viewport = ImGui::GetMainViewport();
 
@@ -167,21 +167,46 @@ Thumbs.db
 			const float toolbarHeight = buttonSize + ImGui::GetFrameHeight() + 10.0f;
 			const float toolbarRatio = toolbarHeight / viewport->WorkSize.y;
 
+			/// The screenshot layout keeps the inspector on the right and gives
+			/// the viewport more width, matching how figures are usually framed.
+			const float leftRatio = screenshotLayout ? 0.21f : 0.26f;
+			const float rightRatio = screenshotLayout ? 0.23f : 0.20f;
+			const float bottomRatio = screenshotLayout ? 0.28f : 0.25f;
+
 			ImGuiID center = dockspaceId;
-			ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.26f, nullptr, &center);
-			const ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.20f, nullptr, &center);
+			ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, leftRatio, nullptr, &center);
+			ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, rightRatio, nullptr, &center);
 			const ImGuiID toolbar = ImGui::DockBuilderSplitNode(center, ImGuiDir_Up, toolbarRatio, nullptr, &center);
-			const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.25f, nullptr, &center);
-			const ImGuiID leftBottom = ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.30f, nullptr, &left);
+			const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, bottomRatio, nullptr, &center);
+			const ImGuiID leftBottom = screenshotLayout
+				? 0
+				: ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.30f, nullptr, &left);
+			/// The screenshot layout keeps the inspector on the right with the
+			/// console underneath it, and gives the asset browser the bottom
+			/// strip of the viewport column. The interactive default keeps
+			/// Assets and Console as tabs under the viewport.
+			const ImGuiID rightBottom = screenshotLayout
+				? ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.34f, nullptr, &right)
+				: bottom;
 
 			ImGui::DockBuilderDockWindow("Toolbar", toolbar);
 			ImGui::DockBuilderDockWindow("Hierarchy", left);
-			ImGui::DockBuilderDockWindow("Properties", leftBottom);
+			ImGui::DockBuilderDockWindow("Properties", screenshotLayout ? right : leftBottom);
 			ImGui::DockBuilderDockWindow("Assets", bottom);
-			ImGui::DockBuilderDockWindow("Console", bottom);
+			ImGui::DockBuilderDockWindow("Console", rightBottom);
 			ImGui::DockBuilderDockWindow("Debug", right);
 			ImGui::DockBuilderDockWindow("Viewport", center);
 			ImGui::DockBuilderFinish(dockspaceId);
+		}
+
+		void BuildDefaultDockLayout(const ImGuiID dockspaceId)
+		{
+			BuildEditorDockLayout(dockspaceId, false);
+		}
+
+		void BuildScreenshotDockLayout(const ImGuiID dockspaceId)
+		{
+			BuildEditorDockLayout(dockspaceId, true);
 		}
 
 		/// Returns true when every editor panel is docked under the given
@@ -523,13 +548,23 @@ Thumbs.db
 				if (!HasEditorDockLayout(dockspaceId))
 					BuildDefaultDockLayout(dockspaceId);
 			}
+
+			if (m_PendingDockLayout.has_value())
+			{
+				if (*m_PendingDockLayout == DockLayoutPreset::Screenshot)
+					BuildScreenshotDockLayout(dockspaceId);
+				else
+					BuildDefaultDockLayout(dockspaceId);
+				m_PendingDockLayout.reset();
+			}
 		}
 
 		DrawMenuBar();
 
 		m_HierarchyPanel.OnImGuiRender();
 		m_AssetsPanel->OnImGuiRender();
-		m_ConsolePanel.OnImGuiRender();
+		if (m_ShowConsolePanel)
+			m_ConsolePanel.OnImGuiRender();
 
 		m_InspectorPanel.SetContext(&m_HierarchyPanel, m_AssetsPanel.get());
 		m_InspectorPanel.OnImGuiRender();
@@ -548,11 +583,14 @@ Thumbs.db
 
 		DrawViewport();
 
-		DrawDebugWindow();
+		if (m_ShowDebugWindow)
+			DrawDebugWindow();
 
 		DrawToolbar();
 
 		m_NotificationManager.RenderNotifications();
+
+		ApplyPendingWindowRects();
 
 		ImGui::End();
 
@@ -1533,6 +1571,12 @@ Thumbs.db
 				                          m_AIEditorPanel.IsOpen()))
 					m_AIEditorPanel.SetOpen(!m_AIEditorPanel.IsOpen());
 
+				if (EditorIcons::MenuItem(EditorIcon::PanelConsole, "Console", nullptr, m_ShowConsolePanel))
+					m_ShowConsolePanel = !m_ShowConsolePanel;
+
+				if (EditorIcons::MenuItem(EditorIcon::PanelDebug, "Debug", nullptr, m_ShowDebugWindow))
+					m_ShowDebugWindow = !m_ShowDebugWindow;
+
 				if (EditorIcons::MenuItem(EditorIcon::ActionWireframe, "Show Wireframe"))
 				{
 					/*m_ShowWireframe = !m_ShowWireframe;
@@ -1560,6 +1604,25 @@ Thumbs.db
 
 			ImGui::EndMenuBar();
 		}
+	}
+
+	void EditorLayer::ApplyPendingWindowRects()
+	{
+		if (m_PendingWindowRects.empty())
+			return;
+
+		for (const PendingWindowRect& rect : m_PendingWindowRects)
+		{
+			if (rect.Title.empty() || rect.Size.x <= 0.0f || rect.Size.y <= 0.0f)
+				continue;
+			if (ImGui::FindWindowByName(rect.Title.c_str()) == nullptr)
+				continue;
+
+			ImGui::SetWindowPos(rect.Title.c_str(), ImVec2(rect.Position.x, rect.Position.y));
+			ImGui::SetWindowSize(rect.Title.c_str(), ImVec2(rect.Size.x, rect.Size.y));
+		}
+
+		m_PendingWindowRects.clear();
 	}
 
 	void EditorLayer::Undo()

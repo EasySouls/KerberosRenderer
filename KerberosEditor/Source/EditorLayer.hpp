@@ -28,6 +28,7 @@
 #include <memory>
 #include <filesystem>
 #include <optional>
+#include <vector>
 
 
 namespace Kerberos
@@ -89,6 +90,7 @@ namespace Kerberos
 		void DrawToolbar();
 		void DrawMenuBar();
 		void DrawDebugWindow() const;
+		void ApplyPendingWindowRects();
 
 		void CalculateEntityTransform(const Entity& entity) const;
 
@@ -165,6 +167,28 @@ namespace Kerberos
 		};
 		SceneState m_SceneState = SceneState::Edit;
 		bool m_IsEditorPaused = false;
+
+		/// Dock layout presets that automation can request. The request is
+		/// consumed inside the ImGui frame, before any panel begins.
+		enum class DockLayoutPreset : uint8_t
+		{
+			Default,
+			Screenshot
+		};
+		std::optional<DockLayoutPreset> m_PendingDockLayout;
+
+		/// Floating-window geometry requests (material editor, AI editor).
+		/// Applied after the panels are submitted so the next frame uses them.
+		struct PendingWindowRect
+		{
+			std::string Title;
+			glm::vec2 Position{ 0.0f };
+			glm::vec2 Size{ 0.0f };
+		};
+		std::vector<PendingWindowRect> m_PendingWindowRects;
+
+		bool m_ShowConsolePanel = true;
+		bool m_ShowDebugWindow = true;
 
 		bool m_ViewportFocused = false;
 		bool m_ViewportHovered = false;
