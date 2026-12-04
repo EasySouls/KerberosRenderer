@@ -823,8 +823,11 @@ declared next to each `BeginRenderPassDebugLabel` call and must leave scope at
 the matching `EndRenderPassDebugLabel`; `VulkanContext::RecordCommandBuffer`
 calls `TracyVkCollect` once per frame before closing the command buffer. The
 Tracy Vulkan context is created only when `VK_EXT_calibrated_timestamps` is
-active and the graphics queue reports `timestampValidBits > 0`, and it is
-destroyed in `VulkanContext::Cleanup`. VRAM plots (`VRAM Used (MB)`,
+active and the graphics queue reports `timestampValidBits > 0`. There is one
+context per profiled physical queue; queue roles that alias the same queue share
+it. `VulkanContext::Cleanup` releases each unique context with `TracyVkDestroy`
+(never `delete`, the context comes from `tracy_malloc`) exactly once, before
+releasing the calibration command buffers and the device. VRAM plots (`VRAM Used (MB)`,
 `VRAM Budget (MB)`) come from the VMA heap budgets summed over device-local
 heaps in `MemoryBudget::UpdateMemoryBudgetInfo`. See `docs/TracyProfiling.md`.
 
