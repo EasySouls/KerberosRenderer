@@ -25,6 +25,22 @@ namespace Kerberos
 		CubemapDescriptor descriptor;
 
 		const auto& absolutePath = std::filesystem::absolute(filepath);
+		const std::filesystem::path descriptorDirectory = absolutePath.parent_path();
+
+		// Descriptor-relative paths are the portable form: resolve them beside
+		// the .kbrcubemap first, then fall back to the authored path so older
+		// project-root-relative descriptors keep working.
+		const auto resolveReferencedPath = [&descriptorDirectory](const std::filesystem::path& authored)
+		{
+			if (authored.is_absolute())
+				return authored;
+
+			std::error_code ec;
+			const std::filesystem::path besideDescriptor = descriptorDirectory / authored;
+			if (std::filesystem::exists(besideDescriptor, ec) && !ec)
+				return besideDescriptor;
+			return authored;
+		};
 
 		YAML::Node node;
 		try
@@ -41,7 +57,7 @@ namespace Kerberos
 		// The six-face form is what makes HDR (.hdr) environment authoring usable.
         if (node["Path"].IsDefined())
 		{
-			const std::filesystem::path texPath = node["Path"].as<std::string>();
+			const std::filesystem::path texPath = resolveReferencedPath(node["Path"].as<std::string>());
 
 			std::string extension = texPath.extension().string();
 			std::ranges::transform(extension, extension.begin(), [](const unsigned char value)
@@ -80,12 +96,12 @@ namespace Kerberos
 		if (auto cubemapNode = node["Cubemap"])
 		{
 			descriptor.Name = cubemapNode["Name"].as<std::string>();
-			descriptor.RightPath = cubemapNode["RightFace"].as<std::string>();
-			descriptor.LeftPath = cubemapNode["LeftFace"].as<std::string>();
-			descriptor.TopPath = cubemapNode["TopFace"].as<std::string>();
-			descriptor.BottomPath = cubemapNode["BottomFace"].as<std::string>();
-			descriptor.FrontPath = cubemapNode["FrontFace"].as<std::string>();
-			descriptor.BackPath = cubemapNode["BackFace"].as<std::string>();
+			descriptor.RightPath = resolveReferencedPath(cubemapNode["RightFace"].as<std::string>());
+			descriptor.LeftPath = resolveReferencedPath(cubemapNode["LeftFace"].as<std::string>());
+			descriptor.TopPath = resolveReferencedPath(cubemapNode["TopFace"].as<std::string>());
+			descriptor.BottomPath = resolveReferencedPath(cubemapNode["BottomFace"].as<std::string>());
+			descriptor.FrontPath = resolveReferencedPath(cubemapNode["FrontFace"].as<std::string>());
+			descriptor.BackPath = resolveReferencedPath(cubemapNode["BackFace"].as<std::string>());
 			descriptor.IsSRGB = cubemapNode["IsSRGB"].as<bool>(false);
 		}
 		else

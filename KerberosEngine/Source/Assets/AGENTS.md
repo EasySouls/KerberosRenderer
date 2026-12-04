@@ -274,8 +274,11 @@ Deferred texture features (not yet implemented):
   sources directly through `RuntimeAssetLoader` (`TextureCube` case) so
   `EnvironmentComponent` works in-editor; packaged runtime cubemaps still need a
   cache-payload importer. A `Path` entry must point at KTX2; six-face
-  descriptors can use HDR/LDR raster faces. Equirectangular HDR-to-cubemap
-  conversion is not implemented.
+  descriptors can use HDR/LDR raster faces. Relative `Path`/face references are
+  resolved beside the `.kbrcubemap` first and fall back to the authored path
+  for older project-root-relative descriptors, so descriptors do not depend on
+  the process working directory. Equirectangular HDR-to-cubemap conversion is
+  not implemented.
 - The legacy `TextureImporter`/`AssetImporter` direct-loading path remains in
   the codebase.
 - The sRGB import option is editable only for raster sources. Authored KTX/KTX2
