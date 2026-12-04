@@ -2426,11 +2426,24 @@ namespace Kerberos
 	    m_DeferredReclaimer->Flush();
 
 #if defined(KBR_ENABLE_TRACY)
-		for (int i = 0; i < s_TracyContexts.size(); i++)
-        {
-            delete s_TracyContexts[i];
-		    s_TracyContexts[i] = nullptr;
-        }
+		// Queue roles may alias the same physical queue, so several slots can
+		// hold the same context.
+		for (TracyVkCtx& slot : s_TracyContexts)
+		{
+			const TracyVkCtx context = slot;
+			if (context == nullptr)
+				continue;
+
+			for (TracyVkCtx& alias : s_TracyContexts)
+			{
+				if (alias == context)
+					alias = nullptr;
+			}
+
+			TracyVkDestroy(context);
+		}
+		for (auto& buffer : s_TracyCalibrationBuffers)
+			buffer.reset();
 #endif
 
 		ImGui_ImplVulkan_Shutdown();

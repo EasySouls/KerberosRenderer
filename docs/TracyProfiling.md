@@ -73,11 +73,13 @@ GPU profiling needs:
 - a graphics queue with `timestampValidBits > 0`.
 
 If either is unavailable, the Tracy Vulkan context is not created, a warning is
-logged, and CPU zones/memory events still work. `TracyVkContextCalibrated` owns
-a query pool, so the context is destroyed in `VulkanContext::Cleanup` before the
-device is released. Only one context exists per graphics queue for now; add one
-context per queue if zones are eventually recorded on compute or transfer
-queues.
+logged, and CPU zones/memory events still work. `TracyVkContextCalibrated`
+allocates with `tracy_malloc` and owns a query pool, so each context is released
+with `TracyVkDestroy` in `VulkanContext::Cleanup` before the device is released;
+never `delete` it. There is one context per profiled physical queue, and queue
+roles that alias the same family/queue share it, so the cleanup destroys every
+unique context exactly once (the aliased slots must not be freed again) and then
+releases the calibration command buffers while the device is still alive.
 
 ## Plots
 
