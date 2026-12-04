@@ -81,7 +81,8 @@ namespace Kerberos
 
             const float drawSize = size > 0.0f ? size : ImGui::GetFontSize() * 1.15f;
             const ImVec4 color = tint ? *tint : TextTint();
-            ImGui::ImageWithBg(texture, ImVec2(drawSize, drawSize), ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+
+            ImGui::ImageWithBg(texture, ImVec2(drawSize, drawSize), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f),
                                ImVec4(0.0f, 0.0f, 0.0f, 0.0f), color);
         }
 
@@ -94,7 +95,8 @@ namespace Kerberos
             const ImVec4 background = active
                 ? ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive)
                 : ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-            return ImGui::ImageButton(id, texture, ImVec2(size, size), ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+
+            return ImGui::ImageButton(id, texture, ImVec2(size, size), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f),
                                       background, TextTint());
         }
 

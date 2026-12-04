@@ -102,7 +102,11 @@ white-on-transparent PNGs (with SVG sources and `icons.json` beside them).
 them to ImGui texture IDs once, and releases them in `OnDetach`. Panels should
 use its `Draw`/`ImageButton`/`Selectable`/`MenuItem` helpers (tinted from the
 ImGui text color) instead of hard-coded placeholder text or per-panel texture
-loads. Use `ForAssetType` for asset rows and pickers. Add new glyphs to both the
+loads. `TextureImporter` flips raster sources vertically for the renderer, so
+`EditorIcons` samples its textures with flipped V coordinates
+(`uv0=(0,1)`, `uv1=(1,0)`) to display the authored top-down glyphs upright; keep
+those flips inside the helpers rather than in each panel. Use `ForAssetType` for
+asset rows and pickers. Add new glyphs to both the
 PNG/SVG set and the `KBR_EDITOR_ICON_LIST` macro.
 
 ## Panels and integration
