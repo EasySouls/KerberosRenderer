@@ -14,5 +14,8 @@ namespace Kerberos
 		vk::DeviceAddress BufferAddress = 0;
 		vk::DeviceSize BufferOffset = 0;
 		void* MappedData = nullptr;
+
+		// Selects which backend owns/describes this set.
+		bool UsesDescriptorBuffer = false;
 	};
 }

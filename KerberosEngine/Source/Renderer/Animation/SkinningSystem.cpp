@@ -251,8 +251,7 @@ void SkinningSystem::AddPasses(RenderGraph::Graph& graph, const uint32_t frameIn
         {
             m_SkinningPipeline->Bind(cmd);
 
-            const std::vector<ShaderResourceSet> sets{ resourceSet };
-            DescriptorManager::BindSets(cmd, vk::PipelineBindPoint::eCompute, m_SkinningPipelineLayout, 0, sets);
+            DescriptorManager::BindSets(cmd, vk::PipelineBindPoint::eCompute, m_SkinningPipelineLayout, 0, { resourceSet });
 
             for (const SkinJob& job : jobs)
             {

@@ -2,6 +2,8 @@
 
 #include "Vulkan.hpp"
 #include "VulkanContext.hpp"
+#include "DescriptorManager.hpp"
+#include "DescriptorWriter.hpp"
 #include "Shaders/Shader.hpp"
 #include "Utils.hpp"
 #include "Profiling/Profilers.hpp"
@@ -168,11 +170,8 @@ namespace Kerberos::SkyboxUtils
 		// Descriptors
 		std::vector<vk::DescriptorSetLayoutBinding> setLayoutBindings = {};
 
-		vk::DescriptorSetLayoutCreateInfo descriptorsetlayoutInfo{
-			.bindingCount = static_cast<uint32_t>(setLayoutBindings.size()),
-			.pBindings = setLayoutBindings.data()
-		};
-		vk::raii::DescriptorSetLayout descriptorSetLayout = device.createDescriptorSetLayout(descriptorsetlayoutInfo);
+		vk::raii::DescriptorSetLayout descriptorSetLayout =
+			DescriptorManager::CreateDescriptorSetLayout(setLayoutBindings, false);
 		context.SetObjectDebugName(descriptorSetLayout, "BRDFLUT_DescriptorSetLayout");
 
 
@@ -579,11 +578,7 @@ namespace Kerberos::SkyboxUtils
 					.stageFlags = vk::ShaderStageFlagBits::eFragment
 				}
 			};
-			vk::DescriptorSetLayoutCreateInfo descriptorsetlayoutInfo{
-				.bindingCount = static_cast<uint32_t>(setLayoutBindings.size()),
-				.pBindings = setLayoutBindings.data()
-			};
-			descriptorSetLayout = device.createDescriptorSetLayout(descriptorsetlayoutInfo);
+			descriptorSetLayout = DescriptorManager::CreateDescriptorSetLayout(setLayoutBindings, false);
 			context.SetObjectDebugName(descriptorSetLayout, "IrradianceCube_DescriptorSetLayout");
 		}
 
@@ -618,15 +613,12 @@ namespace Kerberos::SkyboxUtils
 			descriptorSet = std::move(descriptorSets[0]);
 			context.SetObjectDebugName(descriptorSet, "IrradianceCube_DescriptorSet");
 
-			vk::WriteDescriptorSet writeDescriptorSet{
-				.dstSet = *descriptorSet,
-				.dstBinding = 0,
-				.dstArrayElement = 0,
-				.descriptorCount = 1,
-				.descriptorType = vk::DescriptorType::eCombinedImageSampler,
-				.pImageInfo = &envMapDescriptor
-			};
-			device.updateDescriptorSets(writeDescriptorSet, nullptr);
+			ShaderResourceSet resourceSet{};
+			resourceSet.DescriptorSet = *descriptorSet;
+
+			DescriptorWriter writer(descriptorSetLayout, resourceSet);
+			writer.WriteCombinedImageSampler(0, envMapDescriptor);
+			writer.Flush();
 		}
 
 		// Pipeline layout
@@ -831,7 +823,9 @@ namespace Kerberos::SkyboxUtils
 				cmd.pushConstants<PushBlock>(*pipelinelayout, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, pushBlock);
 
 				cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
-				cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelinelayout, 0, *descriptorSet, {});
+				ShaderResourceSet resourceSet{};
+				resourceSet.DescriptorSet = *descriptorSet;
+				DescriptorManager::BindSets(cmd, vk::PipelineBindPoint::eGraphics, pipelinelayout, 0, { resourceSet });
 
 				cubeMesh.Draw(cmd);
 
@@ -1139,11 +1133,7 @@ namespace Kerberos::SkyboxUtils
 					.stageFlags = vk::ShaderStageFlagBits::eFragment
 				}
 			};
-			vk::DescriptorSetLayoutCreateInfo descriptorsetlayoutInfo{
-				.bindingCount = static_cast<uint32_t>(setLayoutBindings.size()),
-				.pBindings = setLayoutBindings.data()
-			};
-			descriptorSetLayout = device.createDescriptorSetLayout(descriptorsetlayoutInfo);
+			descriptorSetLayout = DescriptorManager::CreateDescriptorSetLayout(setLayoutBindings, false);
 			context.SetObjectDebugName(descriptorSetLayout, "PrefilteredEnvMap_DescriptorSetLayout");
 		}
 
@@ -1178,15 +1168,12 @@ namespace Kerberos::SkyboxUtils
 			descriptorSet = std::move(descriptorSets[0]);
 			context.SetObjectDebugName(descriptorSet, "PrefilteredEnvMap_DescriptorSet");
 
-			vk::WriteDescriptorSet writeDescriptorSet{
-				.dstSet = *descriptorSet,
-				.dstBinding = 0,
-				.dstArrayElement = 0,
-				.descriptorCount = 1,
-				.descriptorType = vk::DescriptorType::eCombinedImageSampler,
-				.pImageInfo = &envMapDescriptor
-			};
-			device.updateDescriptorSets(writeDescriptorSet, nullptr);
+			ShaderResourceSet resourceSet{};
+			resourceSet.DescriptorSet = *descriptorSet;
+
+			DescriptorWriter writer(descriptorSetLayout, resourceSet);
+			writer.WriteCombinedImageSampler(0, envMapDescriptor);
+			writer.Flush();
 		}
 
 		// Pipeline layout
@@ -1391,7 +1378,9 @@ namespace Kerberos::SkyboxUtils
 				cmd.pushConstants<PushBlock>(*pipelinelayout, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, pushBlock);
 
 				cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
-				cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelinelayout, 0, *descriptorSet, {});
+				ShaderResourceSet resourceSet{};
+				resourceSet.DescriptorSet = *descriptorSet;
+				DescriptorManager::BindSets(cmd, vk::PipelineBindPoint::eGraphics, pipelinelayout, 0, { resourceSet });
 
 				cubeMesh.Draw(cmd);
 

@@ -2,6 +2,7 @@
 #include "UIRenderer.hpp"
 
 #include "Buffer.hpp"
+#include "Renderer/DescriptorManager.hpp"
 #include "Renderer/GraphicsPipeline.hpp"
 #include "Renderer/Shaders/Shader.hpp"
 #include "Renderer/TextureManager.hpp"
@@ -178,8 +179,8 @@ void UIRenderer::Render(const vk::raii::CommandBuffer& cmd, const uint32_t frame
 
 	cmd.bindVertexBuffers(0, { *vertexBuffer.Buffer }, { 0 });
 	cmd.bindIndexBuffer(*indexBuffer.Buffer, 0, vk::IndexType::eUint32);
-	cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *m_PipelineLayout, 0,
-	                       { m_TextureManager->GetGlobalDescriptorSet() }, {});
+	DescriptorManager::BindSets(cmd, vk::PipelineBindPoint::eGraphics, m_PipelineLayout, 0,
+	                            { m_TextureManager->GetGlobalDescriptorSet() });
 
 	const UIPushConstants pushConstants{ .ScreenSize = screenSize };
 	cmd.pushConstants<UIPushConstants>(*m_PipelineLayout,

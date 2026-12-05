@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core/Core.hpp"
+#include "ShaderResourceSet.hpp"
 #include "Textures/Texture2D.hpp"
 #include "Assets/Asset.hpp"
 
@@ -35,7 +36,7 @@ namespace Kerberos
 		uint32_t RegisterTexture(const Ref<Texture2D>& texture);
 
 		vk::DescriptorSetLayout GetGlobalDescriptorSetLayout() const;
-		vk::DescriptorSet GetGlobalDescriptorSet() const;
+		ShaderResourceSet GetGlobalDescriptorSet() const;
 
 		uint32_t GetWhiteTexture();
 		uint32_t GetBlackTexture();

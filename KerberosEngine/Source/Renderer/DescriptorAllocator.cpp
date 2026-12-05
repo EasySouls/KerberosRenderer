@@ -99,6 +99,7 @@ namespace Kerberos
 
 			m_CurrentOffset = alignOffset(m_CurrentOffset, m_OffsetAlignment);
 
+			set.UsesDescriptorBuffer = true;
 			set.BackingBuffer = m_Handle;
 			set.BufferAddress = m_DeviceAddress;
 			set.BufferOffset = m_CurrentOffset;

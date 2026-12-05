@@ -3,62 +3,102 @@
 
 #include "VulkanContext.hpp"
 
+#include <array>
+
+import Kerberos;
+
 namespace Kerberos
 {
+	namespace
+	{
+		constexpr size_t MaxBoundSets = 8;
+	}
+
 	void DescriptorManager::BindSets(
 		const vk::raii::CommandBuffer& cmd,
 		const vk::PipelineBindPoint bindPoint,
 		const vk::raii::PipelineLayout& pipelineLayout,
 		const uint32_t firstSet,
-		const std::vector<ShaderResourceSet>& sets)
+		const std::initializer_list<ShaderResourceSet> sets,
+		const std::span<const uint32_t> dynamicOffsets)
+	{
+		BindSets(cmd, bindPoint, *pipelineLayout, firstSet, sets, dynamicOffsets);
+	}
+
+	void DescriptorManager::BindSets(
+		const vk::raii::CommandBuffer& cmd,
+		const vk::PipelineBindPoint bindPoint,
+		const vk::PipelineLayout& pipelineLayout,
+		const uint32_t firstSet,
+		const std::initializer_list<ShaderResourceSet> sets,
+		const std::span<const uint32_t> dynamicOffsets)
 	{
 		KBR_TRACY_FUNCTION();
 
-		if (sets.empty())
+		if (sets.size() == 0)
 			return;
 
-		if (const auto& context = VulkanContext::Get(); context.UseDescriptorBuffers())
-		{
-			std::vector<vk::DescriptorBufferBindingInfoEXT> bindingInfos(sets.size());;
-			std::vector<uint32_t> bufferIndices(sets.size());
-			std::vector<vk::DeviceSize> offsets(sets.size());
+		const auto setCount = static_cast<uint32_t>(sets.size());
+		KBRAssert(sets.size() <= MaxBoundSets, "Too many descriptor sets bound in one call");
 
-			for (size_t i = 0; i < sets.size(); ++i)
+		if (sets.begin()->UsesDescriptorBuffer)
+		{
+			KBRAssert(dynamicOffsets.empty(),
+			          "Dynamic offsets are not supported with descriptor buffer sets");
+
+			std::array<vk::DescriptorBufferBindingInfoEXT, MaxBoundSets> bindingInfos;
+			std::array<uint32_t, MaxBoundSets> bufferIndices;
+			std::array<vk::DeviceSize, MaxBoundSets> offsets;
+
+			uint32_t i = 0;
+			for (const ShaderResourceSet& set : sets)
 			{
-				bindingInfos[i] = { .address = sets[i].BufferAddress, .usage = vk::BufferUsageFlagBits::eResourceDescriptorBufferEXT };
-				bufferIndices[i] = static_cast<uint32_t>(i);
-				offsets[i] = sets[i].BufferOffset;
+				bindingInfos[i] = { .address = set.BufferAddress,
+				                    .usage = vk::BufferUsageFlagBits::eResourceDescriptorBufferEXT };
+				bufferIndices[i] = i;
+				offsets[i] = set.BufferOffset;
+				++i;
 			}
 
-			cmd.bindDescriptorBuffersEXT({ bindingInfos });
-			cmd.setDescriptorBufferOffsetsEXT(bindPoint, *pipelineLayout, firstSet, bufferIndices, offsets);
+			cmd.bindDescriptorBuffersEXT({ setCount, bindingInfos.data() });
+			cmd.setDescriptorBufferOffsetsEXT(
+				bindPoint, pipelineLayout, firstSet, { setCount, bufferIndices.data() }, { setCount, offsets.data() });
 		}
 		else
 		{
-			std::vector<vk::DescriptorSet> rawSets(sets.size());
-			for (size_t i = 0; i < sets.size(); i++)
+			std::array<vk::DescriptorSet, MaxBoundSets> rawSets;
+			uint32_t i = 0;
+			for (const ShaderResourceSet& set : sets)
 			{
-				rawSets[i] = sets[i].DescriptorSet;
+				rawSets[i] = set.DescriptorSet;
+				++i;
 			}
 
-			cmd.bindDescriptorSets(bindPoint, *pipelineLayout, firstSet, rawSets, nullptr);
+			if (dynamicOffsets.empty())
+				cmd.bindDescriptorSets(bindPoint, pipelineLayout, firstSet, { setCount, rawSets.data() }, {});
+			else
+				cmd.bindDescriptorSets(bindPoint, pipelineLayout, firstSet, { setCount, rawSets.data() }, dynamicOffsets);
 		}
 	}
 
 	vk::raii::DescriptorSetLayout DescriptorManager::CreateDescriptorSetLayout(
-		const std::vector<vk::DescriptorSetLayoutBinding>& bindings)
+		const std::vector<vk::DescriptorSetLayoutBinding>& bindings,
+		const bool allowDescriptorBuffers,
+		const vk::DescriptorSetLayoutBindingFlagsCreateInfo* bindingFlags,
+		const vk::DescriptorSetLayoutCreateFlags extraFlags)
 	{
 		KBR_TRACY_FUNCTION();
 
 		auto& context = VulkanContext::Get();
-		vk::DescriptorSetLayoutCreateFlags flags{};
+		vk::DescriptorSetLayoutCreateFlags flags = extraFlags;
 
-		if (context.UseDescriptorBuffers())
+		if (allowDescriptorBuffers && context.UseDescriptorBuffers())
 		{
 			flags |= vk::DescriptorSetLayoutCreateFlagBits::eDescriptorBufferEXT;
 		}
 
 		const vk::DescriptorSetLayoutCreateInfo layoutInfo{
+			.pNext = bindingFlags,
 			.flags = flags,
 			.bindingCount = static_cast<uint32_t>(bindings.size()),
 			.pBindings = bindings.data()

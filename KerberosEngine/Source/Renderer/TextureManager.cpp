@@ -1,6 +1,8 @@
 #include "TextureManager.hpp"
 
 #include "VulkanContext.hpp"
+#include "DescriptorManager.hpp"
+#include "DescriptorWriter.hpp"
 #include "Assets/AssetManager.hpp"
 
 #include "Profiling/Profilers.hpp"
@@ -108,13 +110,13 @@ namespace Kerberos
 			.pBindingFlags = textureBindingFlags.data()
 		};
 
-		const vk::DescriptorSetLayoutCreateInfo layoutInfo{
-			.pNext = &textureLayoutBindingFlagsInfo,
-			.flags = vk::DescriptorSetLayoutCreateFlagBits::eUpdateAfterBindPool,
-			.bindingCount = static_cast<uint32_t>(bindings.size()),
-			.pBindings = bindings.data()
-		};
-		m_DescriptorSetLayout = vk::raii::DescriptorSetLayout{ device, layoutInfo };
+		// The bindless table uses update-after-bind and is always allocated as a
+		// traditional descriptor set, so it cannot use a descriptor buffer layout.
+		m_DescriptorSetLayout = DescriptorManager::CreateDescriptorSetLayout(
+			{ bindings.begin(), bindings.end() },
+			false,
+			&textureLayoutBindingFlagsInfo,
+			vk::DescriptorSetLayoutCreateFlagBits::eUpdateAfterBindPool);
 		context.SetObjectDebugName(m_DescriptorSetLayout, "Texture Manager Descriptor Set Layout");
 
 		constexpr std::array poolSizes = {
@@ -216,10 +218,13 @@ namespace Kerberos
 		return m_DescriptorSetLayout;
 	}
 
-	vk::DescriptorSet TextureManager::GetGlobalDescriptorSet() const
+	ShaderResourceSet TextureManager::GetGlobalDescriptorSet() const
 	{
 		KBRAssert(m_GlobalDescriptorSet != nullptr, "Global descriptor set is not initialized!");
-		return m_GlobalDescriptorSet;
+
+		ShaderResourceSet set{};
+		set.DescriptorSet = *m_GlobalDescriptorSet;
+		return set;
 	}
 
 	uint32_t TextureManager::GetWhiteTexture()
@@ -287,23 +292,15 @@ namespace Kerberos
 	{
 		KBR_TRACY_FUNCTION();
 
-		const vk::DescriptorImageInfo imageInfo{
-			.sampler = nullptr,
-			.imageView = imageView,
-			.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
-		};
+		ShaderResourceSet set{};
+		set.DescriptorSet = *m_GlobalDescriptorSet;
 
-		const vk::WriteDescriptorSet write{
-			.dstSet = m_GlobalDescriptorSet,
-			.dstBinding = globalTextureArrayBindingSlot,
-			.dstArrayElement = index,
-			.descriptorCount = 1,
-			.descriptorType = vk::DescriptorType::eSampledImage,
-			.pImageInfo = &imageInfo
-		};
-
-		const auto& device = m_GlobalDescriptorSet.getDevice();
-		device.updateDescriptorSets(write, nullptr);
+		DescriptorWriter writer(m_DescriptorSetLayout, set);
+		writer.WriteSampledImage(globalTextureArrayBindingSlot,
+		                         imageView,
+		                         vk::ImageLayout::eShaderReadOnlyOptimal,
+		                         index);
+		writer.Flush();
 	}
 
 	void TextureManager::CreateAndUploadSamplers()
@@ -417,28 +414,15 @@ namespace Kerberos
 
 		context.SetObjectDebugName(m_Samplers[static_cast<uint32_t>(DefaultSampler::AnisoWrap)], "Aniso Wrap Sampler");
 
-		std::vector<vk::WriteDescriptorSet> samplerWrites;
-		samplerWrites.reserve(static_cast<uint32_t>(DefaultSampler::Count));
+		ShaderResourceSet set{};
+		set.DescriptorSet = *m_GlobalDescriptorSet;
+
+		DescriptorWriter writer(m_DescriptorSetLayout, set);
 		for (uint32_t i = 0; i < static_cast<uint32_t>(DefaultSampler::Count); ++i)
 		{
-			const vk::DescriptorImageInfo samplerImageInfo{
-				.sampler = *m_Samplers[i],
-				.imageView = nullptr,
-				.imageLayout = vk::ImageLayout::eUndefined
-			};
-			const vk::WriteDescriptorSet samplerWrite{
-				.dstSet = m_GlobalDescriptorSet,
-				.dstBinding = globalSamplerArrayBindingSlot,
-				.dstArrayElement = i,
-				.descriptorCount = 1,
-				.descriptorType = vk::DescriptorType::eSampler,
-				.pImageInfo = &samplerImageInfo,
-				.pBufferInfo = nullptr,
-				.pTexelBufferView = nullptr
-			};
-			samplerWrites.push_back(samplerWrite);
+			writer.WriteSampler(globalSamplerArrayBindingSlot, *m_Samplers[i], i);
 		}
-		device.updateDescriptorSets(samplerWrites, nullptr);
+		writer.Flush();
 	}
 
 	void TextureManager::UploadDefaultTextures()

@@ -598,6 +598,16 @@ complete. Deferred renderer actions currently use a device-wide wait to make
 resource mutation safe; preserve that guarantee unless introducing explicit
 per-resource synchronization.
 
+Descriptor layout creation, writes, and binds go through `DescriptorManager`
+and `DescriptorWriter`; do not add raw `vk::DescriptorSetLayoutCreateInfo`,
+`vk::WriteDescriptorSet`, or `vkCmdBindDescriptorSets` call sites. Each
+`ShaderResourceSet` records its backend in `UsesDescriptorBuffer`, and
+`DescriptorManager::BindSets` selects the descriptor-buffer or traditional
+bind from that flag (`dynamicOffsets` are forwarded only on the traditional
+path). `DescriptorWriter` mirrors the same flag for writes, supports array
+elements, dynamic uniform buffers (traditional only), storage images, and
+acceleration structures.
+
 `DescriptorAllocator` (persistent and per-frame slots) owns every descriptor
 set it hands out: sets are allocated from its pool and ownership stays with
 that pool, so `ShaderResourceSet::DescriptorSet` is a non-owning handle. Do not
@@ -609,6 +619,18 @@ for that frame slot. `DescriptorAllocator` has two backends: descriptor buffers
 /`BufferOffset`/`MappedData`) and traditional descriptor sets (`DescriptorSet`, a
 pool). GPUs without descriptor-buffer support take the traditional path, so both
 paths must stay exercised.
+
+The skybox, scene/shadow, and post-process sets stay on the traditional backend
+even when descriptor buffers are active: the scene set has a dynamic per-object
+UBO and the bindless texture set is update-after-bind, both of which descriptor
+buffers explicitly forbid. Those layouts therefore call
+`DescriptorManager::CreateDescriptorSetLayout(..., false)` and their persistent
+sets remain pool-allocated `vk::raii::DescriptorSet` owners; the renderer wraps
+them in transient `ShaderResourceSet` views (`MakeDescriptorSetView`) for
+`DescriptorWriter`/`BindSets`. Subsystem sets (skinning, particles, grass) keep
+following device descriptor-buffer support. Do not try to migrate the scene or
+texture layouts to descriptor buffers without first removing the dynamic UBO /
+update-after-bind requirements.
 
 Buffers use a mixture of device-local staging allocations and persistently
 mapped host-visible uniform/storage buffers. Images/textures own their Vulkan
