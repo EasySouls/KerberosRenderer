@@ -12,7 +12,10 @@ struct VSInput
 ConstantBuffer<SceneData> scene;
 
 [[vk::binding(2)]]
-ConstantBuffer<PerObject> perObject;
+StructuredBuffer<PerObject> perObjects;
+
+[[vk::push_constant]]
+PerObjectPushConstant objectPushConstant;
 
 [[vk::binding(0, 1)]]
 Texture2D globalTextures[]; 
@@ -51,6 +54,7 @@ float4 SampleBindless(uint packedIndex, float2 uv) {
 VSOutput vertexMain(VSInput input) 
 {
     VSOutput output;
+    const PerObject perObject = perObjects[objectPushConstant.objectIndex];
 
     float4 worldPos = mul(perObject.model, float4(input.Pos, 1.0));
     output.Position = mul(scene.projection, mul(scene.view, worldPos));
@@ -75,6 +79,8 @@ VSOutput vertexMain(VSInput input)
 [shader("fragment")]
 PSOutput fragmentMain(VSOutput inVert)
 {
+    const PerObject perObject = perObjects[objectPushConstant.objectIndex];
+
     // Alpha-masked geometry must cut out the same fragments here as it does in
     // the opaque and shadow passes, otherwise the prepass depth/normal/motion
     // buffers disagree with the visible surface. The opaque variant compiles

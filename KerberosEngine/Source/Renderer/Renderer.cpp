@@ -67,16 +67,6 @@ namespace {
 
 using namespace Kerberos;
 
-/// Wraps an owned traditional descriptor set so it can be passed to the shared
-/// descriptor binding/writing helpers. The owner still frees the set.
-ShaderResourceSet MakeDescriptorSetView(const vk::raii::DescriptorSet& set)
-{
-    ShaderResourceSet resourceSet{};
-    if (set != nullptr)
-        resourceSet.DescriptorSet = *set;
-    return resourceSet;
-}
-
 struct CasterBuckets
 {
     std::pmr::vector<const RenderObject*> Opaque;
@@ -519,9 +509,9 @@ struct SMAAData
 
     struct DescriptorSets
     {
-        vk::raii::DescriptorSet EdgeDetection = nullptr;
-        vk::raii::DescriptorSet BlendWeight = nullptr;
-        vk::raii::DescriptorSet NeighbourhoodBlend = nullptr;
+        ShaderResourceSet EdgeDetection{};
+        ShaderResourceSet BlendWeight{};
+        ShaderResourceSet NeighbourhoodBlend{};
     };
     std::array<SMAAData::DescriptorSets, VulkanContext::MaxFramesInFlight> DescriptorSets{};
 
@@ -594,16 +584,16 @@ struct BloomData
         float filterRadius = 1.0f;
     };
 
-    vk::raii::DescriptorSet ExtractSet = nullptr;
-    std::vector<vk::raii::DescriptorSet> DownsampleSets;
-    std::vector<vk::raii::DescriptorSet> UpsampleSets;
+    ShaderResourceSet ExtractSet{};
+    std::vector<ShaderResourceSet> DownsampleSets;
+    std::vector<ShaderResourceSet> UpsampleSets;
 };
 
 struct UniformBufferObject
 {
     Ref<UniformBuffer> scene;
     Ref<UniformBuffer> globalLighting;
-    Ref<UniformBuffer> perObject;
+    Ref<StorageBuffer> perObject;
     Ref<UniformBuffer> skybox;
     Ref<UniformBuffer> gtao;
 };
@@ -618,15 +608,15 @@ struct StorageBuffers
 
 struct DescriptorSets
 {
-    vk::raii::DescriptorSet scene = nullptr;
-    vk::raii::DescriptorSet skybox = nullptr;
-    vk::raii::DescriptorSet resolve = nullptr;
-    vk::raii::DescriptorSet gtao = nullptr;
-    vk::raii::DescriptorSet lightCulling = nullptr;
-    vk::raii::DescriptorSet crossBilateralBlurHorizontal = nullptr;
-    vk::raii::DescriptorSet crossBilateralBlurVertical = nullptr;
-    vk::raii::DescriptorSet tonemappingResolve = nullptr;
-    vk::raii::DescriptorSet fxaa = nullptr;
+    ShaderResourceSet scene{};
+    ShaderResourceSet skybox{};
+    ShaderResourceSet resolve{};
+    ShaderResourceSet gtao{};
+    ShaderResourceSet lightCulling{};
+    ShaderResourceSet crossBilateralBlurHorizontal{};
+    ShaderResourceSet crossBilateralBlurVertical{};
+    ShaderResourceSet tonemappingResolve{};
+    ShaderResourceSet fxaa{};
 };
 /// Main-thread capture of the scene render call. The full RenderPacket is built
 /// later, after the frame slot wait, so host-visible writes never race the GPU.
@@ -692,9 +682,9 @@ struct RendererData
     };
 
     Owner<DescriptorAllocator> PersistentDescriptorAllocator = nullptr;
+    Owner<DescriptorAllocator> PostProcessDescriptorAllocator = nullptr;
     std::array<Owner<DescriptorAllocator>, VulkanContext::MaxFramesInFlight> FrameDescriptorAllocators{ nullptr };
 
-    vk::raii::DescriptorPool DescriptorPool = nullptr;
     DescriptorSetLayouts DescriptorSetLayouts;
 
     TextureManager TextureManager{};
@@ -880,6 +870,7 @@ void Renderer::Init()
     s_Data = CreateOwner<RendererData>();
 
     s_Data->PersistentDescriptorAllocator = CreateOwner<DescriptorAllocator>(1000);
+    s_Data->PostProcessDescriptorAllocator = CreateOwner<DescriptorAllocator>(1000);
     for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; ++i) {
         s_Data->FrameDescriptorAllocators[i] = CreateOwner<DescriptorAllocator>(1000);
     }
@@ -1446,17 +1437,19 @@ void Renderer::RenderPrePass(const vk::raii::CommandBuffer& cmd,
     {
         for (const RenderObject* renderObject : bucket)
         {
-            const uint32_t dynamicOffset = static_cast<uint32_t>(renderObject->UBOIndex * s_Data->DynamicAlignment);
-
-            const std::array<uint32_t, 1> dynamicOffsets{ dynamicOffset };
             DescriptorManager::BindSets(
                 cmd,
                 vk::PipelineBindPoint::eGraphics,
                 *s_Data->PBRPipelineLayout,
                 0,
-                { MakeDescriptorSetView(s_Data->DescriptorSets[currentImage].scene),
-                  s_Data->TextureManager.GetGlobalDescriptorSet() },
-                dynamicOffsets);
+                { s_Data->DescriptorSets[currentImage].scene,
+                  s_Data->TextureManager.GetGlobalDescriptorSet() });
+
+            cmd.pushConstants<uint32_t>(*s_Data->PBRPipelineLayout,
+                                        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eGeometry |
+                                            vk::ShaderStageFlagBits::eFragment,
+                                        0,
+                                        { renderObject->UBOIndex });
 
             RenderMesh(cmd, *renderObject);
         }
@@ -1500,7 +1493,7 @@ void Renderer::RenderGTAO(const vk::raii::CommandBuffer& cmd,
                                         vk::PipelineBindPoint::eCompute,
                                         *s_Data->GTAOPipelineLayout,
                                         0,
-                                        { MakeDescriptorSetView(s_Data->DescriptorSets[currentImage].gtao) });
+                                        { s_Data->DescriptorSets[currentImage].gtao });
 
             cmd.dispatch(groupX, groupY, 1);
 
@@ -1548,8 +1541,7 @@ void Renderer::RenderGTAO(const vk::raii::CommandBuffer& cmd,
                                             vk::PipelineBindPoint::eCompute,
                                             *s_Data->CrossBilateralBlurPipelineLayout,
                                             0,
-                                            { MakeDescriptorSetView(
-                                                s_Data->DescriptorSets[currentImage].crossBilateralBlurHorizontal) });
+                                            { s_Data->DescriptorSets[currentImage].crossBilateralBlurHorizontal });
 
                 pushConstants.inverseViewportSize = glm::vec2(1.0f) / packet.RenderSize;
                 pushConstants.direction = { 1.0f, 0.0f };
@@ -1614,8 +1606,7 @@ void Renderer::RenderGTAO(const vk::raii::CommandBuffer& cmd,
                                         vk::PipelineBindPoint::eCompute,
                                         *s_Data->CrossBilateralBlurPipelineLayout,
                                         0,
-                                        { MakeDescriptorSetView(
-                                            s_Data->DescriptorSets[currentImage].crossBilateralBlurVertical) });
+                                        { s_Data->DescriptorSets[currentImage].crossBilateralBlurVertical });
 
             pushConstants.direction = { 0.0f, 1.0f };
             cmd.pushConstants<CrossBilateralBlurConstants>(
@@ -1661,7 +1652,7 @@ void Renderer::RenderLightCulling(const vk::raii::CommandBuffer& cmd,
     if (!packet.ClusteredLightingActiveThisFrame ||
         currentImage >= s_Data->StorageBuffers.size() ||
         s_Data->StorageBuffers[currentImage].ClusterCounters == nullptr ||
-        s_Data->DescriptorSets[currentImage].lightCulling == nullptr ||
+        !s_Data->DescriptorSets[currentImage].lightCulling ||
         s_Data->LightClusterPipeline == nullptr)
     {
         WriteGPUTimestamp(cmd, frameIndex, static_cast<uint32_t>(GPUTimestampQuery::LightCullingEnd));
@@ -1711,7 +1702,7 @@ void Renderer::RenderLightCulling(const vk::raii::CommandBuffer& cmd,
                                 vk::PipelineBindPoint::eCompute,
                                 *s_Data->LightClusterPipelineLayout,
                                 0,
-                                { MakeDescriptorSetView(s_Data->DescriptorSets[currentImage].lightCulling) });
+                                { s_Data->DescriptorSets[currentImage].lightCulling });
 
     const uint32_t tilesX = s_Data->SceneUniformData.clusterGridSize.x;
     const uint32_t tilesY = s_Data->SceneUniformData.clusterGridSize.y;
@@ -1775,13 +1766,11 @@ void Renderer::RenderOpaque(const vk::raii::CommandBuffer& cmd,
     
     if (packet.Settings.DisplaySkybox && s_Data->Skybox.SkyboxMesh) {
         s_Data->SkyboxPipeline->Bind(cmd);
-        const std::array<uint32_t, 1> dynamicOffsets{ 0 };
         DescriptorManager::BindSets(cmd,
                                     vk::PipelineBindPoint::eGraphics,
                                     *s_Data->PBRPipelineLayout,
                                     0,
-                                    { MakeDescriptorSetView(s_Data->DescriptorSets[currentImage].skybox) },
-                                    dynamicOffsets);
+                                    { s_Data->DescriptorSets[currentImage].skybox });
     
         s_Data->Skybox.SkyboxMesh->Draw(cmd);
     }
@@ -1803,17 +1792,19 @@ void Renderer::RenderOpaque(const vk::raii::CommandBuffer& cmd,
             if (renderObject.Material != nullptr && renderObject.Material->IsTransparent())
                 continue;
     
-            uint32_t dynamicOffset = static_cast<uint32_t>(renderObject.UBOIndex * s_Data->DynamicAlignment);
-    
-            const std::array<uint32_t, 1> dynamicOffsets{ dynamicOffset };
             DescriptorManager::BindSets(
                 cmd,
                 vk::PipelineBindPoint::eGraphics,
                 *s_Data->PBRPipelineLayout,
                 0,
-                { MakeDescriptorSetView(s_Data->DescriptorSets[currentImage].scene),
-                  s_Data->TextureManager.GetGlobalDescriptorSet() },
-                dynamicOffsets);
+                { s_Data->DescriptorSets[currentImage].scene,
+                  s_Data->TextureManager.GetGlobalDescriptorSet() });
+    
+            cmd.pushConstants<uint32_t>(*s_Data->PBRPipelineLayout,
+                                        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eGeometry |
+                                            vk::ShaderStageFlagBits::eFragment,
+                                        0,
+                                        { renderObject.UBOIndex });
     
             RenderMesh(cmd, renderObject);
         }
@@ -1823,15 +1814,17 @@ void Renderer::RenderOpaque(const vk::raii::CommandBuffer& cmd,
         s_Data->NormalDebugPipeline->Bind(cmd);
     
         for (const auto& renderObject : renderObjects) {
-            const uint32_t dynamicOffset = static_cast<uint32_t>(renderObject.UBOIndex * s_Data->DynamicAlignment);
-    
-            const std::array<uint32_t, 1> dynamicOffsets{ dynamicOffset };
             DescriptorManager::BindSets(cmd,
                                         vk::PipelineBindPoint::eGraphics,
                                         *s_Data->PBRPipelineLayout,
                                         0,
-                                        { MakeDescriptorSetView(s_Data->DescriptorSets[currentImage].scene) },
-                                        dynamicOffsets);
+                                        { s_Data->DescriptorSets[currentImage].scene });
+    
+            cmd.pushConstants<uint32_t>(*s_Data->PBRPipelineLayout,
+                                        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eGeometry |
+                                            vk::ShaderStageFlagBits::eFragment,
+                                        0,
+                                        { renderObject.UBOIndex });
     
             RenderMesh(cmd, renderObject);
         }
@@ -1914,17 +1907,19 @@ void Renderer::RenderTransparent(const vk::raii::CommandBuffer& cmd,
         if (renderObject.Material == nullptr)
             continue;
 
-        uint32_t dynamicOffset = static_cast<uint32_t>(renderObject.UBOIndex * s_Data->DynamicAlignment);
-
-        const std::array<uint32_t, 1> dynamicOffsets{ dynamicOffset };
         DescriptorManager::BindSets(
             cmd,
             vk::PipelineBindPoint::eGraphics,
             *s_Data->PBRPipelineLayout,
             0,
-            { MakeDescriptorSetView(s_Data->DescriptorSets[currentImage].scene),
-              s_Data->TextureManager.GetGlobalDescriptorSet() },
-            dynamicOffsets);
+            { s_Data->DescriptorSets[currentImage].scene,
+              s_Data->TextureManager.GetGlobalDescriptorSet() });
+
+        cmd.pushConstants<uint32_t>(*s_Data->PBRPipelineLayout,
+                                    vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eGeometry |
+                                        vk::ShaderStageFlagBits::eFragment,
+                                    0,
+                                    { renderObject.UBOIndex });
 
         RenderMesh(cmd, renderObject);
     }
@@ -1998,13 +1993,11 @@ void Renderer::RenderDebugLines(const vk::raii::CommandBuffer& cmd,
     cmd.setScissor(0, renderArea);
 
     s_Data->ColliderLinesPipeline->Bind(cmd);
-    const std::array<uint32_t, 1> dynamicOffsets{ 0 };
     DescriptorManager::BindSets(cmd,
                                 vk::PipelineBindPoint::eGraphics,
                                 *s_Data->PBRPipelineLayout,
                                 0,
-                                { MakeDescriptorSetView(s_Data->DescriptorSets[currentImage].scene) },
-                                dynamicOffsets);
+                                { s_Data->DescriptorSets[currentImage].scene });
     cmd.bindVertexBuffers(0, *lineBuffer.Buffer, { 0 });
     cmd.draw(vertexCount, 1, 0, 0);
 
@@ -2044,7 +2037,7 @@ void Renderer::ResolveTransparencyPass(const vk::raii::CommandBuffer& cmd, const
                                 vk::PipelineBindPoint::eGraphics,
                                 *s_Data->TransparencyResolvePipelineLayout,
                                 0,
-                                { MakeDescriptorSetView(s_Data->DescriptorSets[currentImage].resolve) });
+                                { s_Data->DescriptorSets[currentImage].resolve });
     cmd.draw(3, 1, 0, 0);
     
     cmd.endRendering();
@@ -2078,10 +2071,7 @@ void Renderer::RecordRenderPacket(const RenderPacket& packet, const vk::raii::Co
 
         const vk::AccelerationStructureKHR tlas = s_Data->RayTracingCache.GetTLAS(frameIndex);
 
-        ShaderResourceSet sceneSet{};
-        sceneSet.DescriptorSet = *s_Data->DescriptorSets[frameIndex].scene;
-
-        DescriptorWriter writer(s_Data->DescriptorSetLayouts.scene, sceneSet);
+        DescriptorWriter writer(s_Data->DescriptorSetLayouts.scene, s_Data->DescriptorSets[frameIndex].scene);
         writer.WriteAccelerationStructure(7, tlas);
         writer.Flush();
     }
@@ -2401,7 +2391,7 @@ void Renderer::CreateResources()
                                             .pImmutableSamplers = nullptr },
         };
 
-        s_Data->DescriptorSetLayouts.gtao = DescriptorManager::CreateDescriptorSetLayout(bindings, false);
+        s_Data->DescriptorSetLayouts.gtao = DescriptorManager::CreateDescriptorSetLayout(bindings);
         context.SetObjectDebugName(s_Data->DescriptorSetLayouts.gtao, "GTAO Descriptor Set Layout");
 
         const std::array setLayouts = { *s_Data->DescriptorSetLayouts.gtao };
@@ -2450,7 +2440,7 @@ void Renderer::CreateResources()
                                             .pImmutableSamplers = nullptr },
         };
 
-        s_Data->DescriptorSetLayouts.crossBilateralBlur = DescriptorManager::CreateDescriptorSetLayout(blurBindings, false);
+        s_Data->DescriptorSetLayouts.crossBilateralBlur = DescriptorManager::CreateDescriptorSetLayout(blurBindings);
         context.SetObjectDebugName(s_Data->DescriptorSetLayouts.crossBilateralBlur,
                                    "Cross-Bilateral Blur Descriptor Set Layout");
 
@@ -2486,7 +2476,7 @@ void Renderer::CreateResources()
             { .binding = 3, .descriptorType = vk::DescriptorType::eStorageBuffer,       .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eCompute },
             { .binding = 4, .descriptorType = vk::DescriptorType::eStorageBuffer,       .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eCompute },
         };
-        s_Data->DescriptorSetLayouts.cluster = DescriptorManager::CreateDescriptorSetLayout(bindings, false);
+        s_Data->DescriptorSetLayouts.cluster = DescriptorManager::CreateDescriptorSetLayout(bindings);
         
         vk::PipelineLayoutCreateInfo pipelineLayoutInfo{
             .setLayoutCount = 1,
@@ -2679,9 +2669,10 @@ void Renderer::CreateResources()
                                         vk::ImageLayout::eDepthStencilAttachmentOptimal,
                                         shadowMapMipLevels);*/
 
-        constexpr vk::PushConstantRange pushConstantRange{ .stageFlags = vk::ShaderStageFlagBits::eVertex,
-                                                           .offset = 0,
-                                                           .size = sizeof(uint32_t) };
+        constexpr vk::PushConstantRange pushConstantRange{
+            .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
+            .offset = 0,
+            .size = sizeof(uint32_t) * 2 };
 
         const std::array<vk::DescriptorSetLayout, 2> shadowSetLayouts = {
             s_Data->DescriptorSetLayouts.scene, s_Data->TextureManager.GetGlobalDescriptorSetLayout()
@@ -2745,9 +2736,9 @@ void Renderer::CreateResources()
         if (s_Data->PointShadowMap.Enabled)
         {
             constexpr vk::PushConstantRange omniPushRange{
-                .stageFlags = vk::ShaderStageFlagBits::eVertex,
+                .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
                 .offset = 0,
-                .size = sizeof(glm::mat4) };
+                .size = sizeof(glm::mat4) + sizeof(uint32_t) };
             
             const std::array<vk::DescriptorSetLayout, 2> omniShadowSetLayouts = {
                 s_Data->DescriptorSetLayouts.scene,
@@ -3019,10 +3010,16 @@ void Renderer::CreateResources()
             s_Data->DescriptorSetLayouts.scene, s_Data->TextureManager.GetGlobalDescriptorSetLayout()
         };
 
+        constexpr vk::PushConstantRange perObjectPushRange{
+            .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eGeometry |
+                          vk::ShaderStageFlagBits::eFragment,
+            .offset = 0,
+            .size = sizeof(uint32_t) };
+
         vk::PipelineLayoutCreateInfo pipelineLayoutInfo{ .setLayoutCount = static_cast<uint32_t>(setLayouts.size()),
                                                          .pSetLayouts = setLayouts.data(),
-                                                         .pushConstantRangeCount = 0,
-                                                         .pPushConstantRanges = nullptr };
+                                                         .pushConstantRangeCount = 1,
+                                                         .pPushConstantRanges = &perObjectPushRange };
 
         s_Data->PBRPipelineLayout = vk::raii::PipelineLayout{ device, pipelineLayoutInfo };
 
@@ -3247,6 +3244,7 @@ void Renderer::CreateResources()
     // tonemapping
     CreateBloomResources(static_cast<uint32_t>(s_Data->RenderSize.x), static_cast<uint32_t>(s_Data->RenderSize.y));
 
+    CreateTransparencyDescriptorLayout();
     SetupTransparencyDescriptors();
 
     SetupBloomDescriptors();
@@ -3315,7 +3313,7 @@ void Renderer::CreateResources()
                                             .pImmutableSamplers = nullptr },
         };
 
-        s_Data->DescriptorSetLayouts.tonemappingResolve = DescriptorManager::CreateDescriptorSetLayout(bindings, false);
+        s_Data->DescriptorSetLayouts.tonemappingResolve = DescriptorManager::CreateDescriptorSetLayout(bindings);
         context.SetObjectDebugName(s_Data->DescriptorSetLayouts.tonemappingResolve,
                                    "Tonemapping Resolve Descriptor Set Layout");
 
@@ -3389,7 +3387,7 @@ void Renderer::CreateResources()
                                             .pImmutableSamplers = nullptr },
         };
 
-        s_Data->DescriptorSetLayouts.fxaa = DescriptorManager::CreateDescriptorSetLayout(bindings, false);
+        s_Data->DescriptorSetLayouts.fxaa = DescriptorManager::CreateDescriptorSetLayout(bindings);
         context.SetObjectDebugName(s_Data->DescriptorSetLayouts.fxaa, "FXAA Descriptor Set Layout");
 
         const std::array setLayouts = { *s_Data->DescriptorSetLayouts.fxaa };
@@ -3923,6 +3921,11 @@ void Renderer::ResizeResources(const uint32_t width, const uint32_t height)
 
     CreateSMAAImages(renderWidth, renderHeight);
 
+    // Post-process sets are bump-allocated from a descriptor buffer.
+    // Scene/skybox/cluster sets live on the persistent allocator.
+    s_Data->PostProcessDescriptorAllocator->Reset();
+    SetupTransparencyDescriptors();
+    SetupGTAODescriptors();
     SetupTonemappingResolveDescriptors();
     SetupFXAADescriptors();
     SetupBloomDescriptors();
@@ -3949,10 +3952,7 @@ void Renderer::ResizeResources(const uint32_t width, const uint32_t height)
                           .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
         for (size_t frameIndex = 0; frameIndex < VulkanContext::MaxFramesInFlight; frameIndex++) {
-            ShaderResourceSet resolveSet{};
-            resolveSet.DescriptorSet = *s_Data->DescriptorSets[frameIndex].resolve;
-
-            DescriptorWriter writer(s_Data->DescriptorSetLayouts.composite, resolveSet);
+            DescriptorWriter writer(s_Data->DescriptorSetLayouts.composite, s_Data->DescriptorSets[frameIndex].resolve);
             for (uint32_t i = 0; i < 5; i++) {
                 writer.WriteCombinedImageSampler(i, imageInfos[i]);
             }
@@ -3973,10 +3973,7 @@ void Renderer::ResizeResources(const uint32_t width, const uint32_t height)
                                                       .imageLayout = vk::ImageLayout::eGeneral };
 
         for (size_t frameIndex = 0; frameIndex < VulkanContext::MaxFramesInFlight; frameIndex++) {
-            ShaderResourceSet gtaoSet{};
-            gtaoSet.DescriptorSet = *s_Data->DescriptorSets[frameIndex].gtao;
-
-            DescriptorWriter writer(s_Data->DescriptorSetLayouts.gtao, gtaoSet);
+            DescriptorWriter writer(s_Data->DescriptorSetLayouts.gtao, s_Data->DescriptorSets[frameIndex].gtao);
             writer.WriteCombinedImageSampler(1, depthImageInfo);
             writer.WriteCombinedImageSampler(2, normalImageInfo);
             writer.WriteStorageImage(3, aoImageInfo.imageView, aoImageInfo.imageLayout);
@@ -4008,10 +4005,8 @@ void Renderer::ResizeResources(const uint32_t width, const uint32_t height)
 
         for (size_t frameIndex = 0; frameIndex < VulkanContext::MaxFramesInFlight; frameIndex++) {
             {
-                ShaderResourceSet blurSet{};
-                blurSet.DescriptorSet = *s_Data->DescriptorSets[frameIndex].crossBilateralBlurHorizontal;
-
-                DescriptorWriter writer(s_Data->DescriptorSetLayouts.crossBilateralBlur, blurSet);
+                DescriptorWriter writer(s_Data->DescriptorSetLayouts.crossBilateralBlur,
+                                        s_Data->DescriptorSets[frameIndex].crossBilateralBlurHorizontal);
                 writer.WriteCombinedImageSampler(0, mainImageReadInfo);
                 writer.WriteCombinedImageSampler(1, depthImageInfo);
                 writer.WriteCombinedImageSampler(2, normalImageInfo);
@@ -4020,10 +4015,8 @@ void Renderer::ResizeResources(const uint32_t width, const uint32_t height)
             }
 
             {
-                ShaderResourceSet blurSet{};
-                blurSet.DescriptorSet = *s_Data->DescriptorSets[frameIndex].crossBilateralBlurVertical;
-
-                DescriptorWriter writer(s_Data->DescriptorSetLayouts.crossBilateralBlur, blurSet);
+                DescriptorWriter writer(s_Data->DescriptorSetLayouts.crossBilateralBlur,
+                                        s_Data->DescriptorSets[frameIndex].crossBilateralBlurVertical);
                 writer.WriteCombinedImageSampler(0, scratchImageReadInfo);
                 writer.WriteCombinedImageSampler(1, depthImageInfo);
                 writer.WriteCombinedImageSampler(2, normalImageInfo);
@@ -4040,10 +4033,7 @@ void Renderer::ResizeResources(const uint32_t width, const uint32_t height)
                                                       .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
         for (size_t frameIndex = 0; frameIndex < VulkanContext::MaxFramesInFlight; frameIndex++) {
-            ShaderResourceSet sceneSet{};
-            sceneSet.DescriptorSet = *s_Data->DescriptorSets[frameIndex].scene;
-
-            DescriptorWriter writer(s_Data->DescriptorSetLayouts.scene, sceneSet);
+            DescriptorWriter writer(s_Data->DescriptorSetLayouts.scene, s_Data->DescriptorSets[frameIndex].scene);
             writer.WriteCombinedImageSampler(9, aoImageInfo);
             writer.Flush();
         }
@@ -4061,10 +4051,7 @@ void Renderer::ResizeResources(const uint32_t width, const uint32_t height)
                                                          .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
         for (size_t frameIndex = 0; frameIndex < VulkanContext::MaxFramesInFlight; frameIndex++) {
-            ShaderResourceSet fxaaSet{};
-            fxaaSet.DescriptorSet = *s_Data->DescriptorSets[frameIndex].fxaa;
-
-            DescriptorWriter writer(s_Data->DescriptorSetLayouts.fxaa, fxaaSet);
+            DescriptorWriter writer(s_Data->DescriptorSetLayouts.fxaa, s_Data->DescriptorSets[frameIndex].fxaa);
             writer.WriteSampledImage(
                 0, sceneColorWithLumaImageInfo.imageView, sceneColorWithLumaImageInfo.imageLayout);
             writer.WriteCombinedImageSampler(2, bloomImageInfo);
@@ -6383,8 +6370,7 @@ void Renderer::RenderShadowPass(const vk::raii::CommandBuffer& cmd,
                                       .maxDepth = 1.0f });
         cmd.setScissor(0, renderArea);
 
-        cmd.pushConstants<uint32_t>(
-            *s_Data->ShadowMap.PipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, { cascadeIndex });
+
 
         // Cull the pre-sorted casters into draw buckets. Filtering preserves
         // their order, so the cascade stays front-to-back without re-sorting.
@@ -6411,16 +6397,17 @@ void Renderer::RenderShadowPass(const vk::raii::CommandBuffer& cmd,
         {
             for (const RenderObject* renderObject : bucket)
             {
-                const uint32_t dynamicOffset = static_cast<uint32_t>(renderObject->UBOIndex * s_Data->DynamicAlignment);
-
-                const std::array<uint32_t, 1> dynamicOffsets{ dynamicOffset };
                 DescriptorManager::BindSets(cmd,
                                             vk::PipelineBindPoint::eGraphics,
                                             *s_Data->ShadowMap.PipelineLayout,
                                             0,
-                                            { MakeDescriptorSetView(s_Data->DescriptorSets[frameIndex].scene),
-                                              s_Data->TextureManager.GetGlobalDescriptorSet() },
-                                            dynamicOffsets);
+                                            { s_Data->DescriptorSets[frameIndex].scene,
+                                              s_Data->TextureManager.GetGlobalDescriptorSet() });
+
+                cmd.pushConstants<uint32_t>(*s_Data->ShadowMap.PipelineLayout,
+                                            vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
+                                            0,
+                                            { cascadeIndex, renderObject->UBOIndex });
 
                 RenderMesh(cmd, *renderObject);
             }
@@ -6577,7 +6564,7 @@ void Renderer::RenderOmniShadowPass(const vk::raii::CommandBuffer& cmd,
             cmd.setScissor(0, renderArea);
             cmd.pushConstants<glm::mat4>(
                 *s_Data->PointShadowMap.PipelineLayout,
-                vk::ShaderStageFlagBits::eVertex, 0, { viewProjection });
+                vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, { viewProjection });
 
             const auto drawBucket = [&](const std::pmr::vector<const RenderObject*>& bucket)
             {
@@ -6586,17 +6573,18 @@ void Renderer::RenderOmniShadowPass(const vk::raii::CommandBuffer& cmd,
                     if (!renderObject->WorldAABB.IsInsideFrustum(faceFrustum))
                         continue;
 
-                    const uint32_t dynamicOffset = static_cast<uint32_t>(renderObject->UBOIndex * s_Data->DynamicAlignment);
-
-                    const std::array<uint32_t, 1> dynamicOffsets{ dynamicOffset };
                     DescriptorManager::BindSets(
                         cmd,
                         vk::PipelineBindPoint::eGraphics,
                         *s_Data->PointShadowMap.PipelineLayout,
                         0,
-                        { MakeDescriptorSetView(s_Data->DescriptorSets[frameIndex].scene),
-                          s_Data->TextureManager.GetGlobalDescriptorSet() },
-                        dynamicOffsets);
+                        { s_Data->DescriptorSets[frameIndex].scene,
+                          s_Data->TextureManager.GetGlobalDescriptorSet() });
+
+                    cmd.pushConstants<uint32_t>(*s_Data->PointShadowMap.PipelineLayout,
+                                                vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
+                                                sizeof(glm::mat4),
+                                                { renderObject->UBOIndex });
 
                     RenderMesh(cmd, *renderObject);
                 }
@@ -6931,7 +6919,7 @@ void Renderer::ApplyTonemapping(const vk::raii::CommandBuffer& cmd,
                                 vk::PipelineBindPoint::eGraphics,
                                 *s_Data->TonemappingResolvePipelineLayout,
                                 0,
-                                { MakeDescriptorSetView(s_Data->DescriptorSets[frameIndex].tonemappingResolve) });
+                                { s_Data->DescriptorSets[frameIndex].tonemappingResolve });
 
     TonemappingResolvePushConstants tonemappingConstants;
     tonemappingConstants.inverseScreenSize = glm::vec2(1.0f) / packet.OutputSize;
@@ -7084,7 +7072,7 @@ void Renderer::ApplyFXAA(const vk::raii::CommandBuffer& cmd,
                                 vk::PipelineBindPoint::eGraphics,
                                 *s_Data->FXAAPipelineLayout,
                                 0,
-                                { MakeDescriptorSetView(s_Data->DescriptorSets[frameIndex].fxaa) });
+                                { s_Data->DescriptorSets[frameIndex].fxaa });
 
     cmd.pushConstants<FXAAPushConstants>(
         *s_Data->FXAAPipelineLayout, vk::ShaderStageFlagBits::eFragment, 0, { fxaaConstants });
@@ -7127,7 +7115,7 @@ void Renderer::ApplyNoOpPostProcessing(const vk::raii::CommandBuffer& cmd,
                                 vk::PipelineBindPoint::eGraphics,
                                 *s_Data->FXAAPipelineLayout,
                                 0,
-                                { MakeDescriptorSetView(s_Data->DescriptorSets[frameIndex].fxaa) });
+                                { s_Data->DescriptorSets[frameIndex].fxaa });
 
     cmd.pushConstants<FXAAPushConstants>(
         *s_Data->FXAAPipelineLayout, vk::ShaderStageFlagBits::eFragment, 0, { fxaaConstants });
@@ -7203,8 +7191,7 @@ void Renderer::ApplySMAA(const vk::raii::CommandBuffer& cmd,
                                     vk::PipelineBindPoint::eGraphics,
                                     *s_Data->SMAAResources.EdgeDetectionPipelineLayout,
                                     0,
-                                    { MakeDescriptorSetView(
-                                        s_Data->SMAAResources.DescriptorSets[frameIndex].EdgeDetection) });
+                                    { s_Data->SMAAResources.DescriptorSets[frameIndex].EdgeDetection });
 
         cmd.pushConstants<SMAAData::PushConstants>(*s_Data->SMAAResources.EdgeDetectionPipelineLayout,
                                                    vk::ShaderStageFlagBits::eFragment |
@@ -7287,8 +7274,7 @@ void Renderer::ApplySMAA(const vk::raii::CommandBuffer& cmd,
                                     vk::PipelineBindPoint::eGraphics,
                                     *s_Data->SMAAResources.BlendWeightPipelineLayout,
                                     0,
-                                    { MakeDescriptorSetView(
-                                        s_Data->SMAAResources.DescriptorSets[frameIndex].BlendWeight) });
+                                    { s_Data->SMAAResources.DescriptorSets[frameIndex].BlendWeight });
 
         cmd.pushConstants<SMAAData::PushConstants>(*s_Data->SMAAResources.BlendWeightPipelineLayout,
                                                    vk::ShaderStageFlagBits::eFragment |
@@ -7353,8 +7339,7 @@ void Renderer::ApplySMAA(const vk::raii::CommandBuffer& cmd,
                                     vk::PipelineBindPoint::eGraphics,
                                     *s_Data->SMAAResources.NeighborhoodBlendingPipelineLayout,
                                     0,
-                                    { MakeDescriptorSetView(
-                                        s_Data->SMAAResources.DescriptorSets[frameIndex].NeighbourhoodBlend) });
+                                    { s_Data->SMAAResources.DescriptorSets[frameIndex].NeighbourhoodBlend });
 
         cmd.pushConstants<SMAAData::PushConstants>(*s_Data->SMAAResources.NeighborhoodBlendingPipelineLayout,
                                                    vk::ShaderStageFlagBits::eFragment |
@@ -7637,7 +7622,7 @@ void Renderer::ApplyBloom(const vk::raii::CommandBuffer& cmd,
                                         vk::PipelineBindPoint::eCompute,
                                         *s_Data->Bloom.DownsamplePipelineLayout,
                                         0,
-                                        { MakeDescriptorSetView(s_Data->Bloom.ExtractSet) });
+                                        { s_Data->Bloom.ExtractSet });
 
             BloomData::DownsamplePushConstants pushConstants;
             pushConstants.srcTexelSize = 1.0f / packet.RenderSize;
@@ -7664,7 +7649,7 @@ void Renderer::ApplyBloom(const vk::raii::CommandBuffer& cmd,
                                         vk::PipelineBindPoint::eCompute,
                                         *s_Data->Bloom.DownsamplePipelineLayout,
                                         0,
-                                        { MakeDescriptorSetView(s_Data->Bloom.DownsampleSets[mip]) });
+                                        { s_Data->Bloom.DownsampleSets[mip] });
 
             BloomData::DownsamplePushConstants pushConstants;
             pushConstants.srcTexelSize = 1.0f / s_Data->Bloom.MipSizes[mip];
@@ -7701,7 +7686,7 @@ void Renderer::ApplyBloom(const vk::raii::CommandBuffer& cmd,
                                         vk::PipelineBindPoint::eCompute,
                                         *s_Data->Bloom.UpsamplePipelineLayout,
                                         0,
-                                        { MakeDescriptorSetView(s_Data->Bloom.UpsampleSets[mip - 1]) });
+                                        { s_Data->Bloom.UpsampleSets[mip - 1] });
 
             cmd.pushConstants<BloomData::UpsamplePushConstants>(
                 *s_Data->Bloom.UpsamplePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, { pushConstants });
@@ -8032,11 +8017,9 @@ void Renderer::PrepareUniformBuffers()
 
     s_Data->MinUniformBufferOffsetAlignment = properties.limits.minUniformBufferOffsetAlignment;
 
+    // Per-object data is a StructuredBuffer indexed by the shader, so the CPU
+    // slot stride must match the Slang/SPIR-V struct stride exactly.
     s_Data->DynamicAlignment = sizeof(PerObjectData);
-    if (s_Data->MinUniformBufferOffsetAlignment > 0) {
-        s_Data->DynamicAlignment = (s_Data->DynamicAlignment + s_Data->MinUniformBufferOffsetAlignment - 1) &
-                                   ~(s_Data->MinUniformBufferOffsetAlignment - 1);
-    }
 
     for (auto& [scene, globalLighting, perObject, skybox, gtao] : s_Data->UniformBuffers) {
         scene = CreateRef<UniformBuffer>(sizeof(SceneUniformData));
@@ -8045,7 +8028,7 @@ void Renderer::PrepareUniformBuffers()
 
         // TODO: Allocate a large enough buffer for a maximum number of objects, and allocate a bigger one if needed.
         constexpr size_t maxObjects = 1000;
-        perObject = CreateRef<UniformBuffer>(s_Data->DynamicAlignment * maxObjects);
+        perObject = CreateRef<StorageBuffer>(s_Data->DynamicAlignment * maxObjects);
 
         skybox = CreateRef<UniformBuffer>(sizeof(SkyboxData));
 
@@ -8081,32 +8064,6 @@ void Renderer::PrepareLightClusterBuffers()
 void Renderer::SetupDescriptors()
 {
     auto& context = VulkanContext::Get();
-    const auto& device = context.GetDevice();
-
-    std::vector<vk::DescriptorPoolSize> poolSizes = {
-        vk::DescriptorPoolSize{ .type = vk::DescriptorType::eUniformBuffer, .descriptorCount = 10 },
-        vk::DescriptorPoolSize{ .type = vk::DescriptorType::eUniformBufferDynamic, .descriptorCount = 10 },
-        vk::DescriptorPoolSize{ .type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = 100 },
-        vk::DescriptorPoolSize{ .type = vk::DescriptorType::eStorageBuffer, .descriptorCount = 20 },
-        vk::DescriptorPoolSize{ .type = vk::DescriptorType::eStorageImage, .descriptorCount = 20 },
-        vk::DescriptorPoolSize{ .type = vk::DescriptorType::eSampledImage, .descriptorCount = 20 },
-        vk::DescriptorPoolSize{ .type = vk::DescriptorType::eSampler, .descriptorCount = 10 },
-    };
-
-    if (context.SupportsRayTracing()) {
-        poolSizes.push_back(
-            vk::DescriptorPoolSize{ .type = vk::DescriptorType::eAccelerationStructureKHR, .descriptorCount = 2 });
-    }
-
-    vk::DescriptorPoolCreateInfo poolInfo{ .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
-                                           .maxSets = 200,
-                                           .poolSizeCount = static_cast<uint32_t>(poolSizes.size()),
-                                           .pPoolSizes = poolSizes.data() };
-
-    s_Data->DescriptorPool = vk::raii::DescriptorPool{ device, poolInfo };
-    context.SetObjectDebugName(reinterpret_cast<uint64_t>(static_cast<VkDescriptorPool>(*s_Data->DescriptorPool)),
-                               vk::ObjectType::eDescriptorPool,
-                               "PBR Descriptor Pool");
 
     std::vector<vk::DescriptorSetLayoutBinding> bindings = {
         vk::DescriptorSetLayoutBinding{ // Scene data
@@ -8123,9 +8080,9 @@ void Renderer::SetupDescriptors()
             .descriptorCount = 1,
             .stageFlags = vk::ShaderStageFlagBits::eFragment,
             .pImmutableSamplers = nullptr },
-        vk::DescriptorSetLayoutBinding{ // Per-object data
+        vk::DescriptorSetLayoutBinding{ // Per-object data (indexed by the shader)
             .binding = 2,
-            .descriptorType = vk::DescriptorType::eUniformBufferDynamic,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
             .descriptorCount = 1,
             .stageFlags = vk::ShaderStageFlagBits::eVertex |
                           vk::ShaderStageFlagBits::eFragment |
@@ -8196,34 +8153,12 @@ void Renderer::SetupDescriptors()
             .pImmutableSamplers = nullptr });
     }
 
-    s_Data->DescriptorSetLayouts.scene = DescriptorManager::CreateDescriptorSetLayout(bindings, false);
+    s_Data->DescriptorSetLayouts.scene = DescriptorManager::CreateDescriptorSetLayout(bindings);
     context.SetObjectDebugName(s_Data->DescriptorSetLayouts.scene, "PBR Descriptor Set Layout");
 
-    const std::vector<vk::DescriptorSetLayout> sceneSetLayouts(s_Data->DescriptorSets.size(),
-                                                               *s_Data->DescriptorSetLayouts.scene);
-
-    vk::DescriptorSetAllocateInfo allocInfo{ .descriptorPool = *s_Data->DescriptorPool,
-                                             .descriptorSetCount = static_cast<uint32_t>(s_Data->DescriptorSets.size()),
-                                             .pSetLayouts = sceneSetLayouts.data() };
-
-    std::vector<vk::raii::DescriptorSet> sceneDescriptorSets = device.allocateDescriptorSets(allocInfo);
-    std::vector<vk::raii::DescriptorSet> skyboxDescriptorSets = device.allocateDescriptorSets(allocInfo);
-    
-    std::vector<vk::raii::DescriptorSet> lightCullingDescriptorSets;
-    if (s_Data->DescriptorSetLayouts.cluster != nullptr)
-    {
-        const std::vector<vk::DescriptorSetLayout> clusterSetLayouts(s_Data->DescriptorSets.size(),
-                                                                     *s_Data->DescriptorSetLayouts.cluster);
-        const vk::DescriptorSetAllocateInfo clusterAllocInfo{
-            .descriptorPool = *s_Data->DescriptorPool,
-            .descriptorSetCount = static_cast<uint32_t>(s_Data->DescriptorSets.size()),
-            .pSetLayouts = clusterSetLayouts.data() };
-        lightCullingDescriptorSets = device.allocateDescriptorSets(clusterAllocInfo);
-    }
-
     for (uint32_t i = 0; i < s_Data->UniformBuffers.size(); i++) {
-        s_Data->DescriptorSets[i].scene = std::move(sceneDescriptorSets[i]);
-        context.SetObjectDebugName(s_Data->DescriptorSets[i].scene, "PBR Descriptor Set[" + std::to_string(i) + "]");
+        s_Data->DescriptorSets[i].scene = s_Data->PersistentDescriptorAllocator->Allocate(
+            s_Data->DescriptorSetLayouts.scene, std::format("PBR Descriptor Set {}", i));
 
         const vk::DescriptorBufferInfo sceneBufferInfo{ .buffer = s_Data->UniformBuffers[i].scene->GetBuffer(),
                                                         .offset = s_Data->UniformBuffers[i].scene->GetOffset(),
@@ -8236,7 +8171,7 @@ void Renderer::SetupDescriptors()
 
         const vk::DescriptorBufferInfo perObjectBufferInfo{ .buffer = s_Data->UniformBuffers[i].perObject->GetBuffer(),
                                                             .offset = s_Data->UniformBuffers[i].perObject->GetOffset(),
-                                                            .range = sizeof(PerObjectData) };
+                                                            .range = s_Data->UniformBuffers[i].perObject->GetBufferSize() };
 
         const vk::DescriptorImageInfo shadowMapImageInfo{ .sampler = *s_Data->ShadowMapSampler,
                                                           .imageView = *s_Data->ShadowMap.ReadImageView,
@@ -8284,15 +8219,12 @@ void Renderer::SetupDescriptors()
                                                             .imageView = omniShadowView,
                                                             .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
-        ShaderResourceSet sceneSet{};
-        sceneSet.DescriptorSet = *s_Data->DescriptorSets[i].scene;
-
         {
-            DescriptorWriter writer(s_Data->DescriptorSetLayouts.scene, sceneSet);
+            DescriptorWriter writer(s_Data->DescriptorSetLayouts.scene, s_Data->DescriptorSets[i].scene);
 
             writer.WriteUniformBuffer(0, sceneBufferInfo.buffer, sceneBufferInfo.range, sceneBufferInfo.offset);
             writer.WriteUniformBuffer(1, paramsBufferInfo.buffer, paramsBufferInfo.range, paramsBufferInfo.offset);
-            writer.WriteDynamicUniformBuffer(
+            writer.WriteStorageBuffer(
                 2, perObjectBufferInfo.buffer, perObjectBufferInfo.range, perObjectBufferInfo.offset);
             writer.WriteCombinedImageSampler(3, shadowMapImageInfo);
             writer.WriteCombinedImageSampler(4, s_Data->Skybox.IrradianceCubeTexture->GetDescriptorInfo());
@@ -8316,31 +8248,23 @@ void Renderer::SetupDescriptors()
             writer.Flush();
         }
 
-        s_Data->DescriptorSets[i].skybox = std::move(skyboxDescriptorSets[i]);
-        context.SetObjectDebugName(s_Data->DescriptorSets[i].skybox,
-                                   "Skybox Descriptor Set[" + std::to_string(i) + "]");
-
-        ShaderResourceSet skyboxSet{};
-        skyboxSet.DescriptorSet = *s_Data->DescriptorSets[i].skybox;
+        s_Data->DescriptorSets[i].skybox = s_Data->PersistentDescriptorAllocator->Allocate(
+            s_Data->DescriptorSetLayouts.scene, std::format("Skybox Descriptor Set {}", i));
 
         {
-            DescriptorWriter writer(s_Data->DescriptorSetLayouts.scene, skyboxSet);
+            DescriptorWriter writer(s_Data->DescriptorSetLayouts.scene, s_Data->DescriptorSets[i].skybox);
             writer.WriteUniformBuffer(0, skyboxBufferInfo.buffer, skyboxBufferInfo.range, skyboxBufferInfo.offset);
             writer.WriteUniformBuffer(1, paramsBufferInfo.buffer, paramsBufferInfo.range, paramsBufferInfo.offset);
             writer.WriteCombinedImageSampler(4, skyboxImageInfo);
             writer.Flush();
         }
 
-        if (i < lightCullingDescriptorSets.size())
+        if (s_Data->DescriptorSetLayouts.cluster != nullptr)
         {
-            s_Data->DescriptorSets[i].lightCulling = std::move(lightCullingDescriptorSets[i]);
-            context.SetObjectDebugName(s_Data->DescriptorSets[i].lightCulling,
-                                       "Light Culling Descriptor Set[" + std::to_string(i) + "]");
+            s_Data->DescriptorSets[i].lightCulling = s_Data->PersistentDescriptorAllocator->Allocate(
+                s_Data->DescriptorSetLayouts.cluster, std::format("Light Culling Descriptor Set {}", i));
 
-            ShaderResourceSet lightCullingSet{};
-            lightCullingSet.DescriptorSet = *s_Data->DescriptorSets[i].lightCulling;
-
-            DescriptorWriter writer(s_Data->DescriptorSetLayouts.cluster, lightCullingSet);
+            DescriptorWriter writer(s_Data->DescriptorSetLayouts.cluster, s_Data->DescriptorSets[i].lightCulling);
             writer.WriteUniformBuffer(0, sceneBufferInfo.buffer, sceneBufferInfo.range, sceneBufferInfo.offset);
             writer.WriteStorageBuffer(
                 1, lightStorageBufferInfo.buffer, lightStorageBufferInfo.range, lightStorageBufferInfo.offset);
@@ -8440,8 +8364,8 @@ void Renderer::UpdateEnvironmentDescriptors()
     if (!s_Data->Skybox.SkyboxTexture ||
         !s_Data->Skybox.IrradianceCubeTexture ||
         !s_Data->Skybox.PrefilteredCubeTexture ||
-        static_cast<VkDescriptorSet>(*s_Data->DescriptorSets[0].scene) == VK_NULL_HANDLE ||
-        static_cast<VkDescriptorSet>(*s_Data->DescriptorSets[0].skybox) == VK_NULL_HANDLE)
+        !s_Data->DescriptorSets[0].scene ||
+        !s_Data->DescriptorSets[0].skybox)
     {
         return;
     }
@@ -8454,18 +8378,12 @@ void Renderer::UpdateEnvironmentDescriptors()
             .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
         };
 
-        ShaderResourceSet sceneSet{};
-        sceneSet.DescriptorSet = *s_Data->DescriptorSets[i].scene;
-
-        DescriptorWriter sceneWriter(s_Data->DescriptorSetLayouts.scene, sceneSet);
+        DescriptorWriter sceneWriter(s_Data->DescriptorSetLayouts.scene, s_Data->DescriptorSets[i].scene);
         sceneWriter.WriteCombinedImageSampler(4, s_Data->Skybox.IrradianceCubeTexture->GetDescriptorInfo());
         sceneWriter.WriteCombinedImageSampler(6, s_Data->Skybox.PrefilteredCubeTexture->GetDescriptorInfo());
         sceneWriter.Flush();
 
-        ShaderResourceSet skyboxSet{};
-        skyboxSet.DescriptorSet = *s_Data->DescriptorSets[i].skybox;
-
-        DescriptorWriter skyboxWriter(s_Data->DescriptorSetLayouts.scene, skyboxSet);
+        DescriptorWriter skyboxWriter(s_Data->DescriptorSetLayouts.scene, s_Data->DescriptorSets[i].skybox);
         skyboxWriter.WriteCombinedImageSampler(4, skyboxImageInfo);
         skyboxWriter.Flush();
     }
@@ -8633,13 +8551,9 @@ void Renderer::CreateTransparencyResources(const uint32_t width, const uint32_t 
         "Distortion Image View");
 }
 
-void Renderer::SetupTransparencyDescriptors()
+void Renderer::CreateTransparencyDescriptorLayout()
 {
-    KBRAssert(s_Data->DescriptorPool != nullptr,
-              "Descriptor pool has to be created before setting up transparency descriptors");
-
     auto& context = VulkanContext::Get();
-    const auto& device = context.GetDevice();
 
     std::vector<vk::DescriptorSetLayoutBinding> bindings = {
         vk::DescriptorSetLayoutBinding{ // Opaque color
@@ -8680,23 +8594,15 @@ void Renderer::SetupTransparencyDescriptors()
             .pImmutableSamplers = nullptr },
     };
 
-    s_Data->DescriptorSetLayouts.composite = DescriptorManager::CreateDescriptorSetLayout(bindings, false);
+    s_Data->DescriptorSetLayouts.composite = DescriptorManager::CreateDescriptorSetLayout(bindings);
     context.SetObjectDebugName(s_Data->DescriptorSetLayouts.composite, "Composite Descriptor Set Layout");
+}
 
-    const std::vector<vk::DescriptorSetLayout> compositeSetLayouts(s_Data->DescriptorSets.size(),
-                                                                   *s_Data->DescriptorSetLayouts.composite);
-
-    const vk::DescriptorSetAllocateInfo allocInfo{ .descriptorPool = *s_Data->DescriptorPool,
-                                                   .descriptorSetCount =
-                                                   static_cast<uint32_t>(s_Data->DescriptorSets.size()),
-                                                   .pSetLayouts = compositeSetLayouts.data() };
-
-    std::vector<vk::raii::DescriptorSet> compositeDescriptorSets = device.allocateDescriptorSets(allocInfo);
-
+void Renderer::SetupTransparencyDescriptors()
+{
     for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; i++) {
-        s_Data->DescriptorSets[i].resolve = std::move(compositeDescriptorSets[i]);
-        context.SetObjectDebugName(s_Data->DescriptorSets[i].resolve,
-                                   "Composite Descriptor Set[" + std::to_string(i) + "]");
+        s_Data->DescriptorSets[i].resolve = s_Data->PostProcessDescriptorAllocator->Allocate(
+            s_Data->DescriptorSetLayouts.composite, std::format("Composite Descriptor Set {}", i));
 
         const vk::DescriptorImageInfo opaqueColorImageInfo{ .sampler = *s_Data->LinearSampler,
                                                             .imageView = *s_Data->ColorImage.ImageView,
@@ -8719,10 +8625,7 @@ void Renderer::SetupTransparencyDescriptors()
                                                            .imageView = *s_Data->Transparency.DistortionImage.ImageView,
                                                            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
-        ShaderResourceSet resolveSet{};
-        resolveSet.DescriptorSet = *s_Data->DescriptorSets[i].resolve;
-
-        DescriptorWriter writer(s_Data->DescriptorSetLayouts.composite, resolveSet);
+        DescriptorWriter writer(s_Data->DescriptorSetLayouts.composite, s_Data->DescriptorSets[i].resolve);
         writer.WriteCombinedImageSampler(0, opaqueColorImageInfo);
         writer.WriteCombinedImageSampler(1, opaqueDepthImageInfo);
         writer.WriteCombinedImageSampler(2, accumulationImageInfo);
@@ -8794,23 +8697,10 @@ void Renderer::CreateGTAOImage(const uint32_t width, const uint32_t height)
 
 void Renderer::SetupGTAODescriptors()
 {
-    KBRAssert(s_Data->DescriptorPool != nullptr,
-              "Descriptor pool has to be created before setting up GTAO descriptors");
     KBRAssert(s_Data->DescriptorSetLayouts.gtao != nullptr,
               "GTAO descriptor set layout has to be created before setting up GTAO descriptors");
     KBRAssert(s_Data->DescriptorSetLayouts.crossBilateralBlur != nullptr,
               "Cross-bilateral blur descriptor set layout has to be created before setting up GTAO descriptors");
-
-    auto& context = VulkanContext::Get();
-    const auto& device = context.GetDevice();
-
-    const std::vector<vk::DescriptorSetLayout> gtaoSetLayouts(s_Data->DescriptorSets.size(),
-                                                              *s_Data->DescriptorSetLayouts.gtao);
-
-    const vk::DescriptorSetAllocateInfo allocInfo{ .descriptorPool = *s_Data->DescriptorPool,
-                                                   .descriptorSetCount =
-                                                   static_cast<uint32_t>(s_Data->DescriptorSets.size()),
-                                                   .pSetLayouts = gtaoSetLayouts.data() };
 
     const vk::DescriptorImageInfo opaqueDepthImageInfo{ .sampler = *s_Data->PointSampler,
                                                         .imageView = *s_Data->DepthImage.ImageView,
@@ -8820,11 +8710,9 @@ void Renderer::SetupGTAODescriptors()
                                                           .imageView = *s_Data->NormalImage.ImageView,
                                                           .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
-    std::vector<vk::raii::DescriptorSet> gtaoDescriptorSets = device.allocateDescriptorSets(allocInfo);
-
     for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; i++) {
-        s_Data->DescriptorSets[i].gtao = std::move(gtaoDescriptorSets[i]);
-        context.SetObjectDebugName(s_Data->DescriptorSets[i].gtao, "GTAO Descriptor Set[" + std::to_string(i) + "]");
+        s_Data->DescriptorSets[i].gtao = s_Data->PostProcessDescriptorAllocator->Allocate(
+            s_Data->DescriptorSetLayouts.gtao, std::format("GTAO Descriptor Set {}", i));
 
         const vk::DescriptorBufferInfo gtaoConstantsBufferInfo{ .buffer = s_Data->UniformBuffers[i].gtao->GetBuffer(),
                                                                 .offset = s_Data->UniformBuffers[i].gtao->GetOffset(),
@@ -8834,10 +8722,7 @@ void Renderer::SetupGTAODescriptors()
                                                             .imageView = *s_Data->GTAOImage.ImageView,
                                                             .imageLayout = vk::ImageLayout::eGeneral };
 
-        ShaderResourceSet gtaoSet{};
-        gtaoSet.DescriptorSet = *s_Data->DescriptorSets[i].gtao;
-
-        DescriptorWriter writer(s_Data->DescriptorSetLayouts.gtao, gtaoSet);
+        DescriptorWriter writer(s_Data->DescriptorSetLayouts.gtao, s_Data->DescriptorSets[i].gtao);
         writer.WriteUniformBuffer(0,
                                   gtaoConstantsBufferInfo.buffer,
                                   gtaoConstantsBufferInfo.range,
@@ -8848,20 +8733,10 @@ void Renderer::SetupGTAODescriptors()
         writer.Flush();
     }
 
-    const std::vector<vk::DescriptorSetLayout> blurSetLayouts(s_Data->DescriptorSets.size(),
-                                                              *s_Data->DescriptorSetLayouts.crossBilateralBlur);
-
-    const vk::DescriptorSetAllocateInfo blurAllocInfo{ .descriptorPool = *s_Data->DescriptorPool,
-                                                       .descriptorSetCount =
-                                                       static_cast<uint32_t>(s_Data->DescriptorSets.size()),
-                                                       .pSetLayouts = blurSetLayouts.data() };
-
-    std::vector<vk::raii::DescriptorSet> horizontalBlurDescriptorSets = device.allocateDescriptorSets(blurAllocInfo);
-
     for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; i++) {
-        s_Data->DescriptorSets[i].crossBilateralBlurHorizontal = std::move(horizontalBlurDescriptorSets[i]);
-        context.SetObjectDebugName(s_Data->DescriptorSets[i].crossBilateralBlurHorizontal,
-                                   "Cross-Bilateral Blur Horizontal Descriptor Set[" + std::to_string(i) + "]");
+        s_Data->DescriptorSets[i].crossBilateralBlurHorizontal = s_Data->PostProcessDescriptorAllocator->Allocate(
+            s_Data->DescriptorSetLayouts.crossBilateralBlur,
+            std::format("Cross-Bilateral Blur Horizontal Descriptor Set {}", i));
 
         const vk::DescriptorImageInfo gtaoInputImageInfo{ .sampler = *s_Data->PointSampler,
                                                           .imageView = *s_Data->GTAOImage.ImageView,
@@ -8871,10 +8746,8 @@ void Renderer::SetupGTAODescriptors()
                                                                  .imageView = *s_Data->GTAOScratchImage.ImageView,
                                                                  .imageLayout = vk::ImageLayout::eGeneral };
 
-        ShaderResourceSet blurSet{};
-        blurSet.DescriptorSet = *s_Data->DescriptorSets[i].crossBilateralBlurHorizontal;
-
-        DescriptorWriter writer(s_Data->DescriptorSetLayouts.crossBilateralBlur, blurSet);
+        DescriptorWriter writer(s_Data->DescriptorSetLayouts.crossBilateralBlur,
+                                s_Data->DescriptorSets[i].crossBilateralBlurHorizontal);
         writer.WriteCombinedImageSampler(0, gtaoInputImageInfo);
         writer.WriteCombinedImageSampler(1, opaqueDepthImageInfo);
         writer.WriteCombinedImageSampler(2, normalTextureImageInfo);
@@ -8882,12 +8755,10 @@ void Renderer::SetupGTAODescriptors()
         writer.Flush();
     }
 
-    std::vector<vk::raii::DescriptorSet> verticalBlurDescriptorSets = device.allocateDescriptorSets(blurAllocInfo);
-
     for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; i++) {
-        s_Data->DescriptorSets[i].crossBilateralBlurVertical = std::move(verticalBlurDescriptorSets[i]);
-        context.SetObjectDebugName(s_Data->DescriptorSets[i].crossBilateralBlurVertical,
-                                   "Cross-Bilateral Blur Vertical Descriptor Set[" + std::to_string(i) + "]");
+        s_Data->DescriptorSets[i].crossBilateralBlurVertical = s_Data->PostProcessDescriptorAllocator->Allocate(
+            s_Data->DescriptorSetLayouts.crossBilateralBlur,
+            std::format("Cross-Bilateral Blur Vertical Descriptor Set {}", i));
 
         const vk::DescriptorImageInfo gtaoInputImageInfo{ .sampler = *s_Data->PointSampler,
                                                           .imageView = *s_Data->GTAOScratchImage.ImageView,
@@ -8897,10 +8768,8 @@ void Renderer::SetupGTAODescriptors()
                                                                  .imageView = *s_Data->GTAOImage.ImageView,
                                                                  .imageLayout = vk::ImageLayout::eGeneral };
 
-        ShaderResourceSet blurSet{};
-        blurSet.DescriptorSet = *s_Data->DescriptorSets[i].crossBilateralBlurVertical;
-
-        DescriptorWriter writer(s_Data->DescriptorSetLayouts.crossBilateralBlur, blurSet);
+        DescriptorWriter writer(s_Data->DescriptorSetLayouts.crossBilateralBlur,
+                                s_Data->DescriptorSets[i].crossBilateralBlurVertical);
         writer.WriteCombinedImageSampler(0, gtaoInputImageInfo);
         writer.WriteCombinedImageSampler(1, opaqueDepthImageInfo);
         writer.WriteCombinedImageSampler(2, normalTextureImageInfo);
@@ -8944,27 +8813,12 @@ void Renderer::CreateFXAAImage(const uint32_t width, const uint32_t height)
 
 void Renderer::SetupFXAADescriptors()
 {
-    KBRAssert(s_Data->DescriptorPool != nullptr,
-              "Descriptor pool has to be created before setting up FXAA descriptors");
     KBRAssert(s_Data->DescriptorSetLayouts.fxaa != nullptr,
               "FXAA descriptor set layout has to be created before setting up FXAA descriptors");
 
-    auto& context = VulkanContext::Get();
-    const auto& device = context.GetDevice();
-
-    const std::vector<vk::DescriptorSetLayout> fxaaSetLayouts(s_Data->DescriptorSets.size(),
-                                                              *s_Data->DescriptorSetLayouts.fxaa);
-
-    const vk::DescriptorSetAllocateInfo allocInfo{ .descriptorPool = *s_Data->DescriptorPool,
-                                                   .descriptorSetCount =
-                                                   static_cast<uint32_t>(s_Data->DescriptorSets.size()),
-                                                   .pSetLayouts = fxaaSetLayouts.data() };
-
-    std::vector<vk::raii::DescriptorSet> fxaaDescriptorSets = device.allocateDescriptorSets(allocInfo);
-
     for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; i++) {
-        s_Data->DescriptorSets[i].fxaa = std::move(fxaaDescriptorSets[i]);
-        context.SetObjectDebugName(s_Data->DescriptorSets[i].fxaa, "FXAA Descriptor Set[" + std::to_string(i) + "]");
+        s_Data->DescriptorSets[i].fxaa = s_Data->PostProcessDescriptorAllocator->Allocate(
+            s_Data->DescriptorSetLayouts.fxaa, std::format("FXAA Descriptor Set {}", i));
 
         const vk::DescriptorImageInfo resolveImageInfo{ .sampler = nullptr,
                                                            .imageView = *s_Data->ResolveImage.ImageView,
@@ -8984,10 +8838,7 @@ void Renderer::SetupFXAADescriptors()
             .range = sizeof(GlobalLighting)
         };
 
-        ShaderResourceSet fxaaSet{};
-        fxaaSet.DescriptorSet = *s_Data->DescriptorSets[i].fxaa;
-
-        DescriptorWriter writer(s_Data->DescriptorSetLayouts.fxaa, fxaaSet);
+        DescriptorWriter writer(s_Data->DescriptorSetLayouts.fxaa, s_Data->DescriptorSets[i].fxaa);
         writer.WriteSampledImage(0, resolveImageInfo.imageView, resolveImageInfo.imageLayout);
         writer.WriteSampler(1, *s_Data->LinearSampler);
         writer.WriteCombinedImageSampler(2, bloomTextureInfo);
@@ -9057,32 +8908,26 @@ void Renderer::CreateBloomImage(const uint32_t width, const uint32_t height)
 
 void Renderer::SetupBloomDescriptors()
 {
-    auto& context = VulkanContext::Get();
-    const auto& device = context.GetDevice();
     const uint32_t mipCount = s_Data->Bloom.MipLevels;
 
-    if (s_Data->Bloom.ExtractSet == nullptr) {
-        const vk::DescriptorSetAllocateInfo extractAllocInfo{ .descriptorPool = *s_Data->DescriptorPool,
-                                                              .descriptorSetCount = 1,
-                                                              .pSetLayouts = &*s_Data->DescriptorSetLayouts.bloom };
+    s_Data->Bloom.ExtractSet = s_Data->PostProcessDescriptorAllocator->Allocate(
+        s_Data->DescriptorSetLayouts.bloom, "Bloom Extract Set");
 
-        s_Data->Bloom.ExtractSet = std::move(device.allocateDescriptorSets(extractAllocInfo).front());
-
-        std::vector<vk::DescriptorSetLayout> mipLayouts(mipCount - 1, *s_Data->DescriptorSetLayouts.bloom);
-        const vk::DescriptorSetAllocateInfo mipAllocInfo{ .descriptorPool = *s_Data->DescriptorPool,
-                                                          .descriptorSetCount = mipCount - 1,
-                                                          .pSetLayouts = mipLayouts.data() };
-
-        s_Data->Bloom.DownsampleSets = device.allocateDescriptorSets(mipAllocInfo);
-        s_Data->Bloom.UpsampleSets = device.allocateDescriptorSets(mipAllocInfo);
+    s_Data->Bloom.DownsampleSets.clear();
+    s_Data->Bloom.UpsampleSets.clear();
+    s_Data->Bloom.DownsampleSets.reserve(mipCount - 1);
+    s_Data->Bloom.UpsampleSets.reserve(mipCount - 1);
+    for (uint32_t i = 0; i < mipCount - 1; ++i)
+    {
+        s_Data->Bloom.DownsampleSets.push_back(s_Data->PostProcessDescriptorAllocator->Allocate(
+            s_Data->DescriptorSetLayouts.bloom, std::format("Bloom Downsample Set {}", i)));
+        s_Data->Bloom.UpsampleSets.push_back(s_Data->PostProcessDescriptorAllocator->Allocate(
+            s_Data->DescriptorSetLayouts.bloom, std::format("Bloom Upsample Set {}", i)));
     }
 
     // Write Extract Set (Resolve Image -> Bloom Mip 0)
     {
-        ShaderResourceSet extractSet{};
-        extractSet.DescriptorSet = *s_Data->Bloom.ExtractSet;
-
-        DescriptorWriter writer(s_Data->DescriptorSetLayouts.bloom, extractSet);
+        DescriptorWriter writer(s_Data->DescriptorSetLayouts.bloom, s_Data->Bloom.ExtractSet);
         writer.WriteCombinedImageSampler(
             0, *s_Data->ResolveImage.ImageView, *s_Data->LinearSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
         writer.WriteStorageImage(1, *s_Data->Bloom.ImageViews[0], vk::ImageLayout::eGeneral);
@@ -9095,10 +8940,7 @@ void Renderer::SetupBloomDescriptors()
     for (uint32_t i = 0; i < mipCount - 1; i++) {
         // Downsample: Reads Mip i, Writes Mip i+1
         {
-            ShaderResourceSet downsampleSet{};
-            downsampleSet.DescriptorSet = *s_Data->Bloom.DownsampleSets[i];
-
-            DescriptorWriter writer(s_Data->DescriptorSetLayouts.bloom, downsampleSet);
+            DescriptorWriter writer(s_Data->DescriptorSetLayouts.bloom, s_Data->Bloom.DownsampleSets[i]);
             writer.WriteCombinedImageSampler(
                 0, *s_Data->Bloom.ImageViews[i], *s_Data->LinearSampler, vk::ImageLayout::eGeneral);
             writer.WriteStorageImage(1, *s_Data->Bloom.ImageViews[i + 1], vk::ImageLayout::eGeneral);
@@ -9109,10 +8951,7 @@ void Renderer::SetupBloomDescriptors()
 
         // Upsample: Reads Mip i+1, Writes Mip i
         {
-            ShaderResourceSet upsampleSet{};
-            upsampleSet.DescriptorSet = *s_Data->Bloom.UpsampleSets[i];
-
-            DescriptorWriter writer(s_Data->DescriptorSetLayouts.bloom, upsampleSet);
+            DescriptorWriter writer(s_Data->DescriptorSetLayouts.bloom, s_Data->Bloom.UpsampleSets[i]);
             writer.WriteCombinedImageSampler(
                 0, *s_Data->Bloom.ImageViews[i + 1], *s_Data->LinearSampler, vk::ImageLayout::eGeneral);
             writer.WriteStorageImage(1, *s_Data->Bloom.ImageViews[i], vk::ImageLayout::eGeneral);
@@ -9154,7 +8993,7 @@ void Renderer::CreateBloomResources(const uint32_t width, const uint32_t height)
             .pImmutableSamplers = nullptr },
     };
 
-    s_Data->DescriptorSetLayouts.bloom = DescriptorManager::CreateDescriptorSetLayout(bindings, false);
+    s_Data->DescriptorSetLayouts.bloom = DescriptorManager::CreateDescriptorSetLayout(bindings);
     context.SetObjectDebugName(s_Data->DescriptorSetLayouts.bloom, "Bloom Descriptor Set Layout");
 
     const std::array setLayouts = { *s_Data->DescriptorSetLayouts.bloom };
@@ -9204,29 +9043,14 @@ void Renderer::CreateBloomResources(const uint32_t width, const uint32_t height)
 
 void Renderer::SetupTonemappingResolveDescriptors()
 {
-    KBRAssert(s_Data->DescriptorPool != nullptr,
-              "Descriptor pool has to be created before setting up tonemapping descriptors");
     KBRAssert(
         s_Data->DescriptorSetLayouts.tonemappingResolve != nullptr,
         "Tonemapping resolve descriptor set layout has to be created before setting up tonemapping descriptors");
 
-    auto& context = VulkanContext::Get();
-    const auto& device = context.GetDevice();
-
-    const std::vector<vk::DescriptorSetLayout> tonemappingSetLayouts(s_Data->DescriptorSets.size(),
-                                                                     *s_Data->DescriptorSetLayouts.tonemappingResolve);
-
-    const vk::DescriptorSetAllocateInfo allocInfo{ .descriptorPool = *s_Data->DescriptorPool,
-                                                   .descriptorSetCount =
-                                                   static_cast<uint32_t>(s_Data->DescriptorSets.size()),
-                                                   .pSetLayouts = tonemappingSetLayouts.data() };
-
-    std::vector<vk::raii::DescriptorSet> tonemappingDescriptorSets = device.allocateDescriptorSets(allocInfo);
-
     for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; i++) {
-        s_Data->DescriptorSets[i].tonemappingResolve = std::move(tonemappingDescriptorSets[i]);
-        context.SetObjectDebugName(s_Data->DescriptorSets[i].tonemappingResolve,
-                                   "Tonemapping Resolve Descriptor Set[" + std::to_string(i) + "]");
+        s_Data->DescriptorSets[i].tonemappingResolve = s_Data->PostProcessDescriptorAllocator->Allocate(
+            s_Data->DescriptorSetLayouts.tonemappingResolve,
+            std::format("Tonemapping Resolve Descriptor Set {}", i));
 
         const vk::DescriptorImageInfo sceneColorImageInfo{ .sampler = nullptr,
                                                            .imageView = *s_Data->OutputImage.ImageView,
@@ -9246,10 +9070,8 @@ void Renderer::SetupTonemappingResolveDescriptors()
             .range = sizeof(GlobalLighting)
         };
 
-        ShaderResourceSet tonemappingSet{};
-        tonemappingSet.DescriptorSet = *s_Data->DescriptorSets[i].tonemappingResolve;
-
-        DescriptorWriter writer(s_Data->DescriptorSetLayouts.tonemappingResolve, tonemappingSet);
+        DescriptorWriter writer(s_Data->DescriptorSetLayouts.tonemappingResolve,
+                                s_Data->DescriptorSets[i].tonemappingResolve);
         writer.WriteSampledImage(0, sceneColorImageInfo.imageView, sceneColorImageInfo.imageLayout);
         writer.WriteSampler(1, *s_Data->LinearSampler);
         writer.WriteCombinedImageSampler(2, bloomTextureInfo);
@@ -9471,7 +9293,7 @@ void Renderer::CreateSMAADescriptorSetAndPipelineLayouts()
         };
 
         s_Data->SMAAResources.DescriptorSetLayouts.EdgeDetection =
-            DescriptorManager::CreateDescriptorSetLayout(bindings, false);
+            DescriptorManager::CreateDescriptorSetLayout(bindings);
         context.SetObjectDebugName(s_Data->SMAAResources.DescriptorSetLayouts.EdgeDetection,
                                    "SMAA Edge Detection Set Layout");
 
@@ -9524,7 +9346,7 @@ void Renderer::CreateSMAADescriptorSetAndPipelineLayouts()
         };
 
         s_Data->SMAAResources.DescriptorSetLayouts.BlendWeight =
-            DescriptorManager::CreateDescriptorSetLayout(bindings, false);
+            DescriptorManager::CreateDescriptorSetLayout(bindings);
         context.SetObjectDebugName(s_Data->SMAAResources.DescriptorSetLayouts.BlendWeight,
                                    "SMAA Blend Weights Set Layout");
 
@@ -9571,7 +9393,7 @@ void Renderer::CreateSMAADescriptorSetAndPipelineLayouts()
         };
 
         s_Data->SMAAResources.DescriptorSetLayouts.NeighbourhoodBlend =
-            DescriptorManager::CreateDescriptorSetLayout(bindings, false);
+            DescriptorManager::CreateDescriptorSetLayout(bindings);
         context.SetObjectDebugName(s_Data->SMAAResources.DescriptorSetLayouts.NeighbourhoodBlend,
                                    "SMAA Neighbourhood Blend Set Layout");
 
@@ -9649,12 +9471,6 @@ void Renderer::CreateSMAAImages(const uint32_t width, const uint32_t height)
 
 void Renderer::SetupSMAADescriptors()
 {
-    KBRAssert(s_Data->DescriptorPool != nullptr,
-              "Descriptor pool has to be created before setting up transparency descriptors");
-
-    auto& context = VulkanContext::Get();
-    const auto& device = context.GetDevice();
-
     const vk::DescriptorImageInfo resolveImageInfo{ .sampler = *s_Data->LinearSampler,
                                                        .imageView = *s_Data->ResolveImage.ImageView,
                                                        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
@@ -9662,20 +9478,13 @@ void Renderer::SetupSMAADescriptors()
     for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; i++) {
         // Edge Detection Set
         {
-            const vk::DescriptorSetAllocateInfo allocInfo{
-                .descriptorPool = *s_Data->DescriptorPool,
-                .descriptorSetCount = 1,
-                .pSetLayouts = &*s_Data->SMAAResources.DescriptorSetLayouts.EdgeDetection
-            };
             s_Data->SMAAResources.DescriptorSets[i].EdgeDetection =
-                std::move(device.allocateDescriptorSets(allocInfo).front());
-            context.SetObjectDebugName(s_Data->SMAAResources.DescriptorSets[i].EdgeDetection,
-                                       "SMAA Edge Detection Descriptor Set[" + std::to_string(i) + "]");
+                s_Data->PostProcessDescriptorAllocator->Allocate(
+                    s_Data->SMAAResources.DescriptorSetLayouts.EdgeDetection,
+                    std::format("SMAA Edge Detection Descriptor Set {}", i));
 
-            ShaderResourceSet edgeSet{};
-            edgeSet.DescriptorSet = *s_Data->SMAAResources.DescriptorSets[i].EdgeDetection;
-
-            DescriptorWriter writer(s_Data->SMAAResources.DescriptorSetLayouts.EdgeDetection, edgeSet);
+            DescriptorWriter writer(s_Data->SMAAResources.DescriptorSetLayouts.EdgeDetection,
+                                    s_Data->SMAAResources.DescriptorSets[i].EdgeDetection);
             writer.WriteCombinedImageSampler(0, resolveImageInfo);
             writer.WriteSampler(1, *s_Data->LinearSampler);
             writer.WriteSampler(2, *s_Data->PointSampler);
@@ -9684,15 +9493,10 @@ void Renderer::SetupSMAADescriptors()
 
         // Blend Weight Calculation Set
         {
-            const vk::DescriptorSetAllocateInfo allocInfo{
-                .descriptorPool = *s_Data->DescriptorPool,
-                .descriptorSetCount = 1,
-                .pSetLayouts = &*s_Data->SMAAResources.DescriptorSetLayouts.BlendWeight
-            };
             s_Data->SMAAResources.DescriptorSets[i].BlendWeight =
-                std::move(device.allocateDescriptorSets(allocInfo).front());
-            context.SetObjectDebugName(s_Data->SMAAResources.DescriptorSets[i].BlendWeight,
-                                       "SMAA Blend Weights Descriptor Set[" + std::to_string(i) + "]");
+                s_Data->PostProcessDescriptorAllocator->Allocate(
+                    s_Data->SMAAResources.DescriptorSetLayouts.BlendWeight,
+                    std::format("SMAA Blend Weights Descriptor Set {}", i));
 
             const vk::DescriptorImageInfo edgesImageInfo{ .sampler = *s_Data->LinearSampler,
                                                           .imageView = *s_Data->SMAAResources.EdgesImage.ImageView,
@@ -9705,10 +9509,8 @@ void Renderer::SetupSMAADescriptors()
                                                              *s_Data->SMAAResources.SearchTexture.ImageView,
                                                              .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
-            ShaderResourceSet blendWeightSet{};
-            blendWeightSet.DescriptorSet = *s_Data->SMAAResources.DescriptorSets[i].BlendWeight;
-
-            DescriptorWriter writer(s_Data->SMAAResources.DescriptorSetLayouts.BlendWeight, blendWeightSet);
+            DescriptorWriter writer(s_Data->SMAAResources.DescriptorSetLayouts.BlendWeight,
+                                    s_Data->SMAAResources.DescriptorSets[i].BlendWeight);
             writer.WriteCombinedImageSampler(0, edgesImageInfo);
             writer.WriteCombinedImageSampler(1, areaTextureInfo);
             writer.WriteCombinedImageSampler(2, searchTextureInfo);
@@ -9719,15 +9521,10 @@ void Renderer::SetupSMAADescriptors()
 
         // Neighbourhood Blend Set
         {
-            const vk::DescriptorSetAllocateInfo allocInfo{
-                .descriptorPool = *s_Data->DescriptorPool,
-                .descriptorSetCount = 1,
-                .pSetLayouts = &*s_Data->SMAAResources.DescriptorSetLayouts.NeighbourhoodBlend
-            };
             s_Data->SMAAResources.DescriptorSets[i].NeighbourhoodBlend =
-                std::move(device.allocateDescriptorSets(allocInfo).front());
-            context.SetObjectDebugName(s_Data->SMAAResources.DescriptorSets[i].NeighbourhoodBlend,
-                                       "SMAA Neighbourhood Blend Descriptor Set[" + std::to_string(i) + "]");
+                s_Data->PostProcessDescriptorAllocator->Allocate(
+                    s_Data->SMAAResources.DescriptorSetLayouts.NeighbourhoodBlend,
+                    std::format("SMAA Neighbourhood Blend Descriptor Set {}", i));
 
             const vk::DescriptorImageInfo blendWeightsImageInfo{ .sampler = *s_Data->LinearSampler,
                                                                  .imageView =
@@ -9735,10 +9532,8 @@ void Renderer::SetupSMAADescriptors()
                                                                  .imageLayout =
                                                                  vk::ImageLayout::eShaderReadOnlyOptimal };
 
-            ShaderResourceSet neighbourhoodSet{};
-            neighbourhoodSet.DescriptorSet = *s_Data->SMAAResources.DescriptorSets[i].NeighbourhoodBlend;
-
-            DescriptorWriter writer(s_Data->SMAAResources.DescriptorSetLayouts.NeighbourhoodBlend, neighbourhoodSet);
+            DescriptorWriter writer(s_Data->SMAAResources.DescriptorSetLayouts.NeighbourhoodBlend,
+                                    s_Data->SMAAResources.DescriptorSets[i].NeighbourhoodBlend);
             writer.WriteCombinedImageSampler(0, resolveImageInfo);
             writer.WriteCombinedImageSampler(1, blendWeightsImageInfo);
             writer.WriteSampler(2, *s_Data->LinearSampler);

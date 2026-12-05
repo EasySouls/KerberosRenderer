@@ -393,9 +393,10 @@ must keep `TRANSFER_DST`), barriers transfer -> compute, and dispatches one
 16x16 workgroup per tile. It writes the "LightCulling" GPU timestamp pair; the
 pass is skipped (and the timestamps zero-filled by `WriteMissingGPUTimestamps`)
 when the grid is inactive. The culling pass uses its own descriptor set
-(`DescriptorSetLayouts.cluster`) rather than the scene set, because the scene
-set contains a dynamic per-object UBO that a compute bind would have to supply
-an offset for.
+(`DescriptorSetLayouts.cluster`) rather than the full scene set because it only
+needs the scene UBO, light buffer, and cluster buffers. The scene set no longer
+contains a dynamic per-object UBO; per-object data is an indexed structured
+buffer (binding 2).
 
 Descriptors: the shared scene set exposes binding 11 = cluster grid and
 binding 12 = light index list (`FRAGMENT | COMPUTE`). The graph imports both as
@@ -601,36 +602,58 @@ per-resource synchronization.
 Descriptor layout creation, writes, and binds go through `DescriptorManager`
 and `DescriptorWriter`; do not add raw `vk::DescriptorSetLayoutCreateInfo`,
 `vk::WriteDescriptorSet`, or `vkCmdBindDescriptorSets` call sites. Each
-`ShaderResourceSet` records its backend in `UsesDescriptorBuffer`, and
-`DescriptorManager::BindSets` selects the descriptor-buffer or traditional
-bind from that flag (`dynamicOffsets` are forwarded only on the traditional
-path). `DescriptorWriter` mirrors the same flag for writes, supports array
-elements, dynamic uniform buffers (traditional only), storage images, and
-acceleration structures.
+`ShaderResourceSet` records its backend in `UsesDescriptorBuffer` and the
+backing buffer usage in `DescriptorBufferUsage`. `DescriptorManager::BindSets`
+selects the descriptor-buffer or traditional bind from that flag
+(`dynamicOffsets` are forwarded only on the traditional path), binds each
+unique backing descriptor buffer once, and points per-set offsets at it.
+`DescriptorWriter` mirrors the same flag for writes, supports array elements,
+dynamic uniform buffers (traditional only), storage images, and acceleration
+structures.
 
-`DescriptorAllocator` (persistent and per-frame slots) owns every descriptor
-set it hands out: sets are allocated from its pool and ownership stays with
-that pool, so `ShaderResourceSet::DescriptorSet` is a non-owning handle. Do not
-wrap the result of `allocateDescriptorSets` in a temporary RAII handle that is
-destroyed at the end of the statement; the set would be freed immediately.
-`Reset()` destroys the pool contents, so a set from a frame slot is only valid
-for that frame slot. `DescriptorAllocator` has two backends: descriptor buffers
-(`VK_EXT_descriptor_buffer`, bump-allocated from a mapped buffer, `BufferAddress`
-/`BufferOffset`/`MappedData`) and traditional descriptor sets (`DescriptorSet`, a
-pool). GPUs without descriptor-buffer support take the traditional path, so both
-paths must stay exercised.
+`DescriptorAllocator` owns every descriptor set it hands out. Descriptor-buffer
+sets are bump-allocated from a mapped buffer (`BufferAddress`/`BufferOffset`/
+`MappedData`); traditional sets are allocated from a pool and
+`ShaderResourceSet::DescriptorSet` is a non-owning handle. Do not wrap the
+result of `allocateDescriptorSets` in a temporary RAII handle that is destroyed
+at the end of the statement; the set would be freed immediately. `Reset()`
+resets the bump offset (descriptor buffers) or `vkResetDescriptorPool`
+(traditional), so every set from that allocator is invalid afterwards and must
+be recreated. The constructor accepts the descriptor-buffer usage flags and
+traditional pool flags; the default requests resource + sampler descriptor
+buffer usage and a free-descriptor-set pool. GPUs without descriptor-buffer
+support take the traditional path, so both paths must stay exercised.
 
-The skybox, scene/shadow, and post-process sets stay on the traditional backend
-even when descriptor buffers are active: the scene set has a dynamic per-object
-UBO and the bindless texture set is update-after-bind, both of which descriptor
-buffers explicitly forbid. Those layouts therefore call
-`DescriptorManager::CreateDescriptorSetLayout(..., false)` and their persistent
-sets remain pool-allocated `vk::raii::DescriptorSet` owners; the renderer wraps
-them in transient `ShaderResourceSet` views (`MakeDescriptorSetView`) for
-`DescriptorWriter`/`BindSets`. Subsystem sets (skinning, particles, grass) keep
-following device descriptor-buffer support. Do not try to migrate the scene or
-texture layouts to descriptor buffers without first removing the dynamic UBO /
-update-after-bind requirements.
+Renderer sets are split across two persistent allocators.
+`PersistentDescriptorAllocator` owns scene/skybox/light-culling sets and all
+subsystem sets; it is never reset. `PostProcessDescriptorAllocator` owns the
+transparency-resolve, GTAO, blur, FXAA, bloom, tonemapping, and SMAA sets. On
+resize, after `waitIdle`, the post-process allocator is reset and every
+post-process `Setup*Descriptors` function is re-run; the scene set persists and
+is updated in place. Do not reset the persistent allocator while any scene or
+subsystem set is live.
+
+The scene/global-texture layouts follow the device backend. The scene set's
+binding 2 is a `StructuredBuffer<PerObject>` rather than a dynamic uniform
+buffer; shaders index it with `PerObjectPushConstant.objectIndex`, and
+`Renderer::RenderMesh` call sites push `RenderObject::UBOIndex`. `DynamicAlignment`
+is exactly `sizeof(PerObjectData)` (288 bytes) because that is the
+`StructuredBuffer` stride; do not reintroduce uniform-offset alignment padding.
+`PBRPipelineLayout` exposes a 4-byte push constant
+(`VERTEX | GEOMETRY | FRAGMENT`), the CSM layout exposes
+`{ cascadeIndex, objectIndex }` (`VERTEX | FRAGMENT`), and the omni layout
+exposes `{ viewProjection, objectIndex }` (`VERTEX | FRAGMENT`). Push every
+stage in the overlapping range even when a pipeline lacks that stage, or
+validation reports `VUID-vkCmdPushConstants-offset-01796`.
+
+`TextureManager` owns its own `DescriptorAllocator`. The bindless sampled-image
+and sampler arrays are a descriptor-buffer set when the device supports it, and
+fall back to a traditional update-after-bind set otherwise. New texture slots
+are appended at runtime, so the traditional fallback keeps the
+partially-bound/update-after-bind layout and pool flags; descriptor buffers
+need neither because slots are written directly into mapped memory.
+`GetGlobalDescriptorSet` returns the `ShaderResourceSet` and all binds go
+through `DescriptorManager::BindSets`.
 
 Buffers use a mixture of device-local staging allocations and persistently
 mapped host-visible uniform/storage buffers. Images/textures own their Vulkan
@@ -666,9 +689,9 @@ the `Staging` pool class, but texture uploads are still synchronous layout
 transitions on the graphics queue; moving them to the transfer queue requires
 a readiness fallback in `TextureManager` and is still future work.
 
-`TextureManager` owns the global update-after-bind texture table and sampler
-objects. Texture slots are packed with sampler selection and exhaustion is an
-explicit error. `Material::ResolveIndices` converts material texture handles
+`TextureManager` owns the global bindless texture table and sampler objects.
+Texture slots are packed with sampler selection and exhaustion is an explicit
+error. `Material::ResolveIndices` converts material texture handles
 to global texture indices.
 
 **Authored colors are sRGB.** Editor material/light/particle colors are stored

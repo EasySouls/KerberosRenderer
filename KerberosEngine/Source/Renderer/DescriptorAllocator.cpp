@@ -8,7 +8,10 @@ import Kerberos;
 
 namespace Kerberos
 {
-	DescriptorAllocator::DescriptorAllocator(const uint32_t maxSets, vk::DeviceSize bufferHeapSize)
+	DescriptorAllocator::DescriptorAllocator(const uint32_t maxSets,
+	                                         const vk::DeviceSize bufferHeapSize,
+	                                         const vk::BufferUsageFlags descriptorBufferUsage,
+	                                         const vk::DescriptorPoolCreateFlags poolFlags)
 	{
 		KBR_TRACY_FUNCTION();
 
@@ -17,13 +20,15 @@ namespace Kerberos
 		const auto& physicalDevice = context.GetPhysicalDevice();
 
 		m_UseDescriptorBuffers = context.UseDescriptorBuffers();
+		m_DescriptorBufferUsage = descriptorBufferUsage;
 
 		if (m_UseDescriptorBuffers)
 		{
 			VkBufferCreateInfo bufferInfo{};
 			bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 			bufferInfo.size = bufferHeapSize;
-			bufferInfo.usage = VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+			bufferInfo.usage = static_cast<VkBufferUsageFlags>(descriptorBufferUsage) |
+			                   VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 			bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 			VmaAllocationCreateInfo allocInfo{};
 			allocInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
@@ -52,12 +57,20 @@ namespace Kerberos
 			std::vector<vk::DescriptorPoolSize> poolSizes = {
 				{ .type = vk::DescriptorType::eUniformBuffer, .descriptorCount = maxSets },
 				{ .type = vk::DescriptorType::eStorageBuffer, .descriptorCount = maxSets },
+				{ .type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = maxSets },
+				{ .type = vk::DescriptorType::eStorageImage, .descriptorCount = maxSets },
 				{ .type = vk::DescriptorType::eSampledImage, .descriptorCount = maxSets },
 				{ .type = vk::DescriptorType::eSampler, .descriptorCount = maxSets }
 			};
 
+			if (context.SupportsRayTracing())
+			{
+				poolSizes.push_back(
+					{ .type = vk::DescriptorType::eAccelerationStructureKHR, .descriptorCount = maxSets });
+			}
+
 			const vk::DescriptorPoolCreateInfo poolInfo{
-				.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
+				.flags = poolFlags,
 				.maxSets = maxSets,
 				.poolSizeCount = static_cast<uint32_t>(poolSizes.size()),
 				.pPoolSizes = poolSizes.data()
@@ -100,6 +113,7 @@ namespace Kerberos
 			m_CurrentOffset = alignOffset(m_CurrentOffset, m_OffsetAlignment);
 
 			set.UsesDescriptorBuffer = true;
+			set.DescriptorBufferUsage = m_DescriptorBufferUsage;
 			set.BackingBuffer = m_Handle;
 			set.BufferAddress = m_DeviceAddress;
 			set.BufferOffset = m_CurrentOffset;

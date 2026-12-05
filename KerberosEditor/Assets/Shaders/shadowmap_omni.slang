@@ -11,12 +11,13 @@ struct VSInput
 struct PushConstants
 {
     float4x4 viewProjection;
+    uint objectIndex;
 };
 [[vk::push_constant]]
 PushConstants pushConstants;
 
 [[vk::binding(2, 0)]]
-ConstantBuffer<PerObject> perObject;
+StructuredBuffer<PerObject> perObjects;
 
 [[vk::binding(0, 1)]]
 Texture2D globalTextures[];
@@ -45,6 +46,7 @@ float4 SampleBindless(uint packedIndex, float2 uv)
 VSOutput vertexMain(VSInput input)
 {
     VSOutput output;
+    const PerObject perObject = perObjects[pushConstants.objectIndex];
     const float4 worldPosition = mul(perObject.model, float4(input.Pos, 1.0));
     output.Pos = mul(pushConstants.viewProjection, worldPosition);
     output.TexCoord = input.TexCoord;
@@ -54,6 +56,8 @@ VSOutput vertexMain(VSInput input)
 [shader("fragment")]
 void fragmentMain(VSOutput input) : SV_Target
 {
+    const PerObject perObject = perObjects[pushConstants.objectIndex];
+
     // Masked casters sample the base-color alpha so cutout geometry casts a
     // correct shadow instead of a solid quad. This whole block is compiled out
     // of the opaque variant, which lets it keep early depth testing.

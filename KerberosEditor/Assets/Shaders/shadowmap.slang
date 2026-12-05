@@ -10,7 +10,10 @@ struct VSInput
 ConstantBuffer<SceneData> scene;
 
 [[vk::binding(2)]]
-ConstantBuffer<PerObject> perObject;
+StructuredBuffer<PerObject> perObjects;
+
+[[vk::push_constant]]
+PerObjectPushConstant objectPushConstant;
 
 struct VSOutput
 {
@@ -20,6 +23,7 @@ struct VSOutput
 [shader("vertex")]
 VSOutput vertexMain(VSInput input) {
     VSOutput output;
+    const PerObject perObject = perObjects[objectPushConstant.objectIndex];
     float4 worldPosition = mul(perObject.model, float4(input.Pos, 1.0));
     output.Pos = mul(scene.lightSpaceMatrix, worldPosition);
     return output;

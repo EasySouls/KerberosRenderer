@@ -25,7 +25,10 @@ ConstantBuffer<SceneData> scene;
 ConstantBuffer<GlobalLighting> globalLighting;
 
 [[vk::binding(2)]]
-ConstantBuffer<PerObject> perObject;
+StructuredBuffer<PerObject> perObjects;
+
+[[vk::push_constant]]
+PerObjectPushConstant objectPushConstant;
 
 [shader("vertex")]
 VSOutput vertexMain(VSInput input)
@@ -40,6 +43,7 @@ VSOutput vertexMain(VSInput input)
 [maxvertexcount(6)]
 void geometryMain(triangle VSOutput input[3], inout LineStream<GSOutput> outStream)
 {
+    const PerObject perObject = perObjects[objectPushConstant.objectIndex];
     float normalLength = 0.05;
     float4x4 viewProj = mul(scene.projection, scene.view);
 

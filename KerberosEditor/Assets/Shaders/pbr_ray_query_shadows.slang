@@ -29,7 +29,10 @@ ConstantBuffer<SceneData> scene;
 ConstantBuffer<GlobalLighting> globalLighting;
 
 [[vk::binding(2, 0)]]
-ConstantBuffer<PerObject> perObject;
+StructuredBuffer<PerObject> perObjects;
+
+[[vk::push_constant]]
+PerObjectPushConstant objectPushConstant;
 
 struct PSOutput
 {
@@ -88,6 +91,7 @@ float3 prefilteredReflection(float3 R, float roughness)
 
 float3 CalculateNormal(VSOutput input)
 {
+    const PerObject perObject = perObjects[objectPushConstant.objectIndex];
     float3 T = normalize(input.Tangent);
     float3 N = normalize(input.Normal);
     float3 B = normalize(input.Bitangent);
@@ -104,6 +108,7 @@ float3 CalculateNormal(VSOutput input)
 VSOutput vertexMain(VSInput input)
 {
     VSOutput output;
+    const PerObject perObject = perObjects[objectPushConstant.objectIndex];
 
     float4 worldPos = mul(perObject.model, float4(input.Pos, 1.0));
     output.FragPos_WorldSpace = worldPos.xyz;
@@ -292,6 +297,7 @@ LightResult CalculateLight(GPULight light, float3 worldPos, float3 N, float3 V, 
 [shader("fragment")]
 PSOutput fragmentMain(VSOutput input)
 {
+    const PerObject perObject = perObjects[objectPushConstant.objectIndex];
     float3 N = CalculateNormal(input);
     float3 V = normalize(scene.camPos - input.FragPos_WorldSpace);
     float3 R = reflect(-V, N);

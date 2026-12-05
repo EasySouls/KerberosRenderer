@@ -46,21 +46,43 @@ namespace Kerberos
 			KBRAssert(dynamicOffsets.empty(),
 			          "Dynamic offsets are not supported with descriptor buffer sets");
 
-			std::array<vk::DescriptorBufferBindingInfoEXT, MaxBoundSets> bindingInfos;
+			// Multiple sets often live in the same backing buffer. Bind each
+			// unique buffer once and point the per-set offsets at it, so a draw
+			// does not consume one descriptor-buffer binding per set.
+			std::array<vk::DescriptorBufferBindingInfoEXT, MaxBoundSets> uniqueBindings;
+			std::array<vk::DeviceAddress, MaxBoundSets> uniqueAddresses;
+			std::array<vk::BufferUsageFlags, MaxBoundSets> uniqueUsages;
 			std::array<uint32_t, MaxBoundSets> bufferIndices;
 			std::array<vk::DeviceSize, MaxBoundSets> offsets;
+			uint32_t uniqueCount = 0;
 
-			uint32_t i = 0;
+			uint32_t setIndex = 0;
 			for (const ShaderResourceSet& set : sets)
 			{
-				bindingInfos[i] = { .address = set.BufferAddress,
-				                    .usage = vk::BufferUsageFlagBits::eResourceDescriptorBufferEXT };
-				bufferIndices[i] = i;
-				offsets[i] = set.BufferOffset;
-				++i;
+				uint32_t bufferIndex = uniqueCount;
+				for (uint32_t i = 0; i < uniqueCount; ++i)
+				{
+					if (uniqueAddresses[i] == set.BufferAddress && uniqueUsages[i] == set.DescriptorBufferUsage)
+					{
+						bufferIndex = i;
+						break;
+					}
+				}
+
+				if (bufferIndex == uniqueCount)
+				{
+					uniqueBindings[bufferIndex] = { .address = set.BufferAddress, .usage = set.DescriptorBufferUsage };
+					uniqueAddresses[bufferIndex] = set.BufferAddress;
+					uniqueUsages[bufferIndex] = set.DescriptorBufferUsage;
+					++uniqueCount;
+				}
+
+				bufferIndices[setIndex] = bufferIndex;
+				offsets[setIndex] = set.BufferOffset;
+				++setIndex;
 			}
 
-			cmd.bindDescriptorBuffersEXT({ setCount, bindingInfos.data() });
+			cmd.bindDescriptorBuffersEXT({ uniqueCount, uniqueBindings.data() });
 			cmd.setDescriptorBufferOffsetsEXT(
 				bindPoint, pipelineLayout, firstSet, { setCount, bufferIndices.data() }, { setCount, offsets.data() });
 		}

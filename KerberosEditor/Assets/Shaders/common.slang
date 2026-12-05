@@ -52,6 +52,11 @@ public struct PerObject
     float3 _Padding2;
 };
 
+public struct PerObjectPushConstant
+{
+    public uint objectIndex;
+};
+
 // Shared alpha-mask test.
 // OPAQUE ignores alpha entirely.
 // MASK discards below the cutoff.

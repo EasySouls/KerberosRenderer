@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core/Core.hpp"
+#include "DescriptorAllocator.hpp"
 #include "ShaderResourceSet.hpp"
 #include "Textures/Texture2D.hpp"
 #include "Assets/Asset.hpp"
@@ -50,7 +51,7 @@ namespace Kerberos
 
 	private:
 		uint32_t AllocateSlot();
-		void UpdateGlobalDescriptorSet(uint32_t index, vk::ImageView imageView) const;
+		void UpdateGlobalDescriptorSet(uint32_t index, vk::ImageView imageView);
 
 		void CreateAndUploadSamplers();
 		void UploadDefaultTextures();
@@ -61,8 +62,8 @@ namespace Kerberos
 		std::vector<uint32_t> m_FreeSlots{};
 
 		vk::raii::DescriptorSetLayout m_DescriptorSetLayout = nullptr;
-		vk::raii::DescriptorPool m_DescriptorPool = nullptr;
-		vk::raii::DescriptorSet m_GlobalDescriptorSet = nullptr;
+		Owner<DescriptorAllocator> m_DescriptorAllocator = nullptr;
+		ShaderResourceSet m_GlobalDescriptorSet{};
 
 		std::array<vk::raii::Sampler, static_cast<uint32_t>(DefaultSampler::Count)> m_Samplers{nullptr, nullptr, nullptr, nullptr, nullptr};
 

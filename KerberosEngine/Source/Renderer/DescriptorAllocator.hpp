@@ -16,7 +16,12 @@ namespace Kerberos
 	class DescriptorAllocator
 	{
 	public:
-		explicit DescriptorAllocator(uint32_t maxSets, vk::DeviceSize bufferHeapSize = 1024 * 1024);
+		explicit DescriptorAllocator(
+			uint32_t maxSets,
+			vk::DeviceSize bufferHeapSize = 1024 * 1024,
+			vk::BufferUsageFlags descriptorBufferUsage =
+				vk::BufferUsageFlagBits::eResourceDescriptorBufferEXT | vk::BufferUsageFlagBits::eSamplerDescriptorBufferEXT,
+			vk::DescriptorPoolCreateFlags poolFlags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet);
 		~DescriptorAllocator();
 
 		ShaderResourceSet Allocate(const vk::raii::DescriptorSetLayout& layout, const std::string& debugName = "");
@@ -25,6 +30,7 @@ namespace Kerberos
 
 	private:
 		bool m_UseDescriptorBuffers = false;
+		vk::BufferUsageFlags m_DescriptorBufferUsage = vk::BufferUsageFlagBits::eResourceDescriptorBufferEXT;
 
 		vk::raii::DescriptorPool m_DescriptorPool = nullptr;
 

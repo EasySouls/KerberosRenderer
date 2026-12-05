@@ -24,7 +24,10 @@ ConstantBuffer<SceneData> scene;
 ConstantBuffer<GlobalLighting> globalLighting;
 
 [[vk::binding(2, 0)]]
-ConstantBuffer<PerObject> perObject;
+StructuredBuffer<PerObject> perObjects;
+
+[[vk::push_constant]]
+PerObjectPushConstant objectPushConstant;
 
 [[vk::binding(3, 0)]]
 Sampler2D shadowMap;
@@ -168,6 +171,7 @@ float ShadowCalculation(float3 lightDir, float3 normal, float4 fragPosLightSpace
 VSOutput vertexMain(VSInput input)
 {
     VSOutput output;
+    const PerObject perObject = perObjects[objectPushConstant.objectIndex];
 
     float4 worldPos = mul(perObject.model, float4(input.Pos, 1.0));
     output.FragPos_WorldSpace = worldPos.xyz;
@@ -186,6 +190,7 @@ VSOutput vertexMain(VSInput input)
 [shader("fragment")]
 float4 fragmentMain(VSOutput input)
 {
+    const PerObject perObject = perObjects[objectPushConstant.objectIndex];
 	float3 N = normalize(input.Normal_WorldSpace);
     float3 V = normalize(scene.camPos - input.FragPos_WorldSpace);
     float3 R = reflect(-V, N);

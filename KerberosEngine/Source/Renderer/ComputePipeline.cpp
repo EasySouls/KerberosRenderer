@@ -77,7 +77,8 @@ namespace Kerberos
 
 		const vk::PipelineShaderStageCreateInfo& computeShaderStage = shaderStages[0];
 
-		const vk::PipelineCreateFlags flags = spec.UsingDescriptorBuffers ? vk::PipelineCreateFlagBits::eDescriptorBufferEXT : vk::PipelineCreateFlags();
+		const bool usingDescriptorBuffers = spec.UsingDescriptorBuffers || VulkanContext::Get().UseDescriptorBuffers();
+		const vk::PipelineCreateFlags flags = usingDescriptorBuffers ? vk::PipelineCreateFlagBits::eDescriptorBufferEXT : vk::PipelineCreateFlags();
 		const vk::ComputePipelineCreateInfo pipelineCreateInfo{
 			.flags = flags,
 			.stage = computeShaderStage,

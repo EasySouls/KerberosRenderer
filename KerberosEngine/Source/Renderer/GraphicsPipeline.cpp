@@ -279,7 +279,8 @@ namespace Kerberos
 			shaderStages[shaderStageIndex].pSpecializationInfo = &specInfo;
 		}
 
-		const vk::PipelineCreateFlags flags = spec.UsingDescriptorBuffers ? vk::PipelineCreateFlagBits::eDescriptorBufferEXT : vk::PipelineCreateFlags();
+		const bool usingDescriptorBuffers = spec.UsingDescriptorBuffers || VulkanContext::Get().UseDescriptorBuffers();
+		const vk::PipelineCreateFlags flags = usingDescriptorBuffers ? vk::PipelineCreateFlagBits::eDescriptorBufferEXT : vk::PipelineCreateFlags();
 
 		const vk::GraphicsPipelineCreateInfo pipelineCreateInfo{
 			.pNext = &pipelineRenderingCreateInfo,
