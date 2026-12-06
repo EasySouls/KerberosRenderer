@@ -127,6 +127,7 @@ namespace Kerberos
 				vk::BufferUsageFlagBits::eSamplerDescriptorBufferEXT,
 			vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet |
 				vk::DescriptorPoolCreateFlagBits::eUpdateAfterBind);
+		m_DescriptorAllocator->SetDebugName("Texture Manager Descriptor Allocator");
 
 		m_GlobalDescriptorSet = m_DescriptorAllocator->Allocate(
 			m_DescriptorSetLayout, "Texture Manager Global Descriptor Set");

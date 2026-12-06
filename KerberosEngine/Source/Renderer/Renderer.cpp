@@ -870,9 +870,12 @@ void Renderer::Init()
     s_Data = CreateOwner<RendererData>();
 
     s_Data->PersistentDescriptorAllocator = CreateOwner<DescriptorAllocator>(1000);
+    s_Data->PersistentDescriptorAllocator->SetDebugName("Persistent Descriptor Allocator");
     s_Data->PostProcessDescriptorAllocator = CreateOwner<DescriptorAllocator>(1000);
+    s_Data->PostProcessDescriptorAllocator->SetDebugName("Post-process Descriptor Allocator");
     for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; ++i) {
         s_Data->FrameDescriptorAllocators[i] = CreateOwner<DescriptorAllocator>(1000);
+        s_Data->FrameDescriptorAllocators[i]->SetDebugName(std::format("Frame Descriptor Allocator {}", i));
     }
 
     Log::CoreInfo("Size of SceneUniformData: {} bytes", sizeof(SceneUniformData));

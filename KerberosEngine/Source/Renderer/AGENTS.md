@@ -624,6 +624,18 @@ traditional pool flags; the default requests resource + sampler descriptor
 buffer usage and a free-descriptor-set pool. GPUs without descriptor-buffer
 support take the traditional path, so both paths must stay exercised.
 
+Descriptor-buffer allocation is bounds-checked against the buffer heap: the
+aligned offset plus `getSizeEXT()` must fit, otherwise `Allocate` logs the
+allocator/set names and throws instead of returning a mapping past the buffer.
+The heap is fixed at construction (1 MB default) and never grows, so choose
+the size deliberately when adding sets. `GetCapacityBytes`/`GetUsedBytes`/
+`GetPeakBytes` expose usage for diagnostics, `Reset()` clears the peak, and
+the allocator warns once when a heap crosses 90% capacity. Remember that the
+persistent allocator has no per-set free: repeated grass field uploads allocate
+new frame-slot sets and consume new space until the allocator (and its users)
+are recreated, so rebake-heavy scenes need headroom or a resettable grass
+allocator.
+
 Renderer sets are split across two persistent allocators.
 `PersistentDescriptorAllocator` owns scene/skybox/light-culling sets and all
 subsystem sets; it is never reset. `PostProcessDescriptorAllocator` owns the

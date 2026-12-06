@@ -4,6 +4,10 @@
 
 #include "Profiling/Profilers.hpp"
 
+#include <algorithm>
+#include <format>
+#include <stdexcept>
+
 import Kerberos;
 
 namespace Kerberos
@@ -24,6 +28,8 @@ namespace Kerberos
 
 		if (m_UseDescriptorBuffers)
 		{
+			m_BufferHeapSize = bufferHeapSize;
+
 			VkBufferCreateInfo bufferInfo{};
 			bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 			bufferInfo.size = bufferHeapSize;
@@ -35,20 +41,32 @@ namespace Kerberos
 
 			VkBuffer buffer = nullptr;
 			if (vmaCreateBuffer(VulkanContext::Get().GetAllocator().get(), &bufferInfo, &allocInfo, &buffer, &m_Allocation, nullptr) != VK_SUCCESS)
-				KBRAssert(false, "Failed to create descriptor buffer!");
+			{
+				const std::string message = std::format(
+					"Failed to create descriptor buffer '{}' ({} bytes)", m_DebugName, m_BufferHeapSize);
+				Log::CoreError("{}", message);
+				throw std::runtime_error(message);
+			}
 
 			m_Handle = vk::Buffer(buffer);
-			vmaMapMemory(VulkanContext::Get().GetAllocator().get(), m_Allocation, &m_MappedData);
+			if (vmaMapMemory(VulkanContext::Get().GetAllocator().get(), m_Allocation, &m_MappedData) != VK_SUCCESS)
+			{
+				const std::string message =
+					std::format("Failed to map descriptor buffer '{}' ({} bytes)", m_DebugName, m_BufferHeapSize);
+				Log::CoreError("{}", message);
+				throw std::runtime_error(message);
+			}
 
 			const vk::BufferDeviceAddressInfo addressInfo{ .buffer = m_Handle };
 			m_DeviceAddress = device.getBufferAddress(addressInfo);
 
 			m_CurrentOffset = 0;
+			m_PeakOffset = 0;
 
 			const auto result = physicalDevice.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDescriptorBufferPropertiesEXT>();
 			const auto descBufferProps = result.get<vk::PhysicalDeviceDescriptorBufferPropertiesEXT>();
 
-			m_OffsetAlignment = descBufferProps.descriptorBufferOffsetAlignment;
+            m_OffsetAlignment = std::max<vk::DeviceSize>(1, descBufferProps.descriptorBufferOffsetAlignment);
 		}
 		else
 		{
@@ -101,6 +119,8 @@ namespace Kerberos
 		auto& context = VulkanContext::Get();
 		const auto& device = context.GetDevice();
 
+		const std::string setLabel = debugName.empty() ? std::string("<unnamed set>") : debugName;
+
 		if (m_UseDescriptorBuffers)
 		{
 			const vk::DeviceSize layoutSize = layout.getSizeEXT();
@@ -110,16 +130,44 @@ namespace Kerberos
 					return (offset + alignment - 1) & ~(alignment - 1);
 				};
 
-			m_CurrentOffset = alignOffset(m_CurrentOffset, m_OffsetAlignment);
+			const vk::DeviceSize alignedOffset = alignOffset(m_CurrentOffset, m_OffsetAlignment);
+
+			if (alignedOffset > m_BufferHeapSize || layoutSize > m_BufferHeapSize - alignedOffset)
+			{
+				const std::string message = std::format(
+					"Descriptor buffer '{}' exhausted while allocating '{}': need {} bytes at offset {} "
+					"(capacity {} bytes, used {} bytes)",
+					m_DebugName,
+					setLabel,
+					layoutSize,
+					alignedOffset,
+					m_BufferHeapSize,
+					m_CurrentOffset);
+				Log::CoreError("{}", message);
+				throw std::runtime_error(message);
+			}
+
+			m_CurrentOffset = alignedOffset + layoutSize;
+			m_PeakOffset = std::max(m_PeakOffset, m_CurrentOffset);
 
 			set.UsesDescriptorBuffer = true;
 			set.DescriptorBufferUsage = m_DescriptorBufferUsage;
 			set.BackingBuffer = m_Handle;
 			set.BufferAddress = m_DeviceAddress;
-			set.BufferOffset = m_CurrentOffset;
-			set.MappedData = static_cast<uint8_t*>(m_MappedData) + m_CurrentOffset;
+			set.BufferOffset = alignedOffset;
+			set.MappedData = static_cast<uint8_t*>(m_MappedData) + alignedOffset;
 
-			m_CurrentOffset += layoutSize;
+			if (!m_NearCapacityWarned && m_BufferHeapSize > 0 &&
+			    static_cast<double>(m_CurrentOffset) / static_cast<double>(m_BufferHeapSize) >= 0.9)
+			{
+				m_NearCapacityWarned = true;
+				Log::CoreWarn("Descriptor buffer '{}' is at {}% capacity ({}/{} bytes)",
+				              m_DebugName,
+				              static_cast<uint32_t>(100.0 * static_cast<double>(m_CurrentOffset) /
+				                                    static_cast<double>(m_BufferHeapSize)),
+				              m_CurrentOffset,
+				              m_BufferHeapSize);
+			}
 
 #ifdef KBR_DEBUG
 			if (!debugName.empty())
@@ -128,8 +176,6 @@ namespace Kerberos
 
 				Kerberos::Log::CoreTrace("Descriptor Allocator: Bound '{}' at offset {} (size {})", debugName, set.BufferOffset, layoutSize);
 			}
-#else
-			(void)debugName;
 #endif
 		}
 		else
@@ -145,7 +191,18 @@ namespace Kerberos
 			// end of the statement, which immediately frees the freshly allocated set back to the
 			// pool and leaves ShaderResourceSet pointing at an invalid handle. Release ownership to
 			// the pool instead: the set then stays valid until Reset() or the pool is destroyed.
-			set.DescriptorSet = device.allocateDescriptorSets(allocInfo).front().release();
+			try
+			{
+				set.DescriptorSet = device.allocateDescriptorSets(allocInfo).front().release();
+			}
+			catch (const vk::SystemError& error)
+			{
+				Log::CoreError("Failed to allocate descriptor set '{}' from '{}': {}",
+				               setLabel,
+				               m_DebugName,
+				               error.what());
+				throw;
+			}
 		}
 
 		return set;
@@ -156,6 +213,11 @@ namespace Kerberos
 		if (m_UseDescriptorBuffers)
 		{
 			m_CurrentOffset = 0;
+			m_PeakOffset = 0;
+			m_NearCapacityWarned = false;
+#ifdef KBR_DEBUG
+			m_AllocationDebugNames.clear();
+#endif
 		}
 		else
 		{
