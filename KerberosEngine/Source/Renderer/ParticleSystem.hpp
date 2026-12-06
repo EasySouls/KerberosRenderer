@@ -125,7 +125,7 @@ private:
 
     void AllocateParticleFrameBuffers();
     void AllocateIndirectDrawBuffers();
-    void AllocateDescriptorBuffers();
+    void AllocateDescriptorSets();
 
     void CreateDefaultParticleTexture();
 

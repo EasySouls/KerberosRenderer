@@ -94,17 +94,11 @@ constexpr vk::DeviceSize IndirectBufferSize = DrawIndirectOffset + sizeof(VkDraw
 } // namespace
 
 namespace Kerberos {
-#define USING_MANUAL_DESCRIPTOR_ALLOCATION 0
 
 ParticleSystem::ParticleSystem()
     : m_ParticlePoolBuffer(sizeof(GPUParticle) * MaxParticles), m_DeadListBuffer(sizeof(uint32_t) * MaxParticles),
       m_CountersBuffer(sizeof(Counters)),
-      m_ParticleFrameBuffers(VulkanContext::Get().GetMaxFramesInFlight())
-#if USING_MANUAL_DESCRIPTOR_ALLOCATION
-      ,
-      m_DescriptorBuffers(VulkanContext::Get().GetMaxFramesInFlight())
-#endif
-      ,
+      m_ParticleFrameBuffers(VulkanContext::Get().GetMaxFramesInFlight()),
       m_IndirectDrawBuffers(VulkanContext::Get().GetMaxFramesInFlight())
 {
     KBR_TRACY_FUNCTION();
@@ -152,11 +146,6 @@ ParticleSystem::~ParticleSystem()
 
         vmaUnmapMemory(allocator, m_ParticleFrameBuffers[i].allocation);
         vmaDestroyBuffer(allocator, m_ParticleFrameBuffers[i].Handle, m_ParticleFrameBuffers[i].allocation);
-
-#if USING_MANUAL_DESCRIPTOR_ALLOCATION
-        vmaUnmapMemory(allocator, m_DescriptorBuffers[i].allocation);
-        vmaDestroyBuffer(allocator, m_DescriptorBuffers[i].Handle, m_DescriptorBuffers[i].allocation);
-#endif
     }
 }
 
@@ -173,7 +162,7 @@ void ParticleSystem::Initialize(const vk::Format colorFormat,
 
     SetupDescriptors();
     CreateDefaultParticleTexture();
-    AllocateDescriptorBuffers();
+    AllocateDescriptorSets();
 
     SetupPipelines(colorFormat, depthFormat, reactiveFormat);
 }
@@ -291,32 +280,12 @@ void ParticleSystem::Update(const ParticleUpdateSnapshot& snapshot,
 
     // Emit pass
     {
-#if not USING_MANUAL_DESCRIPTOR_ALLOCATION
-
         DescriptorManager::BindSets(cmd,
                                     vk::PipelineBindPoint::eCompute,
                                     m_ComputePipelineLayout,
                                     0,
                                     { m_ParticleSet, m_SpawnSets[frameIndex] });
 
-#else
-
-        const vk::DescriptorBufferBindingInfoEXT bindingInfo{
-            .address = m_DescriptorBuffers[frameIndex].DeviceAddress,
-            .usage = vk::BufferUsageFlagBits::eResourceDescriptorBufferEXT
-        };
-        cmd.bindDescriptorBuffersEXT({ bindingInfo });
-
-        constexpr uint32_t bufferIndices[2] = { 0, 0 }; // Both sets live in buffer index 0
-        const vk::DeviceSize offsets[2] = { m_ParticleBufferOffset, m_SpawnBufferOffset };
-
-        cmd.setDescriptorBufferOffsetsEXT(vk::PipelineBindPoint::eCompute,
-                                          *m_ComputePipelineLayout,
-                                          0, // First Set
-                                          bufferIndices,
-                                          offsets);
-
-#endif
         BeginRenderPassDebugLabel(cmd, "Particle Emit Pass");
         KBR_TRACY_GPU_ZONE(Kerberos::GetTracyContext(), *cmd, "Particle Emit Pass");
 
@@ -413,28 +382,12 @@ void ParticleSystem::RecordDraw(const vk::raii::CommandBuffer& cmd, const uint32
 
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, m_RenderPipeline->GetVulkanPipeline());
 
-#if not USING_MANUAL_DESCRIPTOR_ALLOCATION
 
     DescriptorManager::BindSets(cmd,
                                 vk::PipelineBindPoint::eGraphics,
                                 m_GraphicsPipelineLayout,
                                 0, // start at set 0
                                 { m_ParticleSet, m_SpawnSets[frameIndex], m_TextureSet });
-
-#else
-
-    const vk::DescriptorBufferBindingInfoEXT bindingInfo{ .address = m_DescriptorBuffers[frameIndex].DeviceAddress,
-                                                          .usage =
-                                                          vk::BufferUsageFlagBits::eResourceDescriptorBufferEXT };
-    cmd.bindDescriptorBuffersEXT({ bindingInfo });
-
-    constexpr uint32_t bufferIndices[3] = { 0, 0, 0 }; // Both sets live in buffer index 0
-    const vk::DeviceSize offsets[3] = { m_ParticleBufferOffset, m_SpawnBufferOffset, m_TextureBufferOffset };
-
-    cmd.setDescriptorBufferOffsetsEXT(
-        vk::PipelineBindPoint::eGraphics, *m_GraphicsPipelineLayout, 0, bufferIndices, offsets);
-
-#endif
 
     cmd.drawIndirect(m_IndirectDrawBuffers[frameIndex].Handle,
                      DrawIndirectOffset,
@@ -448,6 +401,7 @@ void ParticleSystem::OnResize(uint32_t /*width*/, uint32_t /*height*/, const vk:
 {
     DescriptorWriter writer(m_TextureLayout, m_TextureSet);
     writer.WriteSampledImage(2, depthImageView);
+    writer.Flush();
 }
 
 void ParticleSystem::RecompileShaders() const
@@ -737,14 +691,13 @@ void ParticleSystem::AllocateIndirectDrawBuffers()
     }
 }
 
-void ParticleSystem::AllocateDescriptorBuffers()
+void ParticleSystem::AllocateDescriptorSets()
 {
     KBRAssert(*m_ParticleBuffersLayout != nullptr && *m_SpawnRequestsLayout != nullptr,
               "Descriptor Set Layouts must be created before allocating descriptor buffers!");
 
     auto& context = VulkanContext::Get();
 
-#if not USING_MANUAL_DESCRIPTOR_ALLOCATION
 
     m_ParticleSet = m_DescriptorAllocator->Allocate(m_ParticleBuffersLayout, "Particle Static Set");
     {
@@ -781,173 +734,6 @@ void ParticleSystem::AllocateDescriptorBuffers()
         writer.WriteSampler(3, *m_PointSampler);
         writer.Flush();
     }
-
-#else
-
-    const auto& device = context.GetDevice();
-    const auto& physicalDevice = context.GetPhysicalDevice();
-
-    const vk::DeviceSize particleLayoutSize = m_ParticleBuffersLayout.getSizeEXT();
-    const vk::DeviceSize spawnLayoutSize = m_SpawnRequestsLayout.getSizeEXT();
-    const vk::DeviceSize textureLayoutSize = m_TextureLayout.getSizeEXT();
-
-    auto alignOffset = [](const vk::DeviceSize offset, const vk::DeviceSize alignment) {
-        return (offset + alignment - 1) & ~(alignment - 1);
-    };
-
-    const auto result =
-        physicalDevice.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDescriptorBufferPropertiesEXT>();
-    vk::PhysicalDeviceDescriptorBufferPropertiesEXT descBufferProps =
-        result.get<vk::PhysicalDeviceDescriptorBufferPropertiesEXT>();
-
-    const vk::DeviceSize alignment = descBufferProps.descriptorBufferOffsetAlignment;
-
-    m_ParticleBufferOffset = 0;
-    m_SpawnBufferOffset = alignOffset(m_ParticleBufferOffset + particleLayoutSize, alignment);
-    m_TextureBufferOffset = alignOffset(m_SpawnBufferOffset + spawnLayoutSize, alignment);
-
-    const vk::DeviceSize totalBufferSize = alignOffset(m_TextureBufferOffset + textureLayoutSize, alignment);
-
-    for (uint32_t i = 0; i < context.GetMaxFramesInFlight(); ++i) {
-        VkBufferCreateInfo bufferInfo{};
-        bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bufferInfo.size = totalBufferSize;
-        bufferInfo.usage =
-            VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        VmaAllocationCreateInfo allocInfo{};
-        allocInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
-
-        VkBuffer buffer = nullptr;
-        if (vmaCreateBuffer(VulkanContext::Get().GetAllocator().get(),
-                            &bufferInfo,
-                            &allocInfo,
-                            &buffer,
-                            &m_DescriptorBuffers[i].allocation,
-                            nullptr) != VK_SUCCESS)
-            KBRAssert(false, "Failed to create indirect draw buffer!");
-
-        m_DescriptorBuffers[i].Handle = vk::Buffer(buffer);
-        vmaMapMemory(VulkanContext::Get().GetAllocator().get(),
-                     m_DescriptorBuffers[i].allocation,
-                     &m_DescriptorBuffers[i].MappedData);
-
-        context.SetObjectDebugName(m_DescriptorBuffers[i].Handle, std::format("Particle Descriptor Buffer {}", i));
-        context.SetObjectDebugName(m_DescriptorBuffers[i].allocation,
-                                   std::format("Particle Descriptor Buffer Allocation {}", i));
-
-        vk::BufferDeviceAddressInfo addressInfo{ .buffer = m_DescriptorBuffers[i].Handle };
-        m_DescriptorBuffers[i].DeviceAddress = device.getBufferAddress(addressInfo);
-
-        char* mappedPtr = static_cast<char*>(m_DescriptorBuffers[i].MappedData);
-
-        auto writeStorageBuffer = [&](const vk::raii::DescriptorSetLayout& layout,
-                                      const uint32_t binding,
-                                      const vk::DeviceSize setOffset,
-                                      const vk::Buffer bufferHandle,
-                                      const vk::DeviceSize bufferOffset,
-                                      const vk::DeviceSize bufferSize) {
-            const vk::DeviceSize bindingOffset = layout.getBindingOffsetEXT(binding);
-
-            const vk::DescriptorAddressInfoEXT addrInfo{ .address = device.getBufferAddress({ .buffer = bufferHandle }) + bufferOffset,
-                                                         .range = bufferSize,
-                                                         .format = vk::Format::eUndefined };
-            const vk::DescriptorGetInfoEXT getInfo{ .type = vk::DescriptorType::eStorageBuffer,
-                                                    .data = vk::DescriptorDataEXT(&addrInfo) };
-            device.getDescriptorEXT(
-                getInfo, descBufferProps.storageBufferDescriptorSize, mappedPtr + setOffset + bindingOffset);
-        };
-
-        writeStorageBuffer(m_ParticleBuffersLayout,
-                           0,
-                           m_ParticleBufferOffset,
-                           m_ParticlePoolBuffer.GetBuffer(),
-                           m_ParticlePoolBuffer.GetOffset(),
-                           m_ParticlePoolBuffer.GetBufferSize());
-        writeStorageBuffer(m_ParticleBuffersLayout,
-                           1,
-                           m_ParticleBufferOffset,
-                           m_DeadListBuffer.GetBuffer(),
-                           m_DeadListBuffer.GetOffset(),
-                           m_DeadListBuffer.GetBufferSize());
-        writeStorageBuffer(m_ParticleBuffersLayout,
-                           2,
-                           m_ParticleBufferOffset,
-                           m_ActiveListBuffers[0].GetBuffer(),
-                           m_ActiveListBuffers[0].GetOffset(),
-                           m_ActiveListBuffers[0].GetBufferSize());
-        writeStorageBuffer(m_ParticleBuffersLayout,
-                           3,
-                           m_ParticleBufferOffset,
-                           m_CountersBuffer.GetBuffer(),
-                           m_CountersBuffer.GetOffset(),
-                           m_CountersBuffer.GetBufferSize());
-        writeStorageBuffer(m_ParticleBuffersLayout,
-                           4,
-                           m_ParticleBufferOffset,
-                           m_ActiveListBuffers[1].GetBuffer(),
-                           m_ActiveListBuffers[1].GetOffset(),
-                           m_ActiveListBuffers[1].GetBufferSize());
-
-        writeStorageBuffer(m_SpawnRequestsLayout,
-                           0,
-                           m_SpawnBufferOffset,
-                           m_SpawnRequestBuffers[i].GetBuffer(),
-                           m_SpawnRequestBuffers[i].GetOffset(),
-                           m_SpawnRequestBuffers[i].GetBufferSize());
-
-        const vk::DeviceSize frameBindingOffset = m_SpawnRequestsLayout.getBindingOffsetEXT(1);
-
-        const vk::DescriptorAddressInfoEXT frameAddrInfo{ .address = device.getBufferAddress(
-                                                              { .buffer = m_ParticleFrameBuffers[i].Handle }),
-                                                          .range = sizeof(ParticleFrameData),
-                                                          .format = vk::Format::eUndefined };
-        const vk::DescriptorGetInfoEXT frameGetInfo{ .type = vk::DescriptorType::eUniformBuffer,
-                                                     .data = vk::DescriptorDataEXT(&frameAddrInfo) };
-        device.getDescriptorEXT(frameGetInfo,
-                                descBufferProps.uniformBufferDescriptorSize,
-                                mappedPtr + m_SpawnBufferOffset + frameBindingOffset);
-
-        const vk::DeviceSize indirectBindingOffset = m_SpawnRequestsLayout.getBindingOffsetEXT(2);
-        const vk::DescriptorAddressInfoEXT indirectAddrInfo{
-            .address = device.getBufferAddress({ .buffer = m_IndirectDrawBuffers[i].Handle }),
-            .range = IndirectBufferSize,
-            .format = vk::Format::eUndefined
-        };
-        const vk::DescriptorGetInfoEXT indirectGetInfo{
-            .type = vk::DescriptorType::eStorageBuffer,
-            .data = vk::DescriptorDataEXT(&indirectAddrInfo)
-        };
-        device.getDescriptorEXT(indirectGetInfo,
-                                descBufferProps.storageBufferDescriptorSize,
-                                mappedPtr + m_SpawnBufferOffset + indirectBindingOffset);
-
-        const vk::DeviceSize textureBindingOffset = m_TextureLayout.getBindingOffsetEXT(0);
-
-        const vk::ImageView particleView = m_DefaultParticleTexture->GetImageView();
-
-        vk::DescriptorImageInfo imageInfo{ .sampler = nullptr,
-                                           .imageView = particleView,
-                                           .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
-        vk::DescriptorGetInfoEXT imageGetInfo{ .type = vk::DescriptorType::eSampledImage,
-                                               .data = vk::DescriptorDataEXT(&imageInfo) };
-        device.getDescriptorEXT(imageGetInfo,
-                                descBufferProps.sampledImageDescriptorSize,
-                                mappedPtr + m_TextureBufferOffset + textureBindingOffset);
-
-        const vk::DeviceSize samplerBindingOffset = m_TextureLayout.getBindingOffsetEXT(1);
-
-        vk::DescriptorImageInfo samplerInfo{ .sampler = *m_ParticleSampler,
-                                             .imageView = nullptr,
-                                             .imageLayout = vk::ImageLayout::eUndefined };
-        vk::DescriptorGetInfoEXT samplerGetInfo{ .type = vk::DescriptorType::eSampler,
-                                                 .data = vk::DescriptorDataEXT(&samplerInfo) };
-        device.getDescriptorEXT(samplerGetInfo,
-                                descBufferProps.samplerDescriptorSize,
-                                mappedPtr + m_TextureBufferOffset + samplerBindingOffset);
-    }
-
-#endif
 }
 
 void ParticleSystem::CreateDefaultParticleTexture()

@@ -101,28 +101,6 @@ void DescriptorWriter::WriteUniformBuffer(const uint32_t binding,
     }
 }
 
-void DescriptorWriter::WriteDynamicUniformBuffer(const uint32_t binding,
-                                                 const vk::Buffer& buffer,
-                                                 const vk::DeviceSize size,
-                                                 const vk::DeviceSize offset,
-                                                 const uint32_t arrayElement)
-{
-    KBR_TRACY_FUNCTION();
-
-    KBRAssert(!m_UseDescriptorBuffers,
-              "Dynamic uniform buffers cannot be represented by descriptor buffers");
-
-    m_BufferInfos.push_back({ .buffer = buffer, .offset = offset, .range = size });
-    m_Writes.push_back({ .dstSet = m_Set->DescriptorSet,
-                         .dstBinding = binding,
-                         .dstArrayElement = arrayElement,
-                         .descriptorCount = 1,
-                         .descriptorType = vk::DescriptorType::eUniformBufferDynamic,
-                         .pImageInfo = nullptr,
-                         .pBufferInfo = &m_BufferInfos.back(),
-                         .pTexelBufferView = nullptr });
-}
-
 void DescriptorWriter::WriteSampledImage(const uint32_t binding,
                                          const vk::ImageView& imageView,
                                          const vk::ImageLayout layout,

@@ -608,8 +608,7 @@ selects the descriptor-buffer or traditional bind from that flag
 (`dynamicOffsets` are forwarded only on the traditional path), binds each
 unique backing descriptor buffer once, and points per-set offsets at it.
 `DescriptorWriter` mirrors the same flag for writes, supports array elements,
-dynamic uniform buffers (traditional only), storage images, and acceleration
-structures.
+storage images, and acceleration structures.
 
 `DescriptorAllocator` owns every descriptor set it hands out. Descriptor-buffer
 sets are bump-allocated from a mapped buffer (`BufferAddress`/`BufferOffset`/
@@ -648,9 +647,10 @@ subsystem set is live.
 The scene/global-texture layouts follow the device backend. The scene set's
 binding 2 is a `StructuredBuffer<PerObject>` rather than a dynamic uniform
 buffer; shaders index it with `PerObjectPushConstant.objectIndex`, and
-`Renderer::RenderMesh` call sites push `RenderObject::UBOIndex`. `DynamicAlignment`
-is exactly `sizeof(PerObjectData)` (288 bytes) because that is the
-`StructuredBuffer` stride; do not reintroduce uniform-offset alignment padding.
+`Renderer::RenderMesh` call sites push `RenderObject::UBOIndex`. The
+`PerObjectStride` constant is exactly `sizeof(PerObjectData)` (288 bytes)
+because that is the `StructuredBuffer` stride; do not reintroduce uniform-offset
+alignment padding.
 `PBRPipelineLayout` exposes a 4-byte push constant
 (`VERTEX | GEOMETRY | FRAGMENT`), the CSM layout exposes
 `{ cascadeIndex, objectIndex }` (`VERTEX | FRAGMENT`), and the omni layout

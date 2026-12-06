@@ -16,10 +16,6 @@ public:
                             uint32_t arrayElement = 0);
     void WriteUniformBuffer(uint32_t binding, const vk::Buffer& buffer, vk::DeviceSize size, vk::DeviceSize offset = 0,
                             uint32_t arrayElement = 0);
-    /// Dynamic uniform buffers are not representable in descriptor buffers, so
-    /// the set must use the traditional backend.
-    void WriteDynamicUniformBuffer(uint32_t binding, const vk::Buffer& buffer, vk::DeviceSize size,
-                                   vk::DeviceSize offset = 0, uint32_t arrayElement = 0);
     void WriteSampledImage(uint32_t binding,
                            const vk::ImageView& imageView,
                            vk::ImageLayout layout = vk::ImageLayout::eShaderReadOnlyOptimal,

@@ -448,6 +448,8 @@ static_assert(offsetof(PerObjectData, alphaMode) == 256);
 static_assert(offsetof(PerObjectData, alphaCutoff) == 260);
 static_assert(offsetof(PerObjectData, entityID) == 264);
 static_assert(sizeof(PerObjectData) == 288);
+/// CPU slot stride for the scene set's StructuredBuffer<PerObject>
+constexpr vk::DeviceSize PerObjectStride = sizeof(PerObjectData);
 
 struct SkyboxData
 {
@@ -770,10 +772,6 @@ struct RendererData
 
     std::array<DescriptorSets, VulkanContext::MaxFramesInFlight> DescriptorSets{};
     std::array<ColliderLineBuffer, VulkanContext::MaxFramesInFlight> ColliderLineBuffers{};
-
-    // Dynamic uniform buffer related members
-    VkDeviceSize MinUniformBufferOffsetAlignment = 0;
-    uint64_t DynamicAlignment = 0;
 
     vk::DescriptorSet ColorOutputDescriptorSet = nullptr;
     std::array<vk::DescriptorSet, ShadowMap::CascadeCount> ShadowMapDescriptorSet = { nullptr };
@@ -5272,11 +5270,11 @@ void Renderer::UpdatePerObjectUniformBuffer(const RenderPacket& packet,
     };
 
     char* data = static_cast<char*>(s_Data->UniformBuffers[currentImage].perObject->GetMappedData());
-    data += static_cast<size_t>(objectIndex) * s_Data->DynamicAlignment;
+    data += static_cast<size_t>(objectIndex) * PerObjectStride;
 
     std::memcpy(data, &s_Data->PerObjectData, sizeof(PerObjectData));
     s_Data->UniformBuffers[currentImage].perObject->Flush(
-        static_cast<vk::DeviceSize>(objectIndex) * s_Data->DynamicAlignment,
+        static_cast<vk::DeviceSize>(objectIndex) * PerObjectStride,
         sizeof(PerObjectData));
 }
 
@@ -8014,15 +8012,6 @@ bool Renderer::IsRayTracingSupported()
 
 void Renderer::PrepareUniformBuffers()
 {
-    const auto& context = VulkanContext::Get();
-    const auto properties = context.GetProperties().properties;
-
-    s_Data->MinUniformBufferOffsetAlignment = properties.limits.minUniformBufferOffsetAlignment;
-
-    // Per-object data is a StructuredBuffer indexed by the shader, so the CPU
-    // slot stride must match the Slang/SPIR-V struct stride exactly.
-    s_Data->DynamicAlignment = sizeof(PerObjectData);
-
     for (auto& [scene, globalLighting, perObject, skybox, gtao] : s_Data->UniformBuffers) {
         scene = CreateRef<UniformBuffer>(sizeof(SceneUniformData));
 
@@ -8030,7 +8019,7 @@ void Renderer::PrepareUniformBuffers()
 
         // TODO: Allocate a large enough buffer for a maximum number of objects, and allocate a bigger one if needed.
         constexpr size_t maxObjects = 1000;
-        perObject = CreateRef<StorageBuffer>(s_Data->DynamicAlignment * maxObjects);
+        perObject = CreateRef<StorageBuffer>(PerObjectStride * maxObjects);
 
         skybox = CreateRef<UniformBuffer>(sizeof(SkyboxData));
 
