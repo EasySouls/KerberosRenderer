@@ -629,9 +629,13 @@ allocator/set names and throws instead of returning a mapping past the buffer.
 The heap is fixed at construction (1 MB default) and never grows, so choose
 the size deliberately when adding sets. `GetCapacityBytes`/`GetUsedBytes`/
 `GetPeakBytes` expose usage for diagnostics, `Reset()` clears the peak, and
-the allocator warns once when a heap crosses 90% capacity. Allocators have no
-per-set free: a reset invalidates every set from that allocator, so only reset
-one whose users are recreated immediately afterwards.
+the allocator warns once when a heap crosses 90% capacity.
+`Renderer::GetDescriptorAllocatorStats()` publishes the name, backend,
+capacity, used, and peak for every allocator; the editor Debug window renders
+this as the "Descriptor Allocators" table and `app.info` returns it as
+`descriptor_allocators`. Allocators have no per-set free: a reset invalidates
+every set from that allocator, so only reset one whose users are recreated
+immediately afterwards.
 
 Renderer sets are split across three allocators.
 `PersistentDescriptorAllocator` owns scene/skybox/light-culling sets, skinning,

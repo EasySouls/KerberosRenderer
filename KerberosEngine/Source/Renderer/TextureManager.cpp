@@ -206,6 +206,11 @@ namespace Kerberos
 		return m_GlobalDescriptorSet;
 	}
 
+	const DescriptorAllocator* TextureManager::GetDescriptorAllocator() const
+	{
+		return m_DescriptorAllocator.get();
+	}
+
 	uint32_t TextureManager::GetWhiteTexture()
 	{
 		KBRAssert(m_WhiteTexture != nullptr, "White texture is not initialized!");

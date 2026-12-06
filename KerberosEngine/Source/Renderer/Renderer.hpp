@@ -168,6 +168,7 @@ public:
     static uint64_t GetLatestGPUTimingsFrame();
     static RenderStatistics GetLatestRenderStatistics();
     static PipelineStatistics GetLatestPipelineStatistics();
+    static std::vector<DescriptorAllocatorStats> GetDescriptorAllocatorStats();
     static bool SupportsGPUTimings();
 
     static RenderSettingsSnapshot GetRenderSettingsSnapshot();

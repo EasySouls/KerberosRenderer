@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace Kerberos {
 
@@ -37,6 +38,15 @@ struct RenderStatistics
     uint32_t PointShadowCandidateCount = 0;
     uint32_t PointShadowCasterCount = 0;
     bool IsValid = false;
+};
+
+struct DescriptorAllocatorStats
+{
+    std::string Name;
+    bool UsesDescriptorBuffers = false;
+    uint64_t CapacityBytes = 0;
+    uint64_t UsedBytes = 0;
+    uint64_t PeakBytes = 0;
 };
 
 struct PipelineStatistics

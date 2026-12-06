@@ -1705,6 +1705,55 @@ Thumbs.db
 			ImGui::Text("Render statistics: unavailable");
 		}
 
+		ImGui::SeparatorText("Descriptor Allocators");
+		if (const std::vector<DescriptorAllocatorStats> descriptorStats = Renderer::GetDescriptorAllocatorStats(); descriptorStats.empty())
+		{
+			ImGui::Text("Descriptor allocator usage: unavailable");
+		}
+		else if (ImGui::BeginTable("DescriptorAllocatorUsage",
+		                           4,
+		                           ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg |
+		                               ImGuiTableFlags_BordersInnerH))
+		{
+			ImGui::TableSetupColumn("Allocator");
+			ImGui::TableSetupColumn("Backend");
+			ImGui::TableSetupColumn("Used / Capacity");
+			ImGui::TableSetupColumn("Peak");
+			ImGui::TableHeadersRow();
+
+			for (const DescriptorAllocatorStats& usage : descriptorStats)
+			{
+				ImGui::TableNextRow();
+
+				ImGui::TableSetColumnIndex(0);
+				ImGui::TextUnformatted(usage.Name.c_str());
+
+				ImGui::TableSetColumnIndex(1);
+				ImGui::TextUnformatted(usage.UsesDescriptorBuffers ? "Descriptor buffer" : "Traditional pool");
+
+				ImGui::TableSetColumnIndex(2);
+				if (usage.UsesDescriptorBuffers && usage.CapacityBytes > 0)
+				{
+					const double usedKb = static_cast<double>(usage.UsedBytes) / 1024.0;
+					const double capacityKb = static_cast<double>(usage.CapacityBytes) / 1024.0;
+					const double percent = capacityKb > 0.0 ? (usedKb / capacityKb) * 100.0 : 0.0;
+					ImGui::Text("%.1f / %.1f KB (%.0f%%)", usedKb, capacityKb, percent);
+				}
+				else
+				{
+					ImGui::TextUnformatted("-");
+				}
+
+				ImGui::TableSetColumnIndex(3);
+				if (usage.UsesDescriptorBuffers && usage.CapacityBytes > 0)
+					ImGui::Text("%.1f KB", static_cast<double>(usage.PeakBytes) / 1024.0);
+				else
+					ImGui::TextUnformatted("-");
+			}
+
+			ImGui::EndTable();
+		}
+
 		ImGui::SeparatorText("Pipeline Statistics");
 		const PipelineStatistics pipelineStatistics = Renderer::GetLatestPipelineStatistics();
 		if (true /*pipelineStatistics.IsValid*/)

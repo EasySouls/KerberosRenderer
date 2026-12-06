@@ -4882,6 +4882,38 @@ PipelineStatistics Renderer::GetLatestPipelineStatistics()
     return s_Data->LatestPipelineStatistics;
 }
 
+std::vector<DescriptorAllocatorStats> Renderer::GetDescriptorAllocatorStats()
+{
+    std::scoped_lock lock{ s_FrameDataMutex };
+
+    std::vector<DescriptorAllocatorStats> stats;
+    if (!s_Data)
+        return stats;
+
+    const auto add = [&stats](std::string name, const DescriptorAllocator* allocator)
+    {
+        if (allocator == nullptr)
+            return;
+
+        stats.push_back({
+            .Name = std::move(name),
+            .UsesDescriptorBuffers = allocator->UsesDescriptorBuffers(),
+            .CapacityBytes = allocator->GetCapacityBytes(),
+            .UsedBytes = allocator->GetUsedBytes(),
+            .PeakBytes = allocator->GetPeakBytes(),
+        });
+    };
+
+    add("Persistent", s_Data->PersistentDescriptorAllocator.get());
+    add("Texture Manager", s_Data->TextureManager.GetDescriptorAllocator());
+    add("Post-process", s_Data->PostProcessDescriptorAllocator.get());
+    add("Grass", s_Data->GrassDescriptorAllocator.get());
+    for (size_t i = 0; i < s_Data->FrameDescriptorAllocators.size(); ++i)
+        add(std::format("Frame {}", i), s_Data->FrameDescriptorAllocators[i].get());
+
+    return stats;
+}
+
 void Renderer::WriteGPUTimestamp(const vk::raii::CommandBuffer& cmd, const uint32_t frameIndex, const uint32_t index)
 {
     if (!s_Data->SupportsGPUTimestamps || frameIndex >= s_Data->GPUTimestampQueryPools.size() ||

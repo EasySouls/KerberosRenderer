@@ -38,6 +38,8 @@ namespace Kerberos
 
 		vk::DescriptorSetLayout GetGlobalDescriptorSetLayout() const;
 		ShaderResourceSet GetGlobalDescriptorSet() const;
+		/// Non-owning access for descriptor-budget diagnostics.
+		const DescriptorAllocator* GetDescriptorAllocator() const;
 
 		uint32_t GetWhiteTexture();
 		uint32_t GetBlackTexture();

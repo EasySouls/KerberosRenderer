@@ -78,6 +78,22 @@ Json PipelineStatsToJson(const PipelineStatistics& statistics)
     };
 }
 
+Json DescriptorAllocatorsToJson()
+{
+    Json allocators = Json::array();
+    for (const DescriptorAllocatorStats& usage : Renderer::GetDescriptorAllocatorStats())
+    {
+        allocators.push_back(Json{
+            { "name", usage.Name },
+            { "descriptor_buffers", usage.UsesDescriptorBuffers },
+            { "capacity_bytes", usage.CapacityBytes },
+            { "used_bytes", usage.UsedBytes },
+            { "peak_bytes", usage.PeakBytes },
+        });
+    }
+    return allocators;
+}
+
 Json FrameSampleToJson(const Profiling::FrameSample& sample)
 {
     Json scopes = Json::object();
@@ -152,6 +168,7 @@ Json BuildAppInfo()
         { "ray_tracing_supported", Renderer::IsRayTracingSupported() },
         { "mesh_shaders_supported", context.SupportsMeshShaders() },
         { "descriptor_buffers", context.UseDescriptorBuffers() },
+        { "descriptor_allocators", DescriptorAllocatorsToJson() },
         { "vram_used_mb", static_cast<double>(memory.DeviceMemoryTotalUsage) / (1024.0 * 1024.0) },
         { "vram_budget_mb", static_cast<double>(memory.DeviceMemoryTotalBudget) / (1024.0 * 1024.0) },
     };
