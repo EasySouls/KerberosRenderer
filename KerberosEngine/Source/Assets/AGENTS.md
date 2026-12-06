@@ -153,7 +153,10 @@ Authored YAML prefabs may also carry per-entity script records
 `PrefabSerializer` writes and reads those records, and
 `PrefabEntityTemplate::ToEntity` recreates the entity's `ScriptComponent` and
 field initializers, then reconciles them with the current script class so
-removed fields are dropped and new fields get defaults. Native glTF prefabs
+removed fields are dropped and new fields get defaults. Complex script fields
+(arrays, dictionaries, and user structs) persist their managed JSON as the
+existing `Data` string and are preserved as opaque data when the script class
+is unavailable. Native glTF prefabs
 remain script-free. Authored prefab entity records also carry an optional joint
 index, an optional skinned-mesh record with a prefab-local skeleton-entity
 reference, and an `Animator` record (skeleton-entity reference, clip handles,

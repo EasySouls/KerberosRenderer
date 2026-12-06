@@ -4,6 +4,7 @@
 #include "Scene/Entity.hpp"
 
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 
@@ -61,6 +62,11 @@ namespace Kerberos
 			}
 		}
 
+		/// Complex fields (arrays, dictionaries, user structs) are exchanged
+		/// as managed JSON, not raw fixed-size buffers.
+		bool GetComplexFieldJson(const std::string& name, std::string& outJson) const;
+		void SetComplexFieldJson(const std::string& name, std::string_view json) const;
+
 		const Ref<ScriptClass>& GetScriptClass() const { return m_ScriptClass; }
 
 	private:
@@ -77,8 +83,8 @@ namespace Kerberos
 		UUID m_EntityID = UUID::Invalid();
 		Ref<ScriptClass> m_ScriptClass = nullptr;
 
-		/// 40 is the size of the largest supported field type (std::string, double, long, ulong, vec4)
-		/// When lists are supported, this will need to be changed
+		/// Buffer for fixed-size primitive fields. Strings and complex fields
+		/// (arrays, dictionaries, structs) use their own owned/JSON paths.
 		static char s_FieldValueBuffer[maxFieldSize];
 	    
 	    static char s_StringFieldValueBuffer[stringFieldMaxSize];

@@ -4,6 +4,8 @@
 #include "Renderer/Animation/AnimationEventTypes.hpp"
 #include "Scene/Entity.hpp"
 #include <filesystem>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <memory>
 #include <functional>
@@ -77,6 +79,11 @@ namespace Kerberos
 	using ManagedGetFieldValueFn = int(*)(uint64_t entityID, const char* className, const char* fieldName, void* outValue, int bufferSize);
 	using ManagedSetFieldValueFn = int(*)(uint64_t entityID, const char* className, const char* fieldName, void* value, int valueSize);
 	using ManagedGetDefaultFieldValueFn = int(*)(const char* className, const char* fieldName, void* outValue, int bufferSize);
+	using ManagedGetClassSchemaFn = int(*)(const char* className, void* outValue, int bufferSize);
+	using ManagedGetFieldValueJsonFn = int(*)(uint64_t entityID, const char* className, const char* fieldName, void* outValue, int bufferSize);
+	using ManagedSetFieldValueJsonFn = int(*)(uint64_t entityID, const char* className, const char* fieldName, void* value, int valueSize);
+	using ManagedGetDefaultFieldValueJsonFn = int(*)(const char* className, const char* fieldName, void* outValue, int bufferSize);
+	using ManagedGetDefaultValueJsonFn = int(*)(const char* typeName, void* outValue, int bufferSize);
 	using ManagedGetEntityClassCountFn = int(*)();
 	using ManagedGetEntityClassNamesFn = int(*)(void** namesBuffer, int maxNames, int bufferSize);
 	using ManagedSetNativeCallbacksFn = void(*)(void* nativeCallbacks);
@@ -128,6 +135,13 @@ namespace Kerberos
 		static bool InvokeManagedOnAnimationEvent(uint64_t entityID, const std::string& className, const DispatchedAnimationEvent& event);
 		static bool GetManagedFieldValue(uint64_t entityID, const std::string& className, const std::string& fieldName, void* outValue, int bufferSize);
 		static bool SetManagedFieldValue(uint64_t entityID, const std::string& className, const std::string& fieldName, void* value, int valueSize);
+
+		/// Complex-field JSON bridge accessors (arrays, dictionaries, structs).
+		static bool GetManagedClassSchema(const std::string& className, std::string& outJson);
+		static bool GetManagedFieldValueJson(uint64_t entityID, const std::string& className, const std::string& fieldName, std::string& outJson);
+		static bool SetManagedFieldValueJson(uint64_t entityID, const std::string& className, const std::string& fieldName, std::string_view json);
+		static bool GetManagedFieldDefaultValueJson(const std::string& className, const std::string& fieldName, std::string& outJson);
+		static bool GetManagedTypeDefaultValueJson(const std::string& typeName, std::string& outJson);
 
 		/// Reads a script class field's declared C# default value. Used when a
 		/// newly added or retyped field needs an initializer value.

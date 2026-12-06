@@ -67,6 +67,11 @@ namespace Kerberos::ScriptFieldSerializer
 		case ScriptFieldType::SoundRef:
 			out << YAML::Key << "Data" << YAML::Value << field.GetValue<uint64_t>();
 			break;
+		case ScriptFieldType::Array:
+		case ScriptFieldType::Dictionary:
+		case ScriptFieldType::Struct:
+			out << YAML::Key << "Data" << YAML::Value << field.GetComplexJson();
+			break;
 		}
 	}
 
@@ -129,6 +134,16 @@ namespace Kerberos::ScriptFieldSerializer
 		case ScriptFieldType::SoundRef:
 			initializer.SetValue<uint64_t>(node["Data"].as<uint64_t>());
 			break;
+		case ScriptFieldType::Array:
+		case ScriptFieldType::Dictionary:
+		case ScriptFieldType::Struct:
+		{
+			if (const YAML::Node data = node["Data"]; data && data.IsScalar())
+				initializer.SetComplexJson(data.as<std::string>());
+			else
+				initializer.SetComplexJson({});
+			break;
+		}
 		}
 	}
 }

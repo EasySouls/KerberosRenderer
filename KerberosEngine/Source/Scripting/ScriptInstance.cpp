@@ -79,6 +79,15 @@ namespace Kerberos
                 continue;
             }
 
+			if (initializer.Field.Type == ScriptFieldType::Array ||
+				initializer.Field.Type == ScriptFieldType::Dictionary ||
+				initializer.Field.Type == ScriptFieldType::Struct)
+			{
+				if (!initializer.GetComplexJson().empty())
+					SetComplexFieldJson(name, initializer.GetComplexJson());
+				continue;
+			}
+
 			SetFieldValueInternal(name, initializer.m_Data.data());
 		}
 	}
@@ -151,4 +160,42 @@ namespace Kerberos
             m_ScriptClass->GetFullName(),
             name, const_cast<char*>(value.c_str()), static_cast<int>(value.size() + 1));
     }
+
+	bool ScriptInstance::GetComplexFieldJson(const std::string& name, std::string& outJson) const
+	{
+		const auto fieldIt = m_ScriptClass->m_SerializedFields.find(name);
+		if (fieldIt == m_ScriptClass->m_SerializedFields.end() ||
+			(fieldIt->second.Type != ScriptFieldType::Array &&
+			 fieldIt->second.Type != ScriptFieldType::Dictionary &&
+			 fieldIt->second.Type != ScriptFieldType::Struct))
+		{
+			KBRAssert("Field {0} is not a complex field in class {1}",
+				name, m_ScriptClass->GetFullName());
+			return false;
+		}
+
+		return ScriptEngine::GetManagedFieldValueJson(
+			static_cast<uint64_t>(m_EntityID),
+			m_ScriptClass->GetFullName(),
+			name, outJson);
+	}
+
+	void ScriptInstance::SetComplexFieldJson(const std::string& name, const std::string_view json) const
+	{
+		const auto fieldIt = m_ScriptClass->m_SerializedFields.find(name);
+		if (fieldIt == m_ScriptClass->m_SerializedFields.end() ||
+			(fieldIt->second.Type != ScriptFieldType::Array &&
+			 fieldIt->second.Type != ScriptFieldType::Dictionary &&
+			 fieldIt->second.Type != ScriptFieldType::Struct))
+		{
+			KBRAssert("Field {0} is not a complex field in class {1}",
+				name, m_ScriptClass->GetFullName());
+			return;
+		}
+
+		ScriptEngine::SetManagedFieldValueJson(
+			static_cast<uint64_t>(m_EntityID),
+			m_ScriptClass->GetFullName(),
+			name, json);
+	}
 }

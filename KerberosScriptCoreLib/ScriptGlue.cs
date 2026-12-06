@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Text;
+using System.Text.Json;
 using Kerberos;
 using Kerberos.Core;
 using Kerberos.Scene;
@@ -121,6 +124,7 @@ namespace Kerberos
                 OnAnimationEventMethods.Clear();
                 UlongConstructors.Clear();
                 EntityInstances.Clear();
+                ScriptSerialization.Reset();
 
                 // Unload any previously loaded user assembly.
                 if (s_UserContext != null)
@@ -300,6 +304,153 @@ namespace Kerberos
             }
             catch
             {
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Builds the recursive field schema for a script class as JSON. The
+        /// native side uses this to render arrays, dictionaries, and user
+        /// structs in the inspector.
+        /// </summary>
+        [UnmanagedCallersOnly]
+        public static int GetClassSchema(IntPtr classNamePtr, IntPtr outBuffer, int bufferSize)
+        {
+            try
+            {
+                string className = Marshal.PtrToStringAnsi(classNamePtr)!;
+                if (!EntityClasses.TryGetValue(className, out var type))
+                    return 0;
+
+                return WriteJsonToBuffer(ScriptSerialization.BuildClassSchema(type).ToJsonString(),
+                    outBuffer, bufferSize);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[ScriptGlue] GetClassSchema failed: {ex}");
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Serializes a complex field value as JSON.
+        /// </summary>
+        [UnmanagedCallersOnly]
+        public static int GetFieldValueJson(ulong entityID, IntPtr classNamePtr, IntPtr fieldNamePtr,
+            IntPtr outValue, int bufferSize)
+        {
+            try
+            {
+                if (!TryGetInstance(entityID, classNamePtr, out var instance) || instance == null)
+                    return 0;
+
+                string fieldName = Marshal.PtrToStringAnsi(fieldNamePtr)!;
+                var field = instance.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.Public);
+                if (field == null)
+                    return 0;
+
+                string json = SerializeValueToJson(field.GetValue(instance), field.FieldType);
+                return WriteJsonToBuffer(json, outValue, bufferSize);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[ScriptGlue] GetFieldValueJson failed: {ex}");
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Assigns a complex field value from JSON.
+        /// </summary>
+        [UnmanagedCallersOnly]
+        public static int SetFieldValueJson(ulong entityID, IntPtr classNamePtr, IntPtr fieldNamePtr,
+            IntPtr valuePtr, int valueSize)
+        {
+            try
+            {
+                if (!TryGetInstance(entityID, classNamePtr, out var instance) || instance == null)
+                    return 0;
+
+                string fieldName = Marshal.PtrToStringAnsi(fieldNamePtr)!;
+                var field = instance.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.Public);
+                if (field == null)
+                    return 0;
+
+                string json = valuePtr == IntPtr.Zero
+                    ? "null"
+                    : Marshal.PtrToStringUTF8(valuePtr, valueSize) ?? "null";
+
+                using JsonDocument document = JsonDocument.Parse(json);
+                object? value = ScriptSerialization.ReadValue(document.RootElement, field.FieldType);
+                field.SetValue(instance, value);
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[ScriptGlue] SetFieldValueJson failed: {ex}");
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Reads a complex field's declared default value as JSON.
+        /// </summary>
+        [UnmanagedCallersOnly]
+        public static int GetDefaultFieldValueJson(IntPtr classNamePtr, IntPtr fieldNamePtr,
+            IntPtr outValue, int bufferSize)
+        {
+            try
+            {
+                string className = Marshal.PtrToStringAnsi(classNamePtr)!;
+                if (!EntityClasses.TryGetValue(className, out var type))
+                    return 0;
+
+                var field = type.GetField(Marshal.PtrToStringAnsi(fieldNamePtr)!,
+                    BindingFlags.Instance | BindingFlags.Public);
+                if (field == null || type.GetConstructor(Type.EmptyTypes) == null)
+                    return 0;
+
+                object? instance = Activator.CreateInstance(type);
+                if (instance == null)
+                    return 0;
+
+                string json = SerializeValueToJson(field.GetValue(instance), field.FieldType);
+                return WriteJsonToBuffer(json, outValue, bufferSize);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[ScriptGlue] GetDefaultFieldValueJson failed: {ex}");
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Creates a default value for a registered field type and serializes it
+        /// as JSON. Used when the inspector adds a new array/dictionary element.
+        /// </summary>
+        [UnmanagedCallersOnly]
+        public static int GetDefaultValueJson(IntPtr typeNamePtr, IntPtr outValue, int bufferSize)
+        {
+            try
+            {
+                string typeName = Marshal.PtrToStringAnsi(typeNamePtr)!;
+                Type? type = null;
+                if (!ScriptSerialization.TryGetKnownType(typeName, out type))
+                    type = s_CoreAssembly?.GetType(typeName);
+
+                if (type == null && s_UserAssembly != null)
+                    type = s_UserAssembly.GetType(typeName);
+
+                if (type == null)
+                    return 0;
+
+                string json = SerializeValueToJson(
+                    ScriptSerialization.CreateDefaultValue(type), type);
+                return WriteJsonToBuffer(json, outValue, bufferSize);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[ScriptGlue] GetDefaultValueJson failed: {ex}");
                 return 0;
             }
         }
@@ -760,6 +911,32 @@ namespace Kerberos
             int len = Math.Min(bytes.Length, bufferSize - 1);
             Marshal.Copy(bytes, 0, buffer, len);
             Marshal.WriteByte(buffer, len, 0); // Null terminate
+        }
+
+        private static string SerializeValueToJson(object? value, Type type)
+        {
+            using var stream = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(stream))
+            {
+                ScriptSerialization.WriteValue(writer, value, type);
+            }
+            return Encoding.UTF8.GetString(stream.ToArray());
+        }
+
+        /// <summary>
+        /// Copies UTF-8 JSON into a native buffer. Returns the required byte
+        /// count excluding the null terminator; the payload is only written
+        /// when the buffer can hold it plus the terminator.
+        /// </summary>
+        private static int WriteJsonToBuffer(string json, IntPtr buffer, int bufferSize)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(json);
+            if (buffer == IntPtr.Zero || bufferSize < bytes.Length + 1)
+                return bytes.Length;
+
+            Marshal.Copy(bytes, 0, buffer, bytes.Length);
+            Marshal.WriteByte(buffer, bytes.Length, 0);
+            return bytes.Length;
         }
 
         private static int MarshalValueToBuffer(object value, IntPtr buffer, int bufferSize)

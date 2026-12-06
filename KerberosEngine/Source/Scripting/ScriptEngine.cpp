@@ -4,6 +4,7 @@
 #include "Scripting/ScriptInterface.hpp"
 #include "Scripting/ScriptClass.hpp"
 #include "Scripting/ScriptInstance.hpp"
+#include "Scripting/ScriptFieldValue.hpp"
 #include "Scripting/ScriptUtils.hpp"
 #include "Utils/Process.hpp"
 //#include "Core/Filesystem.hpp"
@@ -100,6 +101,11 @@ namespace Kerberos
         ManagedGetFieldValueFn ManagedGetFieldValue = nullptr;
         ManagedSetFieldValueFn ManagedSetFieldValue = nullptr;
         ManagedGetDefaultFieldValueFn ManagedGetDefaultFieldValue = nullptr;
+        ManagedGetClassSchemaFn ManagedGetClassSchema = nullptr;
+        ManagedGetFieldValueJsonFn ManagedGetFieldValueJson = nullptr;
+        ManagedSetFieldValueJsonFn ManagedSetFieldValueJson = nullptr;
+        ManagedGetDefaultFieldValueJsonFn ManagedGetDefaultFieldValueJson = nullptr;
+        ManagedGetDefaultValueJsonFn ManagedGetDefaultValueJson = nullptr;
         ManagedGetEntityClassCountFn ManagedGetEntityClassCount = nullptr;
         ManagedGetEntityClassNamesFn ManagedGetEntityClassNames = nullptr;
         ManagedSetNativeCallbacksFn ManagedSetNativeCallbacks = nullptr;
@@ -608,7 +614,11 @@ namespace Kerberos
 			const auto [it, inserted] = fieldInitializers.try_emplace(name);
 			ScriptFieldInitializer& fieldInitializer = it->second;
 
-			const bool retyped = !inserted && fieldInitializer.Field.Type != field.Type;
+			const bool typeChanged = !inserted && fieldInitializer.Field.Type != field.Type;
+			const bool signatureChanged = !inserted &&
+				!fieldInitializer.Field.Signature.empty() && !field.Signature.empty() &&
+				fieldInitializer.Field.Signature != field.Signature;
+			const bool retyped = typeChanged || signatureChanged;
 			fieldInitializer.Field = field;
 
 			/// Newly added (or retyped) fields start from the declared C#
@@ -628,6 +638,17 @@ namespace Kerberos
 					if (GetManagedFieldDefaultValue(className, name, stringBuffer, sizeof(stringBuffer)))
 					{
 						fieldInitializer.SetValue<std::string>(std::string(stringBuffer));
+						seeded = true;
+					}
+				}
+				else if (field.Type == ScriptFieldType::Array ||
+					field.Type == ScriptFieldType::Dictionary ||
+					field.Type == ScriptFieldType::Struct)
+				{
+					if (std::string json;
+						GetManagedFieldDefaultValueJson(className, name, json) && !json.empty())
+					{
+						fieldInitializer.SetComplexJson(std::move(json));
 						seeded = true;
 					}
 				}
@@ -826,6 +847,100 @@ namespace Kerberos
 		return s_ScriptData->ManagedInvokeOnAnimationEvent(entityID, className.c_str(), &payload) != 0;
 	}
 
+	namespace
+	{
+		template<typename Callback>
+		bool ReadManagedJson(Callback&& callback, std::string& outJson)
+		{
+			constexpr size_t maxJsonSize = 16 * 1024 * 1024;
+
+			std::string buffer(4096, '\0');
+			int required = callback(buffer.data(), static_cast<int>(buffer.size()));
+			if (required <= 0)
+				return false;
+
+			if (static_cast<size_t>(required) + 1 > buffer.size())
+			{
+				if (static_cast<size_t>(required) > maxJsonSize)
+				{
+					Log::CoreError("Managed script field JSON is too large ({} bytes)", required);
+					return false;
+				}
+
+				buffer.assign(static_cast<size_t>(required) + 1, '\0');
+				required = callback(buffer.data(), static_cast<int>(buffer.size()));
+				if (required <= 0)
+					return false;
+			}
+
+			outJson.assign(buffer.data(), static_cast<size_t>(required));
+			return true;
+		}
+	}
+
+	bool ScriptEngine::GetManagedClassSchema(const std::string& className, std::string& outJson)
+	{
+		outJson.clear();
+		if (s_ScriptData == nullptr || s_ScriptData->ManagedGetClassSchema == nullptr)
+			return false;
+
+		return ReadManagedJson([&](void* buffer, const int size)
+		{
+			return s_ScriptData->ManagedGetClassSchema(className.c_str(), buffer, size);
+		}, outJson);
+	}
+
+	bool ScriptEngine::GetManagedFieldValueJson(const uint64_t entityID, const std::string& className,
+		const std::string& fieldName, std::string& outJson)
+	{
+		outJson.clear();
+		if (s_ScriptData == nullptr || s_ScriptData->ManagedGetFieldValueJson == nullptr)
+			return false;
+
+		return ReadManagedJson([&](void* buffer, const int size)
+		{
+			return s_ScriptData->ManagedGetFieldValueJson(
+				entityID, className.c_str(), fieldName.c_str(), buffer, size);
+		}, outJson);
+	}
+
+	bool ScriptEngine::SetManagedFieldValueJson(const uint64_t entityID, const std::string& className,
+		const std::string& fieldName, const std::string_view json)
+	{
+		if (s_ScriptData == nullptr || s_ScriptData->ManagedSetFieldValueJson == nullptr)
+			return false;
+
+		return s_ScriptData->ManagedSetFieldValueJson(
+			entityID, className.c_str(), fieldName.c_str(),
+			const_cast<char*>(json.data()), static_cast<int>(json.size())) != 0;
+	}
+
+	bool ScriptEngine::GetManagedFieldDefaultValueJson(const std::string& className,
+		const std::string& fieldName, std::string& outJson)
+	{
+		outJson.clear();
+		if (s_ScriptData == nullptr || s_ScriptData->ManagedGetDefaultFieldValueJson == nullptr)
+			return false;
+
+		return ReadManagedJson([&](void* buffer, const int size)
+		{
+			return s_ScriptData->ManagedGetDefaultFieldValueJson(
+				className.c_str(), fieldName.c_str(), buffer, size);
+		}, outJson);
+	}
+
+	bool ScriptEngine::GetManagedTypeDefaultValueJson(const std::string& typeName, std::string& outJson)
+	{
+		outJson.clear();
+		if (s_ScriptData == nullptr || s_ScriptData->ManagedGetDefaultValueJson == nullptr)
+			return false;
+
+		return ReadManagedJson([&](void* buffer, const int size)
+		{
+			return s_ScriptData->ManagedGetDefaultValueJson(typeName.c_str(), buffer, size);
+		}, outJson);
+	}
+
 	bool ScriptEngine::GetManagedFieldValue(const uint64_t entityID, const std::string& className, const std::string& fieldName, void* outValue, const int bufferSize)
 	{
 		KBRAssert(s_ScriptData->ManagedGetFieldValue != nullptr, "ManagedGetFieldValue function pointer is null!");
@@ -984,7 +1099,39 @@ namespace Kerberos
 			const Ref<ScriptClass> scriptClass = CreateRef<ScriptClass>(nameSpace, className, fullName);
 			s_ScriptData->EntityClasses[fullName] = scriptClass;
 
-			/// Query fields from the managed side
+			/// Query the recursive field schema from the managed side.
+			std::string schemaJson;
+			std::vector<ScriptField> schemaFields;
+			std::string schemaError;
+
+			if (GetManagedClassSchema(fullName, schemaJson) &&
+				ScriptFieldValue::ParseClassSchema(schemaJson, schemaFields, &schemaError))
+			{
+				scriptClass->m_SerializedFieldOrder.reserve(schemaFields.size());
+				for (ScriptField& field : schemaFields)
+				{
+					Log::CoreTrace("\tPublic field: {0}, type: {1}",
+						field.Name, ScriptUtils::ScriptFieldTypeToString(field.Type));
+
+					// Hidden base fields can appear twice; keep the first entry
+					// so the inspector never draws the same field twice.
+					if (scriptClass->m_SerializedFields.contains(field.Name))
+						continue;
+
+					scriptClass->m_SerializedFieldOrder.push_back(field.Name);
+					scriptClass->m_SerializedFields[field.Name] = std::move(field);
+				}
+
+				if (!schemaError.empty())
+					Log::CoreWarn("Script class {} schema: {}", fullName, schemaError);
+
+				continue;
+			}
+
+			/// Fallback for older managed assemblies: flat name/type buffers.
+			Log::CoreWarn("Falling back to flat script field discovery for {}{}",
+				fullName, schemaError.empty() ? "" : ": " + schemaError);
+
 			constexpr int maxFields = 64;
 			char fieldNameBuffers[maxFields][bufferSize] = {};
 			char fieldTypeBuffers[maxFields][bufferSize] = {};
@@ -1005,9 +1152,13 @@ namespace Kerberos
 				Log::CoreTrace("\tPublic field: {0}, type: {1}", fieldName, fieldTypeName);
 
 				const ScriptFieldType fieldType = ScriptUtils::DotNetTypeToScriptFieldType(fieldTypeName);
-				const ScriptField fieldInfo = { .Name = fieldName, .Type = fieldType };
+				ScriptField fieldInfo;
+				fieldInfo.Name = fieldName;
+				fieldInfo.Type = fieldType;
+				fieldInfo.Signature = std::string(ScriptUtils::ScriptFieldTypeToString(fieldType));
 
-				scriptClass->m_SerializedFields[fieldName] = fieldInfo;
+				scriptClass->m_SerializedFieldOrder.push_back(fieldName);
+				scriptClass->m_SerializedFields[fieldName] = std::move(fieldInfo);
 			}
 		}
 
@@ -1066,6 +1217,11 @@ namespace Kerberos
 		s_ScriptData->ManagedGetFieldValue = LoadManagedFunction<ManagedGetFieldValueFn>(glueType, "GetFieldValue");
 		s_ScriptData->ManagedSetFieldValue = LoadManagedFunction<ManagedSetFieldValueFn>(glueType, "SetFieldValue");
 		s_ScriptData->ManagedGetDefaultFieldValue = LoadManagedFunction<ManagedGetDefaultFieldValueFn>(glueType, "GetDefaultFieldValue");
+		s_ScriptData->ManagedGetClassSchema = LoadManagedFunction<ManagedGetClassSchemaFn>(glueType, "GetClassSchema");
+		s_ScriptData->ManagedGetFieldValueJson = LoadManagedFunction<ManagedGetFieldValueJsonFn>(glueType, "GetFieldValueJson");
+		s_ScriptData->ManagedSetFieldValueJson = LoadManagedFunction<ManagedSetFieldValueJsonFn>(glueType, "SetFieldValueJson");
+		s_ScriptData->ManagedGetDefaultFieldValueJson = LoadManagedFunction<ManagedGetDefaultFieldValueJsonFn>(glueType, "GetDefaultFieldValueJson");
+		s_ScriptData->ManagedGetDefaultValueJson = LoadManagedFunction<ManagedGetDefaultValueJsonFn>(glueType, "GetDefaultValueJson");
 		s_ScriptData->ManagedGetEntityClassCount = LoadManagedFunction<ManagedGetEntityClassCountFn>(glueType, "GetEntityClassCount");
 		s_ScriptData->ManagedGetEntityClassNames = LoadManagedFunction<ManagedGetEntityClassNamesFn>(glueType, "GetEntityClassNames");
 		s_ScriptData->ManagedSetNativeCallbacks = LoadManagedFunction<ManagedSetNativeCallbacksFn>(callbacksType, "SetNativeCallbacks");

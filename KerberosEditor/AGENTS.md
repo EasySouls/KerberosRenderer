@@ -476,6 +476,27 @@ they use the normal `Data` serialization and initializer-copy paths. When
 adding another variable-length field type, give it owned storage in the
 initializer and a dedicated bridge path instead of widening `maxFieldSize`.
 
+Complex script fields are supported through a managed reflection schema.
+`ScriptGlue.GetClassSchema` returns ordered field descriptors
+(`Array`, `Dictionary`, and user `Struct` nodes plus the existing primitive,
+vector, asset-reference, and entity kinds). `GetFieldValueJson`,
+`SetFieldValueJson`, `GetDefaultFieldValueJson`, and `GetDefaultValueJson`
+exchange values as JSON; `ScriptFieldInitializer` stores the JSON in its owned
+`m_ComplexJson` string. `ScriptFieldValue` parses both the schema and values
+into `ScriptTypeInfo`/`ScriptValue` trees. Supported collections are `T[]`,
+`List<T>`, and `Dictionary<TKey,TValue>` with string or integer keys; nested
+arrays and structs recurse. Struct members must be public mutable fields
+(`readonly`/`const` members are ignored). Prefer `PrefabRef` for prefab
+references so the existing `AssetPicker` search and asset-browser drag/drop
+work inside structs; `Entity`/script references use `EntityRef`. Scene and
+prefab YAML keep the existing `Name`/`Type`/`Data` records and write the
+managed JSON as the `Data` string for complex fields, so an unavailable script
+assembly can still preserve and re-save authored data. The inspector's
+recursive editor lives in `Widgets/ScriptFieldEditor`; top-level primitive
+fields continue to use the existing per-type widgets. Adding a new collection
+or struct element asks the managed side for its declared default
+(`GetDefaultValueJson`) so C# field initializers are honored.
+
 Script field initializers are reconciled against the current `ScriptClass`
 field list when a scene or authored prefab is deserialized and when the
 inspector draws a script component. Initializers for fields that no longer

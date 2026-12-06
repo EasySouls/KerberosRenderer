@@ -32,6 +32,7 @@
 #include "Widgets/EditorIcons.hpp"
 #include "Undo/UndoRedoManager.hpp"
 #include "Widgets/AssetPicker.hpp"
+#include "Widgets/ScriptFieldEditor.hpp"
 #include "UI/UIFontLibrary.hpp"
 
 #include <glm/gtc/type_ptr.hpp>
@@ -1337,7 +1338,19 @@ void HierarchyPanel::DrawComponents(const Entity entity)
 
                         /// Fields
                         const auto& fields = scriptInstance->GetScriptClass()->GetSerializedFields();
-                        for (const auto& [name, scriptField] : fields) {
+                        for (const std::string& name : scriptInstance->GetScriptClass()->GetSerializedFieldOrder()) {
+                            const auto fieldIt = fields.find(name);
+                            if (fieldIt == fields.end())
+                                continue;
+
+                            const ScriptField& scriptField = fieldIt->second;
+
+                            if (Editor::ScriptFieldEditor::IsComplexType(scriptField.Type)) {
+                                Editor::ScriptFieldEditor::DrawComplexLiveField(
+                                    scriptInstance, name, scriptField, m_Context.get());
+                                continue;
+                            }
+
                             if (scriptField.Type == ScriptFieldType::Short) {
                                 short value = scriptInstance->GetFieldValue<short>(name);
                                 if (ImGui::InputScalar(name.c_str(), ImGuiDataType_S16, &value)) {
@@ -1495,8 +1508,19 @@ void HierarchyPanel::DrawComponents(const Entity entity)
                         /// The scene is not running, show the initializer fields for the script,
                         /// which then will be applied to the script when the scene starts.
                         auto& fields = ScriptEngine::GetScriptFieldInitializerMap(entity, className);
-                        for (auto& [fieldName, fieldInitializer] : fields) {
+                        for (const auto& fieldOrder = entityClasses.at(className)->GetSerializedFieldOrder(); const std::string& fieldName : fieldOrder) {
+                            const auto fieldIt = fields.find(fieldName);
+                            if (fieldIt == fields.end())
+                                continue;
+
+                            ScriptFieldInitializer& fieldInitializer = fieldIt->second;
                             const auto& scriptField = fieldInitializer.Field;
+
+                            if (Editor::ScriptFieldEditor::IsComplexType(scriptField.Type)) {
+                                Editor::ScriptFieldEditor::DrawComplexInitializerField(
+                                    fieldInitializer, m_Context.get());
+                                continue;
+                            }
 
                             if (scriptField.Type == ScriptFieldType::Short) {
                                 short value = fieldInitializer.GetValue<short>();

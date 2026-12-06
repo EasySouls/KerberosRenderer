@@ -44,6 +44,14 @@ namespace Kerberos
 		if (s_ScriptFieldTypeMap.contains(typeName))
 			return s_ScriptFieldTypeMap.at(typeName);
 
+		// Fallback only: full nested type information comes from the managed
+		// class schema. Keep old behavior usable if that schema is unavailable.
+		if (typeName.find("System.Collections.Generic.Dictionary") != std::string::npos)
+			return ScriptFieldType::Dictionary;
+		if (typeName.find("System.Collections.Generic.List") != std::string::npos ||
+			typeName.ends_with("[]"))
+			return ScriptFieldType::Array;
+
 		Kerberos::Log::CoreWarn("Unrecognized .NET field type: {0}", typeName);
 		return ScriptFieldType::Char;
 	}
@@ -74,6 +82,9 @@ namespace Kerberos
 			case ScriptFieldType::PrefabRef:	return "PrefabRef"sv;
 			case ScriptFieldType::EntityRef:	return "EntityRef"sv;
 			case ScriptFieldType::SoundRef:	return "SoundRef"sv;
+			case ScriptFieldType::Array:		return "Array"sv;
+			case ScriptFieldType::Dictionary:	return "Dictionary"sv;
+			case ScriptFieldType::Struct:		return "Struct"sv;
 		}
 
 		KBRAssert(false, "Unknown script field type!");
@@ -104,6 +115,9 @@ namespace Kerberos
 		if (type == "PrefabRef"sv)		return ScriptFieldType::PrefabRef;
 		if (type == "EntityRef"sv)		return ScriptFieldType::EntityRef;
 		if (type == "SoundRef"sv)		return ScriptFieldType::SoundRef;
+		if (type == "Array"sv)			return ScriptFieldType::Array;
+		if (type == "Dictionary"sv)		return ScriptFieldType::Dictionary;
+		if (type == "Struct"sv)			return ScriptFieldType::Struct;
 
 		KBRAssert(false, "Unknown script field type!");
 		return ScriptFieldType::Int;
