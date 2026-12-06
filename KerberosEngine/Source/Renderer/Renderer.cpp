@@ -685,6 +685,7 @@ struct RendererData
 
     Owner<DescriptorAllocator> PersistentDescriptorAllocator = nullptr;
     Owner<DescriptorAllocator> PostProcessDescriptorAllocator = nullptr;
+    Owner<DescriptorAllocator> GrassDescriptorAllocator = nullptr;
     std::array<Owner<DescriptorAllocator>, VulkanContext::MaxFramesInFlight> FrameDescriptorAllocators{ nullptr };
 
     DescriptorSetLayouts DescriptorSetLayouts;
@@ -871,6 +872,13 @@ void Renderer::Init()
     s_Data->PersistentDescriptorAllocator->SetDebugName("Persistent Descriptor Allocator");
     s_Data->PostProcessDescriptorAllocator = CreateOwner<DescriptorAllocator>(1000);
     s_Data->PostProcessDescriptorAllocator->SetDebugName("Post-process Descriptor Allocator");
+    if (GrassSystem::IsSupportedByDevice())
+    {
+        // Grass rebuilds all of its per-field sets on every bake revision, so it
+        // gets a dedicated allocator that can be reset after a device wait.
+        s_Data->GrassDescriptorAllocator = CreateOwner<DescriptorAllocator>(1000);
+        s_Data->GrassDescriptorAllocator->SetDebugName("Grass Descriptor Allocator");
+    }
     for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; ++i) {
         s_Data->FrameDescriptorAllocators[i] = CreateOwner<DescriptorAllocator>(1000);
         s_Data->FrameDescriptorAllocators[i]->SetDebugName(std::format("Frame Descriptor Allocator {}", i));
@@ -3186,7 +3194,7 @@ void Renderer::CreateResources()
                                       s_Data->ReactiveImage.Format,
                                       s_Data->DepthImage.ImageView,
                                       s_Data->PersistentDescriptorAllocator);
-    s_Data->GrassSystem.Init(s_Data->PersistentDescriptorAllocator);
+    s_Data->GrassSystem.Init(s_Data->GrassDescriptorAllocator);
 
     // Create transparent pipeline resources
     {

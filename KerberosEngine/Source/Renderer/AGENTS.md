@@ -629,20 +629,23 @@ allocator/set names and throws instead of returning a mapping past the buffer.
 The heap is fixed at construction (1 MB default) and never grows, so choose
 the size deliberately when adding sets. `GetCapacityBytes`/`GetUsedBytes`/
 `GetPeakBytes` expose usage for diagnostics, `Reset()` clears the peak, and
-the allocator warns once when a heap crosses 90% capacity. Remember that the
-persistent allocator has no per-set free: repeated grass field uploads allocate
-new frame-slot sets and consume new space until the allocator (and its users)
-are recreated, so rebake-heavy scenes need headroom or a resettable grass
-allocator.
+the allocator warns once when a heap crosses 90% capacity. Allocators have no
+per-set free: a reset invalidates every set from that allocator, so only reset
+one whose users are recreated immediately afterwards.
 
-Renderer sets are split across two persistent allocators.
-`PersistentDescriptorAllocator` owns scene/skybox/light-culling sets and all
-subsystem sets; it is never reset. `PostProcessDescriptorAllocator` owns the
-transparency-resolve, GTAO, blur, FXAA, bloom, tonemapping, and SMAA sets. On
-resize, after `waitIdle`, the post-process allocator is reset and every
-post-process `Setup*Descriptors` function is re-run; the scene set persists and
-is updated in place. Do not reset the persistent allocator while any scene or
-subsystem set is live.
+Renderer sets are split across three allocators.
+`PersistentDescriptorAllocator` owns scene/skybox/light-culling sets, skinning,
+particles, and other long-lived subsystem sets; it is never reset.
+`PostProcessDescriptorAllocator` owns the transparency-resolve, GTAO, blur,
+FXAA, bloom, tonemapping, and SMAA sets. On resize, after `waitIdle`, the
+post-process allocator is reset and every post-process `Setup*Descriptors`
+function is re-run; the scene set persists and is updated in place.
+`GrassDescriptorAllocator` is created only when grass is supported and is owned
+by the renderer. `GrassSystem::UploadBakedFields` waits for the device, resets
+that allocator, clears the old fields, and rebuilds every per-field per-frame
+set, so rebakes reclaim their descriptor-buffer space. Do not reset the
+persistent allocator while any scene or subsystem set is live, and do not move
+grass back onto it without equivalent reclamation.
 
 The scene/global-texture layouts follow the device backend. The scene set's
 binding 2 is a `StructuredBuffer<PerObject>` rather than a dynamic uniform

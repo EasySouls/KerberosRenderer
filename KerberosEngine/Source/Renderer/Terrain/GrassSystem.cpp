@@ -451,6 +451,10 @@ void GrassSystem::UploadBakedFields()
 	KBR_TRACY_FUNCTION();
 
 	VulkanContext::Get().WaitIdle();
+
+	if (m_DescriptorAllocator)
+		m_DescriptorAllocator->Reset();
+
 	ResetFields();
 
 	const auto& bakedFields = m_BakeService.GetBakeData();
@@ -559,7 +563,12 @@ void GrassSystem::UploadBakedFields()
 		totalChunks += m_Fields.back().ChunkCount;
 	}
 
-	Log::CoreInfo("Grass: uploaded {} field(s), {} chunk(s)", m_Fields.size(), totalChunks);
+	Log::CoreInfo("Grass: uploaded {} field(s), {} chunk(s); descriptor buffer {}/{} bytes (peak {})",
+	              m_Fields.size(),
+	              totalChunks,
+	              m_DescriptorAllocator->GetUsedBytes(),
+	              m_DescriptorAllocator->GetCapacityBytes(),
+	              m_DescriptorAllocator->GetPeakBytes());
 
 	m_UploadedRevision = m_BakeService.GetRevision();
 }
@@ -732,6 +741,9 @@ void GrassSystem::Cleanup()
 {
 	if (m_Supported)
 		VulkanContext::Get().WaitIdle();
+
+	if (m_DescriptorAllocator)
+		m_DescriptorAllocator->Reset();
 
 	ResetFields();
 	m_BakeService.Reset();
