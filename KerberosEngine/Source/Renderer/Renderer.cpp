@@ -1433,18 +1433,18 @@ void Renderer::RenderPrePass(const vk::raii::CommandBuffer& cmd,
     // Keep the masked grouping so alpha-tested draws stay texture-coherent.
     SortMaskedCasters(buckets.Masked);
 
+    DescriptorManager::BindSets(
+        cmd,
+        vk::PipelineBindPoint::eGraphics,
+        *s_Data->PBRPipelineLayout,
+        0,
+        { s_Data->DescriptorSets[currentImage].scene,
+          s_Data->TextureManager.GetGlobalDescriptorSet() });
+
     const auto drawBucket = [&](const std::pmr::vector<const RenderObject*>& bucket)
     {
         for (const RenderObject* renderObject : bucket)
         {
-            DescriptorManager::BindSets(
-                cmd,
-                vk::PipelineBindPoint::eGraphics,
-                *s_Data->PBRPipelineLayout,
-                0,
-                { s_Data->DescriptorSets[currentImage].scene,
-                  s_Data->TextureManager.GetGlobalDescriptorSet() });
-
             cmd.pushConstants<uint32_t>(*s_Data->PBRPipelineLayout,
                                         vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eGeometry |
                                             vk::ShaderStageFlagBits::eFragment,
@@ -1787,18 +1787,18 @@ void Renderer::RenderOpaque(const vk::raii::CommandBuffer& cmd,
                 packet.Settings.UsePCF ? s_Data->PBROpaquePipelinePCF : s_Data->PBROpaquePipeline;
             opaquePipeline->Bind(cmd);
         }
+
+        DescriptorManager::BindSets(
+            cmd,
+            vk::PipelineBindPoint::eGraphics,
+            *s_Data->PBRPipelineLayout,
+            0,
+            { s_Data->DescriptorSets[currentImage].scene,
+              s_Data->TextureManager.GetGlobalDescriptorSet() });
     
         for (const auto& renderObject : renderObjects) {
             if (renderObject.Material != nullptr && renderObject.Material->IsTransparent())
                 continue;
-    
-            DescriptorManager::BindSets(
-                cmd,
-                vk::PipelineBindPoint::eGraphics,
-                *s_Data->PBRPipelineLayout,
-                0,
-                { s_Data->DescriptorSets[currentImage].scene,
-                  s_Data->TextureManager.GetGlobalDescriptorSet() });
     
             cmd.pushConstants<uint32_t>(*s_Data->PBRPipelineLayout,
                                         vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eGeometry |
@@ -1812,14 +1812,14 @@ void Renderer::RenderOpaque(const vk::raii::CommandBuffer& cmd,
     
     if (packet.Settings.DisplayDebugNormals) {
         s_Data->NormalDebugPipeline->Bind(cmd);
+
+        DescriptorManager::BindSets(cmd,
+                                    vk::PipelineBindPoint::eGraphics,
+                                    *s_Data->PBRPipelineLayout,
+                                    0,
+                                    { s_Data->DescriptorSets[currentImage].scene });
     
         for (const auto& renderObject : renderObjects) {
-            DescriptorManager::BindSets(cmd,
-                                        vk::PipelineBindPoint::eGraphics,
-                                        *s_Data->PBRPipelineLayout,
-                                        0,
-                                        { s_Data->DescriptorSets[currentImage].scene });
-    
             cmd.pushConstants<uint32_t>(*s_Data->PBRPipelineLayout,
                                         vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eGeometry |
                                             vk::ShaderStageFlagBits::eFragment,
@@ -1898,6 +1898,14 @@ void Renderer::RenderTransparent(const vk::raii::CommandBuffer& cmd,
 
     s_Data->Transparency.MainPipeline->Bind(cmd);
 
+    DescriptorManager::BindSets(
+        cmd,
+        vk::PipelineBindPoint::eGraphics,
+        *s_Data->PBRPipelineLayout,
+        0,
+        { s_Data->DescriptorSets[currentImage].scene,
+          s_Data->TextureManager.GetGlobalDescriptorSet() });
+
     for (const auto& renderObject : renderObjects) {
         if (renderObject.Material != nullptr && !renderObject.Material->IsTransparent())
             continue;
@@ -1906,14 +1914,6 @@ void Renderer::RenderTransparent(const vk::raii::CommandBuffer& cmd,
         // but of course they shouldn't be rendered in the transparent pass, so we skip them here.
         if (renderObject.Material == nullptr)
             continue;
-
-        DescriptorManager::BindSets(
-            cmd,
-            vk::PipelineBindPoint::eGraphics,
-            *s_Data->PBRPipelineLayout,
-            0,
-            { s_Data->DescriptorSets[currentImage].scene,
-              s_Data->TextureManager.GetGlobalDescriptorSet() });
 
         cmd.pushConstants<uint32_t>(*s_Data->PBRPipelineLayout,
                                     vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eGeometry |
@@ -6338,6 +6338,13 @@ void Renderer::RenderShadowPass(const vk::raii::CommandBuffer& cmd,
                      });
     SortMaskedCasters(sortedMaskedCasters);
 
+    DescriptorManager::BindSets(cmd,
+                                vk::PipelineBindPoint::eGraphics,
+                                *s_Data->ShadowMap.PipelineLayout,
+                                0,
+                                { s_Data->DescriptorSets[frameIndex].scene,
+                                  s_Data->TextureManager.GetGlobalDescriptorSet() });
+
     for (uint32_t cascadeIndex = 0; cascadeIndex < ShadowMap::CascadeCount; ++cascadeIndex) 
     {
         KBR_TRACY_SCOPE("CSM Shadow Cascade Pass");
@@ -6397,13 +6404,6 @@ void Renderer::RenderShadowPass(const vk::raii::CommandBuffer& cmd,
         {
             for (const RenderObject* renderObject : bucket)
             {
-                DescriptorManager::BindSets(cmd,
-                                            vk::PipelineBindPoint::eGraphics,
-                                            *s_Data->ShadowMap.PipelineLayout,
-                                            0,
-                                            { s_Data->DescriptorSets[frameIndex].scene,
-                                              s_Data->TextureManager.GetGlobalDescriptorSet() });
-
                 cmd.pushConstants<uint32_t>(*s_Data->ShadowMap.PipelineLayout,
                                             vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
                                             0,
@@ -6478,6 +6478,13 @@ void Renderer::RenderOmniShadowPass(const vk::raii::CommandBuffer& cmd,
     cmd.setDepthBias(packet.Settings.PointShadowDepthBias.ConstantFactor,
                      packet.Settings.PointShadowDepthBias.Clamp,
                      packet.Settings.PointShadowDepthBias.SlopeFactor);
+
+    DescriptorManager::BindSets(cmd,
+                                vk::PipelineBindPoint::eGraphics,
+                                *s_Data->PointShadowMap.PipelineLayout,
+                                0,
+                                { s_Data->DescriptorSets[frameIndex].scene,
+                                  s_Data->TextureManager.GetGlobalDescriptorSet() });
 
     CasterBuckets lightBuckets(arena);
 
@@ -6572,14 +6579,6 @@ void Renderer::RenderOmniShadowPass(const vk::raii::CommandBuffer& cmd,
                 {
                     if (!renderObject->WorldAABB.IsInsideFrustum(faceFrustum))
                         continue;
-
-                    DescriptorManager::BindSets(
-                        cmd,
-                        vk::PipelineBindPoint::eGraphics,
-                        *s_Data->PointShadowMap.PipelineLayout,
-                        0,
-                        { s_Data->DescriptorSets[frameIndex].scene,
-                          s_Data->TextureManager.GetGlobalDescriptorSet() });
 
                     cmd.pushConstants<uint32_t>(*s_Data->PointShadowMap.PipelineLayout,
                                                 vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
