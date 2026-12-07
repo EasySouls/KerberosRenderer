@@ -24,7 +24,7 @@ namespace Kerberos
 		                     std::initializer_list<ShaderResourceSet> sets,
 		                     std::span<const uint32_t> dynamicOffsets = {});
 		static void BindSets(const vk::raii::CommandBuffer& cmd, vk::PipelineBindPoint bindPoint,
-		                     const vk::PipelineLayout& pipelineLayout, uint32_t firstSWet,
+		                     const vk::PipelineLayout& pipelineLayout, uint32_t firstSet,
 		                     std::initializer_list<ShaderResourceSet> sets,
 		                     std::span<const uint32_t> dynamicOffsets = {});
 

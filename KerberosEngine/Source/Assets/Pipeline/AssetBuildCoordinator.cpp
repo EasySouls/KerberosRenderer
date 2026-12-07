@@ -63,8 +63,8 @@ AssetBuildReport AssetBuildCoordinator::Build(const std::filesystem::path& sourc
         }
         else
         {
-            const auto& metadata = m_Registry->Get(meta.SourceHandle);
-            if (metadata.LibraryPath.empty())
+            if (const auto& metadata = m_Registry->Get(meta.SourceHandle);
+                metadata.LibraryPath.empty())
             {
                 report.Reason = AssetStaleReason::RegistryMissing;
             }
@@ -73,8 +73,8 @@ AssetBuildReport AssetBuildCoordinator::Build(const std::filesystem::path& sourc
                 const auto artifactPath = metadata.LibraryPath.is_absolute()
                     ? metadata.LibraryPath
                     : m_CacheRoot / metadata.LibraryPath;
-                std::error_code artifactError;
-                if (!std::filesystem::is_regular_file(artifactPath, artifactError) || artifactError)
+                if (std::error_code artifactError;
+                    !std::filesystem::is_regular_file(artifactPath, artifactError) || artifactError)
                     report.Reason = AssetStaleReason::OutputMissing;
             }
         }

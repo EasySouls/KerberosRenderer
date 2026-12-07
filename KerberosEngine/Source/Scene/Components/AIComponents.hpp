@@ -3,15 +3,50 @@
 #include "AI/AIStateTree.hpp"
 #include "AI/AIKeys.hpp"
 #include "Assets/Asset.hpp"
+#include "Core/TypeTraits.hpp"
 
 #include <glm/glm.hpp>
 
 #include <vector>
 #include <variant>
+#include <type_traits>
+#include <concepts>
 
 namespace Kerberos {
 
+template <typename T>
+constexpr decltype(auto) NormalizeBlackboardValue(T&& value)
+{
+    using Decayed = std::remove_cvref_t<T>;
+    if constexpr (std::same_as<Decayed, bool>)
+    {
+        return value;
+    }
+    else if constexpr (std::integral<Decayed>)
+    {
+        return static_cast<std::int64_t>(value);
+    }
+    else if constexpr (std::floating_point<Decayed>)
+    {
+        return static_cast<float>(value);
+    }
+    else if constexpr (std::convertible_to<T, std::string_view> && !std::same_as<Decayed, std::string>)
+    {
+        return std::string(std::forward<T>(value));
+    }
+    else
+    {
+        return std::forward<T>(value);
+    }
+}
+
 using BlackboardValue = std::variant<bool, std::int64_t, float, glm::vec3, UUID, std::string>;
+
+template <typename T>
+concept BlackboardType = VariantMember<T, BlackboardValue>;
+
+template <typename T>
+concept NormalizableToBlackboard = BlackboardType<decltype(NormalizeBlackboardValue(std::declval<T>()))>;
 
 struct NamedBlackboardValue
 {
@@ -28,13 +63,33 @@ struct AIBlackboardComponent
     /// Transient: authored defaults have been seeded into Values for this run.
     bool AuthoredValuesSeeded = false;
 
-    template <typename T>
-    void Set(const AI::BlackboardKey key, T value)
+    template <NormalizableToBlackboard T>
+        requires (!StringLike<T>)
+    void Set(const AI::BlackboardKey key, T&& value)
     {
-        Values[key] = std::move(value);
+        Values.insert_or_assign(key, NormalizeBlackboardValue(std::forward<T>(value)));
     }
 
-    template <typename T>
+    template <StringLike T>
+    void Set(const AI::BlackboardKey key, T&& value)
+    {
+        const std::string_view sv(std::forward<T>(value));
+
+        if (const auto it = Values.find(key); it != Values.end())
+        {
+            if (auto* existingStr = std::get_if<std::string>(&it->second))
+            {
+                existingStr->assign(sv);
+                return;
+            }
+            it->second.emplace<std::string>(sv);
+            return;
+        }
+
+        Values.try_emplace(key, std::in_place_type<std::string>, sv);
+    }
+
+    template <BlackboardType T>
     [[nodiscard]] const T* Get(const AI::BlackboardKey key) const
     {
         const auto it = Values.find(key);
@@ -45,7 +100,7 @@ struct AIBlackboardComponent
         return nullptr;
     }
 
-    template <typename T>
+    template <BlackboardType T>
     bool TryGet(const AI::BlackboardKey key, T& out) const
     {
         const auto it = Values.find(key);
@@ -58,6 +113,35 @@ struct AIBlackboardComponent
             }
         }
         return false;
+    }
+
+    template <BlackboardType T>
+    [[nodiscard]] T GetOrDefault(const AI::BlackboardKey key, std::type_identity_t<T> defaultValue) const
+    {
+        const auto it = Values.find(key);
+        if (it != Values.end())
+        {
+            if (const T* value = std::get_if<T>(&it->second))
+            {
+                return *value;
+            }
+        }
+        return defaultValue;
+    }
+
+    template <BlackboardType T, typename U = T>
+        requires std::constructible_from<T, U&&>
+    T GetOrDefault(const AI::BlackboardKey key, U&& defaultValue) const
+    {
+        const auto it = Values.find(key);
+        if (it != Values.end())
+        {
+            if (const T* value = std::get_if<T>(&it->second))
+            {
+                return *value;
+            }
+        }
+        return T(std::forward<U>(defaultValue));
     }
 
     bool Has(const AI::BlackboardKey key) const

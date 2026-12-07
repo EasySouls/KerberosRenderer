@@ -5509,9 +5509,9 @@ std::vector<LineVertex> Renderer::GetAIPerceptionLineVerticesFromScene(const Sce
     KBR_TRACY_FUNCTION();
 
     std::vector<LineVertex> vertices;
-    const auto perceptionView = scene.m_Registry.view<TransformComponent, AIPerceptionComponent>();
 
-    for (const entt::entity handle : perceptionView)
+    for (const auto perceptionView = scene.m_Registry.view<TransformComponent, AIPerceptionComponent>();
+        const entt::entity handle : perceptionView)
     {
         const TransformComponent& transform = perceptionView.get<TransformComponent>(handle);
         const AIPerceptionComponent& perception =
@@ -5529,12 +5529,12 @@ std::vector<LineVertex> Renderer::GetAIPerceptionLineVerticesFromScene(const Sce
             continue;
 
         const glm::vec3 eye = feet + glm::vec3(0.0f, perception.EyeHeight, 0.0f);
-        const UUID* targetID = blackboard->Get<UUID>(perception.TargetKey);
 
-        if (targetID && targetID->IsValid())
+        if (const UUID* targetID = blackboard->Get<UUID>(perception.TargetKey);
+            targetID && targetID->IsValid())
         {
-            const Entity target = scene.TryGetEntityByUUID(*targetID);
-            if (target && target.HasComponent<TransformComponent>())
+            if (const Entity target = scene.TryGetEntityByUUID(*targetID);
+                target && target.HasComponent<TransformComponent>())
             {
                 const glm::vec3 targetEye =
                     glm::vec3(target.GetComponent<TransformComponent>().WorldTransform[3]) +
@@ -5567,8 +5567,9 @@ std::vector<LineVertex> Renderer::GetColliderLineVerticesFromScene(const Scene& 
     std::vector<LineVertex> vertices;
     vertices.reserve(4096);
 
-    const auto boxView = scene.m_Registry.view<TransformComponent, BoxCollider3DComponent>();
-    for (const auto entity : boxView) {
+    for (const auto boxView = scene.m_Registry.view<TransformComponent, BoxCollider3DComponent>();
+        const auto entity : boxView)
+    {
         const auto& transform = boxView.get<TransformComponent>(entity);
         const auto& collider = boxView.get<BoxCollider3DComponent>(entity);
         const glm::mat4 base =
@@ -5576,8 +5577,9 @@ std::vector<LineVertex> Renderer::GetColliderLineVerticesFromScene(const Scene& 
         ColliderDebugHelpers::AddBoxLines(vertices, base, collider.Size);
     }
 
-    const auto sphereView = scene.m_Registry.view<TransformComponent, SphereCollider3DComponent>();
-    for (const auto entity : sphereView) {
+    for (const auto sphereView = scene.m_Registry.view<TransformComponent, SphereCollider3DComponent>();
+        const auto entity : sphereView)
+    {
         const auto& transform = sphereView.get<TransformComponent>(entity);
         const auto& collider = sphereView.get<SphereCollider3DComponent>(entity);
         const glm::mat4 base =
@@ -5587,8 +5589,9 @@ std::vector<LineVertex> Renderer::GetColliderLineVerticesFromScene(const Scene& 
         ColliderDebugHelpers::AddCircleLines(vertices, base, 2, 0, collider.Radius);
     }
 
-    const auto capsuleView = scene.m_Registry.view<TransformComponent, CapsuleCollider3DComponent>();
-    for (const auto entity : capsuleView) {
+    for (const auto capsuleView = scene.m_Registry.view<TransformComponent, CapsuleCollider3DComponent>();
+        const auto entity : capsuleView)
+    {
         const auto& transform = capsuleView.get<TransformComponent>(entity);
         const auto& collider = capsuleView.get<CapsuleCollider3DComponent>(entity);
         const glm::mat4 base =
@@ -5596,8 +5599,9 @@ std::vector<LineVertex> Renderer::GetColliderLineVerticesFromScene(const Scene& 
         ColliderDebugHelpers::AddCapsuleLines(vertices, base, collider.Radius, collider.Height * 0.5f);
     }
 
-    const auto meshColliderView = scene.m_Registry.view<TransformComponent, MeshCollider3DComponent>();
-    for (const auto entity : meshColliderView) {
+    for (const auto meshColliderView = scene.m_Registry.view<TransformComponent, MeshCollider3DComponent>();
+        const auto entity : meshColliderView)
+    {
         const auto& transform = meshColliderView.get<TransformComponent>(entity);
         const auto& collider = meshColliderView.get<MeshCollider3DComponent>(entity);
 
@@ -5627,8 +5631,8 @@ std::vector<LineVertex> Renderer::GetColliderLineVerticesFromScene(const Scene& 
 }
 
 RenderObjectContainer Renderer::FrustumCullRenderObjects(const RenderObjectContainer& renderObjects,
-                                                                   const Frustum& frustum,
-                                                                   std::pmr::memory_resource* arena)
+                                                         const Frustum& frustum,
+                                                         std::pmr::memory_resource* arena)
 {
     KBR_TRACY_FUNCTION();
 
