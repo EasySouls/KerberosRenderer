@@ -18,6 +18,7 @@ enum class ImporterType : uint8_t
     Standalone,
     Material,
     AIStateTree,
+    Prefab,
 };
 
 enum class SubAssetKind : uint8_t

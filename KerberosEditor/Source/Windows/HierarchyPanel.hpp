@@ -52,11 +52,20 @@ namespace Kerberos
 		/// opened in the dedicated AI editor window.
 		void SetOnOpenAIStateTree(const std::function<void(AssetHandle)>& callback);
 
+		/// Called when the selected entity should be written as an authored
+		/// prefab asset.
+		void SetOnSaveEntityAsPrefab(const std::function<void(Entity)>& callback);
+		/// Called when an authored prefab instance should overwrite its source.
+		void SetOnApplyEntityToPrefab(const std::function<void(Entity)>& callback);
+		/// Called when an authored prefab instance should be replaced by a fresh
+		/// copy of its source asset.
+		void SetOnRevertPrefabInstance(const std::function<void(Entity)>& callback);
+
 		void AddComponentPopup(Entity entity);
 
 	private:
 		void DrawEntityNode(const Entity& entity);
-		void DrawEntityNodeContextMenu(const Entity& entity, bool& entityDeleted) const;
+		void DrawEntityNodeContextMenu(const Entity& entity, bool& entityDeleted);
 		void DrawEntityNodeChildren(const Entity& entity);
 		void QueueEntityDeletion(const Entity& entity);
 
@@ -117,10 +126,23 @@ namespace Kerberos
 		};
 		UIComponentEditState m_UIEdit;
 
+		enum class PendingPrefabAction
+		{
+			None,
+			Save,
+			Apply,
+			Revert
+		};
+
 		std::vector<Entity> m_DeletionQueue;
+		PendingPrefabAction m_PendingPrefabAction = PendingPrefabAction::None;
+		UUID m_PendingPrefabEntity = UUID::Invalid();
 		std::function<void(Entity)> m_OnEntityDeleted;
 		std::function<void(Entity)> m_OnEntitySelected;
 		std::function<void(AssetHandle)> m_OnOpenAIStateTree;
+		std::function<void(Entity)> m_OnSaveEntityAsPrefab;
+		std::function<void(Entity)> m_OnApplyEntityToPrefab;
+		std::function<void(Entity)> m_OnRevertPrefabInstance;
 
 		UndoRedoManager* m_UndoRedo = nullptr;
 

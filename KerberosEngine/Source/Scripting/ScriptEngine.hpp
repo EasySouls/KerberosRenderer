@@ -94,6 +94,7 @@ namespace Kerberos
 		static void Init();
 		static void Shutdown();
 		static void ReloadAssembly();
+		static bool IsInitialized();
 
 		/// Configures the user's per-project C# assembly, builds it, and reloads.
 		/// Called when a project is opened or created. Pass an empty

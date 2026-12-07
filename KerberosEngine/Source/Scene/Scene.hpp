@@ -92,9 +92,9 @@ namespace Kerberos
 		 *
 		 * The returned entity is the synthetic instance root when
 		 * Prefab::RequiresInstanceRoot is true, otherwise it is the prefab's
-		 * root node. Its PrefabInstanceComponent records the prefab's handle
-		 * (which may be invalid for in-memory prefabs created outside the
-		 * asset manager).
+		 * root node. Authored prefabs use their saved root node directly. Its
+		 * PrefabInstanceComponent records the prefab's handle (which may be
+		 * invalid for in-memory prefabs created outside the asset manager).
 		 */
 		Entity InstantiatePrefab(const Ref<Prefab>& prefab, const std::string& rootName = std::string());
 

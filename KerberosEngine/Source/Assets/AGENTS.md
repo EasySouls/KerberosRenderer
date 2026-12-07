@@ -148,28 +148,49 @@ force-reimports the source; the runtime re-resolves clips after the reimport.
 Reordering glTF animations remaps `animation:<i>` keys, so keep clip names
 visible when authoring events. The editor's Animation Editor panel is the
 authoring UI for this metadata.
-Authored YAML prefabs may also carry per-entity script records
-(`PrefabScriptTemplate`: class name plus serialized field initializers).
-`PrefabSerializer` writes and reads those records, and
-`PrefabEntityTemplate::ToEntity` recreates the entity's `ScriptComponent` and
-field initializers, then reconciles them with the current script class so
-removed fields are dropped and new fields get defaults. Complex script fields
-(arrays, dictionaries, and user structs) persist their managed JSON as the
-existing `Data` string and are preserved as opaque data when the script class
-is unavailable. Native glTF prefabs
-remain script-free. Authored prefab entity records also carry an optional joint
-index, an optional skinned-mesh record with a prefab-local skeleton-entity
-reference, and an `Animator` record (skeleton-entity reference, clip handles,
-and an `AutoPlay` flag). `AnimatorComponentTemplate::AutoPlay` maps to
-`AnimatorComponent::PlayOnStart` and the initial `IsPlaying` state when the
-template is instantiated. `Scene::InstantiatePrefab` remaps the skeleton-entity
-UUIDs and joint UUIDs after creating the entities. When a scene is
-running, `Scene::InstantiatePrefab` creates script instances and runs
-`OnCreate` for scripted prefab entities immediately. Both the asset-handle
-and the loaded-`Ref<Prefab>` overload mark the returned instance root with a
+Authored prefabs are first-class `.kbrprefab` source assets. Schema version 2
+stores the complete entity subtree as scene-style records (`Entity`,
+`TagComponent`, `TransformComponent`, `HierarchyComponent`, scripts, and every
+other component `SceneSerializer` supports) under `Prefab.RootEntity` and
+`Entities`. `PrefabSerializer::SerializePrefabFromEntity` creates them from a
+scene subtree: it clears the root's external parent, strips all
+`PrefabInstanceComponent` markers (nested prefabs are flattened), and records
+the source prefab handle as `BasePrefab`. The corresponding
+`PrefabPipelineImporter` validates the document and copies it into the cache so
+editor and runtime loading use a registry `LibraryPath`. Legacy v1 prefabs keep
+the `PrefabEntityTemplate` path, and native glTF prefabs remain script-free and
+use their imported entity templates.
+`PrefabSerializer::BuildAuthoredInstance` parses the authored document,
+assigns fresh UUIDs to every entity, and remaps internal references before
+`Scene::InstantiatePrefab` deserializes it through `SceneSerializer`. Remapped
+references include hierarchy parent/children, skeleton joints, skinned-mesh and
+animator skeletons, ragdoll/socket skeletons, the grass interactor rigidbody,
+AI blackboard entity values, top-level `EntityRef` script fields, and entity
+references nested inside complex array/dictionary/struct script JSON (when the
+script class schema is available). References whose UUID is not part of the
+prefab are external and are preserved, so shared references such as player
+entities keep working; per-instance external references must be rebound by
+gameplay code after spawning. When the scene is running,
+`Scene::InstantiatePrefab` creates script instances and runs `OnCreate` for
+scripted prefab entities immediately. Both the asset-handle and the
+loaded-`Ref<Prefab>` overload mark the returned instance root with a
 `PrefabInstanceComponent` carrying the source handle (invalid for in-memory
 prefabs created outside the asset manager). At runtime that component is
 exposed to C# gameplay code.
+Authored prefab entity records may also carry per-entity script records
+(`PrefabScriptTemplate`: class name plus serialized field initializers).
+Complex script fields (arrays, dictionaries, and user structs) persist their
+managed JSON as the existing `Data` string and are preserved as opaque data
+when the script class is unavailable. Legacy authored prefabs still use
+`PrefabEntityTemplate::ToEntity`, which recreates the entity's
+`ScriptComponent` and field initializers and reconciles them with the current
+script class so removed fields are dropped and new fields get defaults. Legacy
+prefab entity records also carry an optional joint index, an optional
+skinned-mesh record with a prefab-local skeleton-entity reference, and an
+`Animator` record (skeleton-entity reference, clip handles, and an `AutoPlay`
+flag). `AnimatorComponentTemplate::AutoPlay` maps to
+`AnimatorComponent::PlayOnStart` and the initial `IsPlaying` state when the
+template is instantiated.
 The importer also emits one native material record per glTF material (named
 after the material, not just its index) and one `.ktx2` texture artifact per
 referenced image. Material records reference their textures by image index so
@@ -237,10 +258,18 @@ other. Generated artifacts live only in the cache, never in the source tree,
 so they are never rescanned as sources.
 
 `StandaloneAssetPipelineImporter` remains a lightweight adapter for the
-non-texture single-file sources (FBX/OBJ, audio, authored prefabs, animations,
-cubemaps): it supplies extension/type/build registration but emits no cache
-payload. Do not describe it as a full format converter; add a format-specific
-pipeline importer when a format gains cache conversion.
+non-texture single-file sources (FBX/OBJ, audio, animations, cubemaps): it
+supplies extension/type/build registration but emits no cache payload. Do not
+describe it as a full format converter; add a format-specific pipeline importer
+when a format gains cache conversion.
+
+`PrefabPipelineImporter` handles authored `.kbrprefab` sources. It validates
+the prefab document with `PrefabSerializer::ValidatePrefab` and copies the
+source YAML into the cache at the source-relative path, so `RuntimeAssetLoader`
+never reads the project source tree. Native glTF prefab artifacts are produced
+by `GLTFPipelineImporter` and never pass through this importer. A stale
+`ImporterType::Standalone` metadata entry migrates automatically because the
+build coordinator rebuilds when the importer type or version changes.
 
 `MaterialPipelineImporter` handles `.kbrmat` authored materials. It copies the
 YAML source into the cache at the source-relative path (for example
@@ -437,6 +466,11 @@ it needs assets of a particular type.
 The runtime loader supports textures, meshes, skinned meshes, materials,
 skeletons, animations, audio, cubemaps, and prefabs. Add loaders explicitly
 and preserve unsupported-asset errors until they exist.
+`RuntimeAssetLoader` recognizes native prefab payloads first, then loads
+authored `.kbrprefab` YAML through `PrefabSerializer`. Authored prefabs set
+`Prefab::Format == PrefabFormat::Authored` and keep the scene-style document in
+`Prefab::AuthoredYaml`; native imports set `PrefabFormat::Native` and keep using
+the local-index `Entities` templates.
 glTF imports emit native texture artifacts: each referenced image is
 imported as a `.ktx2` file under `Textures/` (via `KTX2Encoder`/`KtxConversion`)
 and registered as a `Texture2D` sub-asset keyed `texture:<imageIndex>`. Native
@@ -479,7 +513,11 @@ cmake --build --preset vs2026-debug
 
 For asset changes, validate initial source scanning and watcher add/modify/
 remove/rename behavior, metadata/registry persistence, extension normalization,
-and glTF sub-asset handle reuse. For bundled asset changes, run
+and glTF sub-asset handle reuse. For authored prefab changes, run
+`KerberosEngineTests --gtest_filter=*Prefab*` and confirm the v2 document
+round-trips, internal entity references remap per instance, external references
+are preserved, the pipeline importer copies the source into the cache, and
+`RuntimeAssetLoader` returns an authored prefab. For bundled asset changes, run
 `KerberosEngineTests --gtest_filter=BuiltinAssets.*` and confirm a project load
 regenerates missing artifacts and persists `SourceRoot: 1` registry entries.
 Keep this context file updated whenever the asset architecture or any of these

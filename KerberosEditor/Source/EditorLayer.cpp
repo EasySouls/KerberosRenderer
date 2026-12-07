@@ -6,6 +6,8 @@
 #include "Application.hpp"
 #include "AssetConstants.hpp"
 #include "Assets/AssetManager.hpp"
+#include "Assets/Prefab.hpp"
+#include "Assets/EditorAssetManager.hpp"
 #include "Profiling/Profilers.hpp"
 #include "Profiling/FrameMetrics.hpp"
 #include "Input/InputSystem.hpp"
@@ -14,10 +16,12 @@
 #include "Scene/Components/PhysicsComponents.hpp"
 #include "Scene/Components/AnimationComponents.hpp"
 #include "Serialization/SceneSerializer.hpp"
+#include "Serialization/PrefabSerializer.hpp"
 #include "Input/KeyCodes.hpp"
 #include "Renderer/Upscaling/UpscalerTypes.hpp"
 #include "Scripting/ScriptEngine.hpp"
 #include "Undo/InstantiatePrefabCommand.hpp"
+#include "Undo/RevertPrefabCommand.hpp"
 #include "Undo/SetComponentValueCommand.hpp"
 #include "Widgets/EditorIcons.hpp"
 #include "Automation/BenchmarkController.hpp"
@@ -31,6 +35,7 @@
 #include <imgui/imgui_internal.h>
 #include <ImGuizmo/src/ImGuizmo.h>
 
+#include <cctype>
 #include <limits>
 #include <ranges>
 #include <fstream>
@@ -52,6 +57,16 @@ namespace Kerberos
 				pos += to.size();
 			}
 			return input;
+		}
+
+		bool HasExtension(const std::filesystem::path& path, const std::string_view extension)
+		{
+			std::string found = path.extension().string();
+			std::ranges::transform(found, found.begin(), [](const unsigned char value)
+			{
+				return static_cast<char>(std::tolower(value));
+			});
+			return found == extension;
 		}
 
 		/// Creates the user's C# scripting project (<name>.csproj + starter script)
@@ -266,6 +281,21 @@ Thumbs.db
 		{
 			if (entity && m_AssetsPanel)
 				m_AssetsPanel->ClearSelection();
+		});
+
+		m_HierarchyPanel.SetOnSaveEntityAsPrefab([this](const Entity entity)
+		{
+			SaveEntityAsPrefab(entity);
+		});
+
+		m_HierarchyPanel.SetOnApplyEntityToPrefab([this](const Entity entity)
+		{
+			ApplyEntityToPrefab(entity);
+		});
+
+		m_HierarchyPanel.SetOnRevertPrefabInstance([this](const Entity entity)
+		{
+			RevertPrefabInstance(entity);
 		});
 	}
 
@@ -1060,6 +1090,213 @@ Thumbs.db
 		m_NotificationManager.AddNotification("Scene saved to " + filepath, Notification::Type::Info);
 
 		Project::SaveActive();
+	}
+
+	void EditorLayer::SaveEntityAsPrefab(Entity entity)
+	{
+		if (!entity || !m_ActiveScene)
+			return;
+
+		if (m_SceneState != SceneState::Edit)
+		{
+			m_NotificationManager.AddNotification(
+				"Prefabs can only be saved in Edit mode.", Notification::Type::Warning);
+			return;
+		}
+
+		const std::string filepathString = FileDialog::SaveFile(
+			"Kerberos Prefab (*.kbrprefab)\0*.kbrprefab\0", "kbrprefab");
+		if (filepathString.empty())
+			return;
+
+		std::filesystem::path filepath(filepathString);
+		if (!HasExtension(filepath, ".kbrprefab"))
+			filepath.replace_extension(".kbrprefab");
+
+		const Ref<EditorAssetManager> manager = Project::GetActive()->GetEditorAssetManager();
+		if (!manager)
+			return;
+
+		std::error_code ec;
+		const std::filesystem::path relative =
+			std::filesystem::relative(filepath, manager->GetAssetsRoot(), ec);
+		if (ec || relative.empty() || relative.is_absolute() || *relative.begin() == "..")
+		{
+			m_NotificationManager.AddNotification(
+				"Prefabs must be saved inside the project's Assets directory: " + filepath.string(),
+				Notification::Type::Error);
+			return;
+		}
+
+		const std::filesystem::path relativeToCache =
+			std::filesystem::relative(filepath, manager->GetCacheRoot(), ec);
+		if (!ec && !relativeToCache.empty() && !relativeToCache.is_absolute() &&
+			*relativeToCache.begin() != "..")
+		{
+			m_NotificationManager.AddNotification(
+				"Prefabs cannot be saved inside the asset cache directory: " + filepath.string(),
+				Notification::Type::Error);
+			return;
+		}
+
+		AssetHandle basePrefab = AssetHandle::Invalid();
+		if (entity.HasComponent<PrefabInstanceComponent>())
+			basePrefab = entity.GetComponent<PrefabInstanceComponent>().PrefabAsset;
+
+		/// Saving over the instance's own source should not record that source as
+		/// its base prefab.
+		if (basePrefab.IsValid() && AssetManager::IsAssetHandleValid(basePrefab))
+		{
+			const AssetMetadata& baseMetadata = manager->GetMetadata(basePrefab);
+			if (baseMetadata.SourceRoot == AssetSourceRoot::Project &&
+				baseMetadata.Filepath.lexically_normal() == relative.lexically_normal())
+			{
+				basePrefab = AssetHandle::Invalid();
+			}
+		}
+
+		if (!PrefabSerializer::SerializePrefabFromEntity(m_ActiveScene, entity, filepath,
+				filepath.stem().string(), basePrefab))
+		{
+			m_NotificationManager.AddNotification(
+				"Failed to write prefab: " + filepath.string(), Notification::Type::Error);
+			return;
+		}
+
+		/// The source was just written, so always force a rebuild. ImportAsset
+		/// can take its fast path when the path is already registered.
+		const AssetHandle handle = manager->ReimportAsset(filepath);
+		if (!handle.IsValid())
+		{
+			m_NotificationManager.AddNotification(
+				"Failed to import prefab: " + filepath.string(), Notification::Type::Error);
+			return;
+		}
+
+		if (entity.HasComponent<PrefabInstanceComponent>())
+			entity.GetComponent<PrefabInstanceComponent>().PrefabAsset = handle;
+		else
+			entity.AddComponent<PrefabInstanceComponent>(PrefabInstanceComponent{ handle });
+
+		if (m_AssetsPanel)
+			m_AssetsPanel->RequestRefresh();
+
+		m_NotificationManager.AddNotification(
+			"Prefab saved to " + filepath.string(), Notification::Type::Info);
+	}
+
+	void EditorLayer::ApplyEntityToPrefab(Entity entity)
+	{
+		if (!entity || !m_ActiveScene)
+			return;
+
+		if (m_SceneState != SceneState::Edit)
+		{
+			m_NotificationManager.AddNotification(
+				"Prefabs can only be updated in Edit mode.", Notification::Type::Warning);
+			return;
+		}
+
+		if (!entity.HasComponent<PrefabInstanceComponent>())
+		{
+			m_NotificationManager.AddNotification(
+				"Select a prefab instance to apply changes.", Notification::Type::Warning);
+			return;
+		}
+
+		const AssetHandle handle = entity.GetComponent<PrefabInstanceComponent>().PrefabAsset;
+		if (!handle.IsValid() || !AssetManager::IsAssetHandleValid(handle) ||
+			AssetManager::GetAssetType(handle) != AssetType::Prefab)
+		{
+			m_NotificationManager.AddNotification(
+				"Selected entity has no valid prefab source.", Notification::Type::Error);
+			return;
+		}
+
+		const Ref<EditorAssetManager> manager = Project::GetActive()->GetEditorAssetManager();
+		if (!manager)
+			return;
+
+		const AssetMetadata& metadata = manager->GetMetadata(handle);
+		if (metadata.SourceRoot != AssetSourceRoot::Project ||
+			!HasExtension(metadata.Filepath, ".kbrprefab"))
+		{
+			m_NotificationManager.AddNotification(
+				"Only authored prefabs can be updated. Imported model prefabs are read-only.",
+				Notification::Type::Warning);
+			return;
+		}
+
+		const std::filesystem::path sourcePath = manager->GetAssetsRoot() / metadata.Filepath;
+		if (!std::filesystem::exists(sourcePath))
+		{
+			m_NotificationManager.AddNotification(
+				"Prefab source does not exist: " + sourcePath.string(), Notification::Type::Error);
+			return;
+		}
+
+		AssetHandle basePrefab = AssetHandle::Invalid();
+		if (const Ref<Prefab> prefab = AssetManager::GetAsset<Prefab>(handle))
+			basePrefab = prefab->BasePrefab;
+
+		if (!PrefabSerializer::SerializePrefabFromEntity(m_ActiveScene, entity, sourcePath,
+				metadata.Filepath.stem().string(), basePrefab))
+		{
+			m_NotificationManager.AddNotification(
+				"Failed to update prefab: " + sourcePath.string(), Notification::Type::Error);
+			return;
+		}
+
+		const AssetHandle updatedHandle = manager->ReimportAsset(sourcePath);
+		if (!updatedHandle.IsValid())
+		{
+			m_NotificationManager.AddNotification(
+				"Failed to reimport updated prefab: " + sourcePath.string(), Notification::Type::Error);
+			return;
+		}
+
+		if (updatedHandle != handle && entity.HasComponent<PrefabInstanceComponent>())
+			entity.GetComponent<PrefabInstanceComponent>().PrefabAsset = updatedHandle;
+
+		if (m_AssetsPanel)
+			m_AssetsPanel->RequestRefresh();
+
+		m_NotificationManager.AddNotification(
+			"Prefab updated: " + sourcePath.string(), Notification::Type::Info);
+	}
+
+	void EditorLayer::RevertPrefabInstance(Entity entity)
+	{
+		if (!entity || !m_ActiveScene)
+			return;
+
+		if (m_SceneState != SceneState::Edit)
+		{
+			m_NotificationManager.AddNotification(
+				"Prefabs can only be reverted in Edit mode.", Notification::Type::Warning);
+			return;
+		}
+
+		if (!entity.HasComponent<PrefabInstanceComponent>())
+			return;
+
+		const AssetHandle handle = entity.GetComponent<PrefabInstanceComponent>().PrefabAsset;
+		if (!handle.IsValid() || !AssetManager::IsAssetHandleValid(handle) ||
+			AssetManager::GetAssetType(handle) != AssetType::Prefab)
+		{
+			m_NotificationManager.AddNotification(
+				"Selected entity has no valid prefab source.", Notification::Type::Error);
+			return;
+		}
+
+		m_UndoRedo.Execute(std::make_unique<RevertPrefabCommand>(m_ActiveScene, handle, entity));
+		RefreshSelectionAfterHistoryChange();
+
+		if (m_HoveredEntity)
+			ResetHoveredEntity();
+
+		m_NotificationManager.AddNotification(
+			"Reverted prefab instance to its source asset.", Notification::Type::Info);
 	}
 
 	void EditorLayer::LoadScene()

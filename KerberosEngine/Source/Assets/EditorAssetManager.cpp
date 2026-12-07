@@ -8,6 +8,7 @@
 #include "Assets/Importers/TexturePipelineImporter.hpp"
 #include "Assets/Importers/MaterialPipelineImporter.hpp"
 #include "Assets/Importers/AIStateTreePipelineImporter.hpp"
+#include "Assets/Importers/PrefabPipelineImporter.hpp"
 #include "AI/AIStateTreeRegistry.hpp"
 #include "Importers/GLTFPipelineImporter.hpp"
 #include "Assets/Formats/NativeAssetSerializer.hpp"
@@ -143,9 +144,10 @@ namespace Kerberos
 		m_ImporterRegistry.Register(CreateRef<TexturePipelineImporter>());
 		m_ImporterRegistry.Register(CreateRef<MaterialPipelineImporter>());
 		m_ImporterRegistry.Register(CreateRef<AIStateTreePipelineImporter>());
+		m_ImporterRegistry.Register(CreateRef<PrefabPipelineImporter>());
 		for (const auto& [extension, type] : sourceAssetExtensionMap)
 		{
-			if (extension == ".gltf" || extension == ".glb")
+			if (extension == ".gltf" || extension == ".glb" || extension == ".kbrprefab")
 				continue;
             // Skip every type which has it's own importer
 			if (type == AssetType::Texture2D || type == AssetType::Material || type == AssetType::AIStateTree)

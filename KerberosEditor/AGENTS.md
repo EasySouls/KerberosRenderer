@@ -371,8 +371,8 @@ gated on `IsRayTracingSupported`, matching the editor's disabled controls.
 `EditorLayer` owns the `UndoRedoManager` (`KerberosEditor/Source/Undo`) and
 hands it to `HierarchyPanel`. Commands are polymorphic `ICommand`
 implementations: `CreateEntityCommand`, `DestroyEntityCommand`,
-`DuplicateEntityCommand`, `InstantiatePrefabCommand`, and
-`SetComponentValueCommand<T>`. `UndoRedoManager::Execute` runs then records a
+`DuplicateEntityCommand`, `InstantiatePrefabCommand`, `RevertPrefabCommand`,
+and `SetComponentValueCommand<T>`. `UndoRedoManager::Execute` runs then records a
 command, while `Record` records an edit an ImGui widget already applied. The
 undo and redo stacks are bounded `std::vector<std::unique_ptr<ICommand>>`
 containers, and any new edit clears the redo stack. `CanMerge`/`Merge` remain
@@ -526,6 +526,24 @@ the scene level. `Scene::InstantiatePrefab` also has a
 `const Ref<Prefab>&` overload for engine code and tests that already hold the
 loaded asset. New prefab callbacks are appended to the positional
 `NativeCallbackTable` on both sides together.
+
+Authored prefabs are created and edited from the hierarchy. The entity context
+menu exposes `Save as Prefab...`, plus `Apply to Prefab` and `Revert Prefab` for
+entities carrying `PrefabInstanceComponent`. Actions are queued through
+`HierarchyPanel::PendingPrefabAction` and run after the hierarchy ImGui frame so
+they cannot invalidate the node iteration; `EditorLayer` implements the file
+dialog, `PrefabSerializer::SerializePrefabFromEntity`, asset import/reimport,
+asset-browser refresh, and notifications. `Save as Prefab...` writes a v2
+authored document, imports it through the prefab pipeline, and links the source
+entity to the new handle. `Apply to Prefab` only accepts project-authored
+`.kbrprefab` sources (native glTF prefabs are read-only) and force-reimports the
+source. `Revert Prefab` runs `RevertPrefabCommand`: it snapshots the old subtree,
+destroys the current instance, and instantiates a fresh copy under the same
+parent, preserving the instance's local translation and rotation while
+restoring the prefab's authored scale and components. The command restores the
+old subtree on undo/redo. Imported glTF prefabs remain generated read-only
+assets; variations are separate authored prefabs that reference the same
+mesh/material/animation sub-assets.
 
 Play mode focuses the Viewport automatically (`EditorLayer` requests focus on
 `OnScenePlay`). Pause is split into two independent states:
@@ -765,6 +783,15 @@ cmake --build --preset vs2026-debug
 For editor changes, validate startup/project load, scene open/save, panel
 navigation, selection/entity deletion, viewport resize, ImGui stack balance,
 drag/drop payloads, asset watcher updates, and runtime/editor transitions.
+For authored prefab changes, validate `Save as Prefab...` from an imported
+model instance and from a plain scene subtree, the asset browser showing the
+new `.kbrprefab` as Ready, dragging/spawning it from the asset browser and via
+`PrefabRef`/`Entity.Instantiate`, editing the instance then `Apply to Prefab`
+followed by a fresh spawn showing the changes, `Revert Prefab` restoring the
+authored transform/components while keeping the instance's parent and local
+translation/rotation, and that material/scale/script/grass/audio/AI/UI fields
+survive the round-trip. Also confirm external entity references remain external
+and internal references point inside each spawned instance.
 For AI editor changes, run
 `.\out\build\vs2026\Tests\Debug\KerberosEditorModelTests.exe` and manually validate:
 opening a `.kbrai` through `View > AI Editor` and the asset browser, opening a

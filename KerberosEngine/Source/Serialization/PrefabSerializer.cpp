@@ -1,11 +1,21 @@
 #include "PrefabSerializer.hpp"
-#include "Profiling/Profilers.hpp"
-#include "Serialization/ScriptFieldSerializer.hpp"
-#include "Scripting/ScriptUtils.hpp"
 
+#include "Profiling/Profilers.hpp"
+#include "Scene/Entity.hpp"
+#include "Scene/Scene.hpp"
+#include "Scripting/ScriptEngine.hpp"
+#include "Scripting/ScriptFieldValue.hpp"
+#include "Scripting/ScriptUtils.hpp"
+#include "Serialization/SceneSerializer.hpp"
+#include "Serialization/ScriptFieldSerializer.hpp"
+
+#include <glm/glm.hpp>
 #include <yaml-cpp/yaml.h>
+
 #include <fstream>
+#include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 import Kerberos;
 
@@ -13,6 +23,8 @@ namespace Kerberos
 {
 	namespace
 	{
+		constexpr uint32_t AuthoredPrefabVersion = 2;
+
 		void ReadVec3(const YAML::Node& node, glm::vec3& value)
 		{
 			if (!node) return;
@@ -23,6 +35,226 @@ namespace Kerberos
 		void WriteHandle(YAML::Emitter& out, const char* key, const AssetHandle handle)
 		{
 			out << YAML::Key << key << YAML::Value << static_cast<uint64_t>(handle);
+		}
+
+		uint64_t ReadU64(const YAML::Node& node, const uint64_t fallback = 0)
+		{
+			return node && node.IsScalar() ? node.as<uint64_t>(fallback) : fallback;
+		}
+
+		bool IsAuthoredDocument(const YAML::Node& root)
+		{
+			if (!root["Prefab"])
+				return false;
+
+			const YAML::Node prefab = root["Prefab"];
+			return prefab["Version"] && prefab["Version"].as<uint32_t>(1) >= AuthoredPrefabVersion;
+		}
+
+		void RemapU64IfInternal(YAML::Node node, const std::unordered_map<uint64_t, uint64_t>& remap)
+		{
+			if (!node || !node.IsScalar())
+				return;
+
+			const uint64_t value = node.as<uint64_t>(0);
+			if (const auto it = remap.find(value); it != remap.end())
+				node = it->second;
+		}
+
+		void RemapU64SequenceIfInternal(YAML::Node sequence,
+			const std::unordered_map<uint64_t, uint64_t>& remap)
+		{
+			if (!sequence || !sequence.IsSequence())
+				return;
+
+			for (const auto element : sequence)
+				RemapU64IfInternal(static_cast<YAML::Node>(element), remap);
+		}
+
+		void RemapEntityHierarchy(YAML::Node entity, const bool isRoot,
+			const std::unordered_map<uint64_t, uint64_t>& remap)
+		{
+			YAML::Node hierarchy = entity["HierarchyComponent"];
+			if (!hierarchy)
+				return;
+
+			if (isRoot)
+			{
+				hierarchy["Parent"] = 0;
+			}
+			else
+			{
+				const uint64_t parent = ReadU64(hierarchy["Parent"]);
+				if (const auto it = remap.find(parent); it != remap.end())
+					hierarchy["Parent"] = it->second;
+			}
+
+			YAML::Node children = hierarchy["Children"];
+			if (!children || !children.IsSequence())
+				return;
+
+			YAML::Node remappedChildren(YAML::NodeType::Sequence);
+			for (auto child : children)
+			{
+				const uint64_t childID = ReadU64(child);
+				if (const auto it = remap.find(childID); it != remap.end())
+					remappedChildren.push_back(it->second);
+			}
+
+			hierarchy["Children"] = remappedChildren;
+		}
+
+		void RemapScriptValue(ScriptValue& value, const ScriptTypeInfo& type,
+			const std::unordered_map<uint64_t, uint64_t>& remap)
+		{
+			switch (type.Type)
+			{
+			case ScriptFieldType::EntityRef:
+				if (const auto it = remap.find(value.UIntValue); it != remap.end())
+					value.UIntValue = it->second;
+				break;
+			case ScriptFieldType::Array:
+				if (type.Element)
+				{
+					for (ScriptValue& element : value.Elements)
+						RemapScriptValue(element, *type.Element, remap);
+				}
+				break;
+			case ScriptFieldType::Dictionary:
+				if (type.Key)
+				{
+					for (ScriptValue& key : value.Keys)
+						RemapScriptValue(key, *type.Key, remap);
+				}
+				if (type.Value)
+				{
+					for (ScriptValue& entry : value.Values)
+						RemapScriptValue(entry, *type.Value, remap);
+				}
+				break;
+			case ScriptFieldType::Struct:
+				for (size_t i = 0; i < value.MemberValues.size() && i < type.Members.size(); ++i)
+				{
+					if (type.Members[i].second)
+						RemapScriptValue(value.MemberValues[i], *type.Members[i].second, remap);
+				}
+				break;
+			default:
+				break;
+			}
+		}
+
+		void RemapComplexScriptField(YAML::Node fieldNode, const std::string& className,
+			const std::unordered_map<uint64_t, uint64_t>& remap)
+		{
+			if (!ScriptEngine::IsInitialized())
+				return;
+
+			const std::string fieldName = fieldNode["Name"]
+				? fieldNode["Name"].as<std::string>("") : std::string{};
+			if (fieldName.empty())
+				return;
+
+			const auto& classes = ScriptEngine::GetEntityClasses();
+			const auto classIt = classes.find(className);
+			if (classIt == classes.end() || !classIt->second)
+				return;
+
+			const auto& fields = classIt->second->GetSerializedFields();
+			const auto fieldIt = fields.find(fieldName);
+			if (fieldIt == fields.end() || !fieldIt->second.TypeInfo)
+				return;
+
+			YAML::Node data = fieldNode["Data"];
+			if (!data || !data.IsScalar())
+				return;
+
+			ScriptValue value;
+			if (!ScriptFieldValue::ParseValue(data.as<std::string>(), *fieldIt->second.TypeInfo, value))
+				return;
+
+			RemapScriptValue(value, *fieldIt->second.TypeInfo, remap);
+			fieldNode["Data"] = ScriptFieldValue::WriteValueJson(value, *fieldIt->second.TypeInfo);
+		}
+
+		void RemapScriptComponent(YAML::Node entity,
+			const std::unordered_map<uint64_t, uint64_t>& remap)
+		{
+			YAML::Node scriptComponent = entity["ScriptComponent"];
+			if (!scriptComponent)
+				return;
+
+			YAML::Node scripts = scriptComponent["Scripts"];
+			if (!scripts || !scripts.IsSequence())
+				return;
+
+			for (auto script : scripts)
+			{
+				const std::string className = script["ClassName"]
+					? script["ClassName"].as<std::string>("") : std::string{};
+
+				YAML::Node scriptFields = script["ScriptFields"];
+				if (!scriptFields || !scriptFields.IsSequence())
+					continue;
+
+				for (auto field : scriptFields)
+				{
+					const std::string type = field["Type"]
+						? field["Type"].as<std::string>("") : std::string{};
+
+					if (type == "EntityRef")
+					{
+						RemapU64IfInternal(field["Data"], remap);
+					}
+					else if (type == "Array" || type == "Dictionary" || type == "Struct")
+					{
+						RemapComplexScriptField(field, className, remap);
+					}
+				}
+			}
+		}
+
+		void RemapEntityReferences(YAML::Node entity, const bool isRoot,
+			const std::unordered_map<uint64_t, uint64_t>& remap)
+		{
+			RemapEntityHierarchy(entity, isRoot, remap);
+
+			if (YAML::Node skinnedMesh = entity["SkinnedMeshComponent"])
+				RemapU64IfInternal(skinnedMesh["SkeletonEntity"], remap);
+			if (YAML::Node animator = entity["AnimatorComponent"])
+				RemapU64IfInternal(animator["SkeletonEntity"], remap);
+			if (YAML::Node ragdoll = entity["RagdollComponent"])
+				RemapU64IfInternal(ragdoll["SkeletonEntity"], remap);
+			if (YAML::Node socket = entity["SocketComponent"])
+				RemapU64IfInternal(socket["SkeletonEntity"], remap);
+			if (YAML::Node interactor = entity["GrassInteractorComponent"])
+				RemapU64IfInternal(interactor["RigidbodyEntity"], remap);
+			if (YAML::Node skeleton = entity["SkeletonComponent"])
+				RemapU64SequenceIfInternal(skeleton["JointEntities"], remap);
+
+			if (YAML::Node blackboard = entity["AIBlackboardComponent"])
+			{
+				YAML::Node values = blackboard["Values"];
+				if (values && values.IsSequence())
+				{
+					for (auto entry : values)
+					{
+						if (entry["Type"] && entry["Type"].as<std::string>("") == "Entity")
+							RemapU64IfInternal(entry["Value"], remap);
+					}
+				}
+			}
+
+			RemapScriptComponent(entity, remap);
+		}
+
+		void StripPrefabInstanceComponents(YAML::Node entitiesNode)
+		{
+			for (auto entity : entitiesNode)
+			{
+				if (entity["PrefabInstanceComponent"])
+					entity.remove("PrefabInstanceComponent");
+			}
 		}
 	}
 
@@ -143,6 +375,234 @@ namespace Kerberos
 		return true;
 	}
 
+	bool PrefabSerializer::SerializePrefabFromEntity(const Ref<Scene>& scene, const Entity& entity,
+		const std::filesystem::path& filepath, const std::string& name, const AssetHandle basePrefab)
+	{
+		KBR_TRACY_FUNCTION();
+
+		if (!scene || !entity)
+			return false;
+
+		const std::string subtree = SceneSerializer::SerializeEntitySubtree(scene, entity);
+		if (subtree.empty())
+			return false;
+
+		YAML::Node blob;
+		try
+		{
+			blob = YAML::Load(subtree);
+		}
+		catch (const YAML::Exception& e)
+		{
+			Log::CoreError("Failed to serialize prefab '{}': {}", filepath.string(), e.what());
+			return false;
+		}
+
+		if (!blob["Root"] || !blob["Entities"])
+			return false;
+
+		const uint64_t rootID = ReadU64(blob["Root"]);
+		YAML::Node entities = blob["Entities"];
+
+		StripPrefabInstanceComponents(entities);
+
+		for (auto entityNode : entities)
+		{
+			if (ReadU64(entityNode["Entity"]) != rootID)
+				continue;
+
+			if (YAML::Node hierarchy = entityNode["HierarchyComponent"])
+				hierarchy["Parent"] = 0;
+		}
+
+		YAML::Node document(YAML::NodeType::Map);
+		YAML::Node header(YAML::NodeType::Map);
+		header["Version"] = AuthoredPrefabVersion;
+		header["Name"] = name.empty() ? filepath.stem().string() : name;
+		header["RootEntity"] = rootID;
+		if (basePrefab.IsValid())
+			header["BasePrefab"] = static_cast<uint64_t>(basePrefab);
+
+		document["Prefab"] = header;
+		document["Entities"] = entities;
+
+		YAML::Emitter out;
+		out << document;
+
+		std::error_code ec;
+		if (!filepath.parent_path().empty())
+			std::filesystem::create_directories(filepath.parent_path(), ec);
+
+		std::ofstream file(filepath);
+		if (!file)
+			return false;
+
+		file << out.c_str();
+		return true;
+	}
+
+	bool PrefabSerializer::ValidatePrefab(const std::filesystem::path& filepath, std::string* error)
+	{
+		YAML::Node root;
+		try
+		{
+			root = YAML::LoadFile(filepath.string());
+		}
+		catch (const YAML::Exception& e)
+		{
+			if (error)
+				*error = e.what();
+			return false;
+		}
+
+		if (!root["Prefab"] || !root["Entities"] || !root["Entities"].IsSequence())
+		{
+			if (error)
+				*error = "Prefab document is missing the Prefab or Entities section.";
+			return false;
+		}
+
+		if (!IsAuthoredDocument(root))
+			return true;
+
+		const uint64_t rootID = ReadU64(root["Prefab"]["RootEntity"]);
+		if (rootID == 0)
+		{
+			if (error)
+				*error = "Authored prefab is missing RootEntity.";
+			return false;
+		}
+
+		std::unordered_set<uint64_t> ids;
+		for (const auto& entity : root["Entities"])
+		{
+			const uint64_t id = ReadU64(entity["Entity"]);
+			if (id == 0)
+			{
+				if (error)
+					*error = "Authored prefab contains an entity without a UUID.";
+				return false;
+			}
+			if (!ids.insert(id).second)
+			{
+				if (error)
+					*error = "Authored prefab contains duplicate entity UUIDs.";
+				return false;
+			}
+		}
+
+		if (!ids.contains(rootID))
+		{
+			if (error)
+				*error = "Authored prefab RootEntity does not exist in Entities.";
+			return false;
+		}
+
+		for (const auto& entity : root["Entities"])
+		{
+			YAML::Node hierarchy = entity["HierarchyComponent"];
+			if (!hierarchy)
+				continue;
+
+			const uint64_t parent = ReadU64(hierarchy["Parent"]);
+			if (parent != 0 && !ids.contains(parent))
+			{
+				if (error)
+					*error = "Authored prefab has a hierarchy parent outside the prefab.";
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool PrefabSerializer::BuildAuthoredInstance(const Prefab& prefab, std::string& outSubtree,
+		UUID& outRootID, std::string* error)
+	{
+		if (prefab.AuthoredYaml.empty())
+		{
+			if (error)
+				*error = "Prefab has no authored data.";
+			return false;
+		}
+
+		YAML::Node document;
+		try
+		{
+			document = YAML::Load(prefab.AuthoredYaml);
+		}
+		catch (const YAML::Exception& e)
+		{
+			if (error)
+				*error = e.what();
+			return false;
+		}
+
+		YAML::Node entities = document["Entities"];
+		if (!entities || !entities.IsSequence())
+		{
+			if (error)
+				*error = "Authored prefab has no Entities sequence.";
+			return false;
+		}
+
+		const uint64_t sourceRootID = ReadU64(document["Prefab"]["RootEntity"]);
+		if (sourceRootID == 0)
+		{
+			if (error)
+				*error = "Authored prefab is missing RootEntity.";
+			return false;
+		}
+
+		std::unordered_map<uint64_t, uint64_t> remap;
+		remap.reserve(entities.size());
+		std::unordered_set<uint64_t> used;
+		for (const auto& entity : entities)
+		{
+			const uint64_t oldID = ReadU64(entity["Entity"]);
+			if (oldID == 0)
+				continue;
+
+			uint64_t newID = 0;
+			do
+			{
+				newID = static_cast<uint64_t>(UUID());
+			} while (newID == 0 || used.contains(newID));
+
+			used.insert(newID);
+			remap[oldID] = newID;
+		}
+
+		const auto rootIt = remap.find(sourceRootID);
+		if (rootIt == remap.end())
+		{
+			if (error)
+				*error = "Authored prefab RootEntity does not exist in Entities.";
+			return false;
+		}
+
+		for (auto entity : entities)
+		{
+			const uint64_t oldID = ReadU64(entity["Entity"]);
+			const auto it = remap.find(oldID);
+			if (it == remap.end())
+				continue;
+
+			entity["Entity"] = it->second;
+			RemapEntityReferences(entity, oldID == sourceRootID, remap);
+		}
+
+		YAML::Node instance(YAML::NodeType::Map);
+		instance["Root"] = rootIt->second;
+		instance["Entities"] = entities;
+
+		YAML::Emitter out;
+		out << instance;
+		outSubtree = out.c_str();
+		outRootID = UUID(rootIt->second);
+		return true;
+	}
+
 	Ref<Prefab> PrefabSerializer::DeserializePrefab(const std::filesystem::path& filepath)
 	{
 		KBR_TRACY_FUNCTION();
@@ -171,6 +631,21 @@ namespace Kerberos
 		auto prefab = CreateRef<Prefab>();
 		const auto meta = root["Prefab"];
 
+		if (IsAuthoredDocument(root))
+		{
+			prefab->Format = PrefabFormat::Authored;
+			prefab->Name = meta["Name"].as<std::string>(filepath.stem().string());
+			prefab->RootEntityID = UUID(ReadU64(meta["RootEntity"]));
+			prefab->BasePrefab = AssetHandle(ReadU64(meta["BasePrefab"]));
+			prefab->RequiresInstanceRoot = false;
+
+			YAML::Emitter out;
+			out << root;
+			prefab->AuthoredYaml = out.c_str();
+			return prefab;
+		}
+
+		prefab->Format = PrefabFormat::Native;
 		prefab->Name = meta["Name"].as<std::string>("Untitled Prefab");
 		prefab->RootLocalIndex = meta["RootLocalIndex"].as<PrefabLocalIndex>(InvalidPrefabLocalIndex);
 		prefab->RootEntityID = UUID(meta["RootEntityID"].as<uint64_t>(0));

@@ -310,6 +310,8 @@ static void SerializeEntity(YAML::Emitter& out, const Entity entity)
         const AssetHandle materialHandle =
             staticMesh.MeshMaterial ? staticMesh.MeshMaterial->GetHandle() : UUID::Invalid();
         out << YAML::Key << "Material" << YAML::Value << materialHandle;
+        out << YAML::Key << "Visible" << YAML::Value << staticMesh.Visible;
+        out << YAML::Key << "CastShadows" << YAML::Value << staticMesh.CastShadows;
         out << YAML::EndMap;
     }
 
@@ -910,6 +912,9 @@ Entity SceneSerializer::DeserializeEntity(const Ref<Scene>& scene, const YAML::N
             Log::CoreWarn("AssetHandle for mesh is invalid, using default cube mesh.");
             staticMesh.StaticMesh = AssetManager::GetDefaultCubeMesh();
         }
+
+        staticMesh.Visible = staticMeshComponent["Visible"].as<bool>(true);
+        staticMesh.CastShadows = staticMeshComponent["CastShadows"].as<bool>(true);
     }
 
     if (auto modelComponent = node["ModelComponent"]) {

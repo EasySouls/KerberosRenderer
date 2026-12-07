@@ -71,6 +71,11 @@ namespace Kerberos
 		void SaveScene();
 		void SaveSceneAs();
 
+		void SaveEntityAsPrefab(Entity entity);
+		void ApplyEntityToPrefab(Entity entity);
+		void RevertPrefabInstance(Entity entity);
+
+
 		/**
 		 * Opens the file system dialog to select a scene file to open.
 		 */

@@ -14,12 +14,15 @@
 #include "Assets/Prefab.hpp"
 #include "Renderer/Renderer.hpp"
 #include "Scripting/ScriptEngine.hpp"
+#include "Serialization/PrefabSerializer.hpp"
+#include "Serialization/SceneSerializer.hpp"
 #include "Physics/Jolt/Utils.hpp"
 #include "Profiling/Profilers.hpp"
 
 #include <glm/gtx/matrix_decompose.hpp>
 
 #include <cmath>
+#include <exception>
 #include <utility>
 
 
@@ -401,10 +404,77 @@ Entity Scene::InstantiatePrefab(const Ref<Prefab>& prefab, const AssetHandle pre
 {
 	KBR_TRACY_FUNCTION();
 
+	const std::string resolvedRootName = rootName.empty() ? prefab->GetName() : rootName;
+
+	if (prefab->Format == PrefabFormat::Authored || !prefab->AuthoredYaml.empty())
+	{
+		std::string subtree;
+		UUID rootID = UUID::Invalid();
+		std::string error;
+		if (!PrefabSerializer::BuildAuthoredInstance(*prefab, subtree, rootID, &error))
+		{
+			Log::CoreError("Failed to build authored prefab instance '{}': {}",
+				prefab->GetName(), error);
+			return {};
+		}
+
+		/// Deserialization only needs a non-owning scene handle for this call.
+		const Ref<Scene> sceneRef(this, [](Scene*) {});
+		Entity instanceRoot;
+		try
+		{
+			instanceRoot = SceneSerializer::DeserializeEntitySubtree(sceneRef, subtree);
+		}
+		catch (const std::exception& e)
+		{
+			Log::CoreError("Failed to instantiate authored prefab '{}': {}",
+				prefab->GetName(), e.what());
+			return {};
+		}
+
+		if (!instanceRoot)
+		{
+			Log::CoreError("Failed to instantiate authored prefab '{}'.", prefab->GetName());
+			return {};
+		}
+
+		/// Authored prefabs keep the root name they were saved with unless the
+		/// caller explicitly requests a different instance name.
+		if (!rootName.empty())
+			instanceRoot.GetComponent<TagComponent>().Tag = rootName;
+
+		if (instanceRoot.HasComponent<PrefabInstanceComponent>())
+			instanceRoot.GetComponent<PrefabInstanceComponent>().PrefabAsset = prefabHandle;
+		else
+			instanceRoot.AddComponent<PrefabInstanceComponent>(PrefabInstanceComponent{ prefabHandle });
+
+		MarkAllTransformsDirty();
+
+		if (m_IsRunning)
+		{
+			std::vector<Entity> pendingScripts;
+			std::vector<Entity> stack{ instanceRoot };
+			while (!stack.empty())
+			{
+				const Entity current = stack.back();
+				stack.pop_back();
+
+				if (current.HasComponent<ScriptComponent>())
+					pendingScripts.push_back(current);
+
+				for (const Entity child : GetChildren(current))
+					stack.push_back(child);
+			}
+
+			for (const Entity scripted : pendingScripts)
+				ScriptEngine::OnCreateEntity(scripted);
+		}
+
+		return instanceRoot;
+	}
+
 	std::unordered_map<PrefabLocalIndex, Entity> entityMapping;
 	std::unordered_map<UUID, PrefabLocalIndex> legacyIndices;
-
-	const std::string resolvedRootName = rootName.empty() ? prefab->GetName() : rootName;
 
 	for (PrefabLocalIndex i = 0; i < prefab->Entities.size(); ++i)
 	{

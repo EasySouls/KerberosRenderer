@@ -247,6 +247,7 @@ Ref<Prefab> LoadNativePrefab(const AssetHandle handle, const AssetMetadata& meta
 		return nullptr;
 
 	auto prefab = CreateRef<Prefab>();
+	prefab->Format = PrefabFormat::Native;
 	prefab->Name = path.stem().string();
 	prefab->RootLocalIndex = InvalidPrefabLocalIndex;
 	prefab->RequiresInstanceRoot = true;

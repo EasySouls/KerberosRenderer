@@ -335,6 +335,11 @@ namespace Kerberos
 		);
 	}
 
+	bool ScriptEngine::IsInitialized()
+	{
+		return s_ScriptData != nullptr;
+	}
+
 	void ScriptEngine::Shutdown()
 	{
 		ShutdownDotNet();

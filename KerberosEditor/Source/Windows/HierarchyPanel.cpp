@@ -478,6 +478,34 @@ void HierarchyPanel::OnImGuiRender()
     }
     m_DeletionQueue.clear();
 
+    if (m_PendingPrefabAction != PendingPrefabAction::None && m_PendingPrefabEntity.IsValid())
+    {
+        const Entity entity = m_Context ? m_Context->TryGetEntityByUUID(m_PendingPrefabEntity) : Entity{};
+        if (entity)
+        {
+            switch (m_PendingPrefabAction)
+            {
+            case PendingPrefabAction::Save:
+                if (m_OnSaveEntityAsPrefab)
+                    m_OnSaveEntityAsPrefab(entity);
+                break;
+            case PendingPrefabAction::Apply:
+                if (m_OnApplyEntityToPrefab)
+                    m_OnApplyEntityToPrefab(entity);
+                break;
+            case PendingPrefabAction::Revert:
+                if (m_OnRevertPrefabInstance)
+                    m_OnRevertPrefabInstance(entity);
+                break;
+            case PendingPrefabAction::None:
+                break;
+            }
+        }
+
+        m_PendingPrefabAction = PendingPrefabAction::None;
+        m_PendingPrefabEntity = UUID::Invalid();
+    }
+
     m_NotificationManager.RenderNotifications();
 }
 
@@ -513,6 +541,21 @@ void HierarchyPanel::SetOnEntitySelected(const std::function<void(Entity)>& call
 void HierarchyPanel::SetOnOpenAIStateTree(const std::function<void(AssetHandle)>& callback)
 {
     m_OnOpenAIStateTree = callback;
+}
+
+void HierarchyPanel::SetOnSaveEntityAsPrefab(const std::function<void(Entity)>& callback)
+{
+    m_OnSaveEntityAsPrefab = callback;
+}
+
+void HierarchyPanel::SetOnApplyEntityToPrefab(const std::function<void(Entity)>& callback)
+{
+    m_OnApplyEntityToPrefab = callback;
+}
+
+void HierarchyPanel::SetOnRevertPrefabInstance(const std::function<void(Entity)>& callback)
+{
+    m_OnRevertPrefabInstance = callback;
 }
 
 void HierarchyPanel::DrawEntityNode(const Entity& entity)
@@ -586,7 +629,7 @@ void HierarchyPanel::DrawEntityNode(const Entity& entity)
     }
 }
 
-void HierarchyPanel::DrawEntityNodeContextMenu(const Entity& entity, bool& entityDeleted) const
+void HierarchyPanel::DrawEntityNodeContextMenu(const Entity& entity, bool& entityDeleted)
 {
     if (!ImGui::BeginPopupContextItem())
         return;
@@ -616,6 +659,29 @@ void HierarchyPanel::DrawEntityNodeContextMenu(const Entity& entity, bool& entit
         else
         {
             m_Context->CreateChild(entity);
+        }
+    }
+
+    ImGui::Separator();
+
+    if (EditorIcons::MenuItem(EditorIcon::ActionSaveAs, "Save as Prefab..."))
+    {
+        m_PendingPrefabAction = PendingPrefabAction::Save;
+        m_PendingPrefabEntity = entity.GetUUID();
+    }
+
+    if (entity.HasComponent<PrefabInstanceComponent>())
+    {
+        if (EditorIcons::MenuItem(EditorIcon::ComponentPrefab, "Apply to Prefab"))
+        {
+            m_PendingPrefabAction = PendingPrefabAction::Apply;
+            m_PendingPrefabEntity = entity.GetUUID();
+        }
+
+        if (EditorIcons::MenuItem(EditorIcon::ComponentPrefab, "Revert Prefab"))
+        {
+            m_PendingPrefabAction = PendingPrefabAction::Revert;
+            m_PendingPrefabEntity = entity.GetUUID();
         }
     }
 
