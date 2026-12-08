@@ -3,6 +3,7 @@ set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 if(KBR_ENABLE_TRACY)
     set(TRACY_ENABLE ON CACHE BOOL "Enable Tracy profiling." FORCE)
     set(TRACY_STATIC ON CACHE BOOL "Build Tracy as a static library." FORCE)
+    set(TRACY_ON_DEMAND ON CACHE BOOL "Only record while a profiler is connected." FORCE)
     add_subdirectory(tracy EXCLUDE_FROM_ALL)
 endif()
 
