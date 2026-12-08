@@ -8864,10 +8864,6 @@ void Renderer::SetupFXAADescriptors()
                                                            .imageView = *s_Data->ResolveImage.ImageView,
                                                            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
-        const vk::DescriptorImageInfo linearSamplerInfo{ .sampler = *s_Data->LinearSampler,
-                                                         .imageView = nullptr,
-                                                         .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
-
         const vk::DescriptorImageInfo bloomTextureInfo{ .sampler = *s_Data->LinearSampler,
                                                         .imageView = *s_Data->Bloom.ImageViews[0],
                                                         .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
@@ -9095,10 +9091,6 @@ void Renderer::SetupTonemappingResolveDescriptors()
         const vk::DescriptorImageInfo sceneColorImageInfo{ .sampler = nullptr,
                                                            .imageView = *s_Data->OutputImage.ImageView,
                                                            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
-
-        const vk::DescriptorImageInfo linearSamplerInfo{ .sampler = *s_Data->LinearSampler,
-                                                         .imageView = nullptr,
-                                                         .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
         const vk::DescriptorImageInfo bloomTextureInfo{ .sampler = *s_Data->LinearSampler,
                                                         .imageView = *s_Data->Bloom.ImageViews[0],

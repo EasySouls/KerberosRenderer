@@ -1,9 +1,9 @@
 #pragma once
 
-#include "events/Event.hpp"
-#include "events/KeyPressedEvent.hpp"
-#include "events/MouseMovedEvent.hpp"
-#include "events/MouseScrolledEvent.hpp"
+#include "Events/Event.hpp"
+#include "Events/KeyPressedEvent.hpp"
+#include "Events/MouseMovedEvent.hpp"
+#include "Events/MouseScrolledEvent.hpp"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>

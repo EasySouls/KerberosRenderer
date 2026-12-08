@@ -1391,7 +1391,7 @@ Entity Scene::InstantiatePrefab(const Ref<Prefab>& prefab, const AssetHandle pre
 		{
 			KBR_TRACY_SCOPE("Scene::UpdateScripts - Native scripts update");
 
-			m_Registry.view<NativeScriptComponent>().each([this]([[maybe_unused]] auto entity, [[maybe_unused]] const NativeScriptComponent& script)
+			m_Registry.view<NativeScriptComponent>().each([]([[maybe_unused]] auto entity, [[maybe_unused]] const NativeScriptComponent& script)
 			{
 				/*if (!script.Instance)
 				{

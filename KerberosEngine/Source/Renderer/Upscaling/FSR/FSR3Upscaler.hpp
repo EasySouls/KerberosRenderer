@@ -39,7 +39,7 @@ private:
 
     vk::Device m_Device{nullptr};
     vk::PhysicalDevice m_PhysicalDevice{nullptr};
-    PFN_vkGetDeviceProcAddr m_DeviceProcAddr = nullptr;
+    [[maybe_unused]] PFN_vkGetDeviceProcAddr m_DeviceProcAddr = nullptr;
 
     ffx::Context m_Context{nullptr};
 

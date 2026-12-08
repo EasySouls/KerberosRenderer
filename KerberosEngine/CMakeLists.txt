@@ -89,6 +89,10 @@ target_link_libraries(KerberosEngine
     PUBLIC
         glm
         tinygltf
+        # Jolt's public compile options select the SIMD feature set. They must
+        # also reach module consumers (editor/tests), otherwise clang rejects
+        # the engine's module BMI as a target-feature mismatch.
+        Jolt::Jolt
     PRIVATE
         glfw
         imgui
@@ -96,7 +100,6 @@ target_link_libraries(KerberosEngine
         msdf-atlas-gen
         ImGuizmo
         assimp::assimp
-        Jolt::Jolt
         ktx
         dotnet
 )

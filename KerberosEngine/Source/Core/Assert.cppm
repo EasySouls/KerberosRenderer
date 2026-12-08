@@ -21,13 +21,15 @@ struct AssertFormat
     std::format_string<Args...> fmt;
     std::source_location loc;
 
-    explicit(false) consteval AssertFormat(const char* str, const std::source_location& location = std::source_location::current())
-        : fmt(str), loc(location)
-    {
-    }
-
-    explicit(false) consteval AssertFormat(std::string_view str, const std::source_location& location = std::source_location::current())
-        : fmt(str), loc(location)
+    // Accept string-like format arguments, but not bool: clang-cl treats a
+    // constant bool as a null pointer constant, which would otherwise make a
+    // bool condition convert into AssertFormat and create ambiguous KBRAssert
+    // calls.
+    template <typename S>
+        requires (std::convertible_to<S, std::string_view> &&
+                  !std::same_as<std::remove_cvref_t<S>, bool>)
+    explicit(false) consteval AssertFormat(S&& str, const std::source_location& location = std::source_location::current())
+        : fmt(std::string_view(str)), loc(location)
     {
     }
 };
@@ -90,6 +92,7 @@ inline void KBRAssert(std::string_view message,
 }
 
 template <AssertCondition Cond, typename... Args>
+    requires (sizeof...(Args) > 0)
 void KBRAssert(Cond&& condition, 
                std::type_identity_t<AssertFormat<std::type_identity_t<Args>...>> format, 
                Args&&... args)
@@ -112,6 +115,7 @@ void KBRAssert(Cond&& condition,
 }
 
 template <typename... Args>
+    requires (sizeof...(Args) > 0)
 void KBRAssert(std::type_identity_t<AssertFormat<std::type_identity_t<Args>...>> format,
                Args&&... args)
 {

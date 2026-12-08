@@ -55,7 +55,7 @@ void AnimationSystem::AllocateSkinMatricesBuffer()
     VmaAllocationCreateInfo allocInfo{};
     allocInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
 
-    for (int i = 0; i < VulkanContext::MaxFramesInFlight; ++i)
+    for (uint32_t i = 0; i < VulkanContext::MaxFramesInFlight; ++i)
     {
         m_SkinMatricesBuffers.emplace_back();
 

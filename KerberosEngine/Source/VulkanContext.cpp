@@ -2586,7 +2586,6 @@ namespace Kerberos
 		constexpr VkSampleCountFlagBits msaaSamplesViewportVk = VK_SAMPLE_COUNT_1_BIT;
 
 		ImGui_ImplVulkan_InitInfo initInfo = {};
-		ZeroMemory(&initInfo, sizeof(initInfo));
 		initInfo.Instance = *m_Instance;
 		initInfo.PhysicalDevice = *m_PhysicalDevice;
 		initInfo.Device = *m_Device;

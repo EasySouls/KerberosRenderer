@@ -28,8 +28,11 @@ public:
                                                             const std::vector<std::string>& extensions);
 
     static ScanResult Scan(const std::filesystem::path& directory,
+                           const std::vector<std::string>& extensions);
+
+    static ScanResult Scan(const std::filesystem::path& directory,
                            const std::vector<std::string>& extensions,
-                           ScanOptions options = {});
+                           ScanOptions options);
 };
 
 }

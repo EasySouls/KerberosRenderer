@@ -586,7 +586,7 @@ void EditorAutomation::RegisterCommands(RemoteControlServer& server) const
                            });
 
     server.RegisterCommand("window.set_size", "Resizes the editor window (client area).",
-                           [this](const Json& args)
+                           [](const Json& args)
                            {
                                const int width = args.value("width", 0);
                                const int height = args.value("height", 0);
@@ -601,7 +601,7 @@ void EditorAutomation::RegisterCommands(RemoteControlServer& server) const
 
     server.RegisterCommand("window.set_capture_size",
                            "Makes the window borderless at the top-left corner and resizes its client area.",
-                           [this](const Json& args)
+                           [](const Json& args)
                            {
                                const int width = args.value("width", 0);
                                const int height = args.value("height", 0);
@@ -616,7 +616,7 @@ void EditorAutomation::RegisterCommands(RemoteControlServer& server) const
 
     server.RegisterCommand("screenshot.capture",
                            "Captures the viewport (render image) or the whole window (with the editor UI) to a PNG.",
-                           [this](const Json& args)
+                           [](const Json& args)
                            {
                                const std::string path = RequireString(args, "path");
                                const std::string source = args.value("source", std::string("viewport"));
@@ -647,7 +647,7 @@ void EditorAutomation::RegisterCommands(RemoteControlServer& server) const
                            });
 
     server.RegisterCommand("screenshot.status", "Returns the state of the last window capture.",
-                           [this](const Json&)
+                           [](const Json&)
                            {
                                const auto status = VulkanContext::Get().GetWindowCaptureStatus();
                                const glm::vec2 viewportSize = Renderer::GetOutputImageSize();

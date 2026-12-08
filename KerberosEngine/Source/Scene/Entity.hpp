@@ -23,6 +23,7 @@ namespace Kerberos
 		}
 
 		Entity(const Entity& other) = default;
+		Entity& operator=(const Entity& other) = default;
 
 		template<typename T, typename... Args>
 		T& AddComponent(Args&&... args)

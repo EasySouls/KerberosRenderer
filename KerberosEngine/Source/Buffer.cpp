@@ -7,17 +7,6 @@
 
 import Kerberos;
 
-namespace {
-// VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR is only a legal usage flag when
-// VK_KHR_acceleration_structure is enabled, so devices without ray tracing must not request it.
-vk::BufferUsageFlags AccelerationStructureInputUsage()
-{
-	return Kerberos::VulkanContext::Get().IsExtensionActive(vk::KHRAccelerationStructureExtensionName)
-		? vk::BufferUsageFlags(vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR)
-		: vk::BufferUsageFlags{};
-}
-}
-
 void CreateBuffer(
 	const vk::raii::Device& device,
 	const vk::DeviceSize size,

@@ -116,8 +116,6 @@ namespace Kerberos
 			uint32_t End;
 		};
 
-		static constexpr uint32_t ranges[] = { 0x0020, 0x00FF, 0 }; // Basic Latin
-
 		static constexpr CharsetRange charsetRanges[] = {
 			{.Start = 0x0020, .End = 0x007E }, // Basic Latin
 			{.Start = 0x00A0, .End = 0x00FF }, // Latin-1 Supplement

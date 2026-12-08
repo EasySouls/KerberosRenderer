@@ -199,6 +199,7 @@ struct StaticMeshComponent
     {
     }
     StaticMeshComponent(const StaticMeshComponent&) = default;
+    StaticMeshComponent& operator=(const StaticMeshComponent&) = default;
 };
 
 struct ModelComponent
@@ -209,6 +210,7 @@ struct ModelComponent
     ModelComponent() = default;
     explicit ModelComponent(const AssetHandle modelAsset) : ModelAsset(modelAsset) {}
     ModelComponent(const ModelComponent&) = default;
+    ModelComponent& operator=(const ModelComponent&) = default;
 };
 
 struct PrefabInstanceComponent

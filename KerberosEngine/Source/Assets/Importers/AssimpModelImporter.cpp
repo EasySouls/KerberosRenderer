@@ -5,10 +5,10 @@
 #include "Renderer/Vertex.hpp"
 #include "Profiling/Profilers.hpp"
 
-#include <Assimp/scene.h>
-#include <Assimp/postprocess.h>
-#include <Assimp/material.h>
-#include <Assimp/Importer.hpp>
+#include <assimp/scene.h>
+#include <assimp/postprocess.h>
+#include <assimp/material.h>
+#include <assimp/Importer.hpp>
 #include <fstream>
 
 
@@ -31,7 +31,7 @@ namespace Kerberos
 
 		if (!res)
 		{
-			switch (const auto error = res.error())
+			switch (res.error())
 			{
 				case ModelLoadingError::CannotOpenFile:
 					Log::CoreError("Cannot open model file: {}", filepath.string());

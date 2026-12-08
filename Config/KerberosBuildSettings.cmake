@@ -27,11 +27,45 @@ target_compile_options(KerberosBuildSettings INTERFACE
     $<$<CXX_COMPILER_ID:GNU>:-Werror>
     $<$<CXX_COMPILER_ID:GNU>:-Wpedantic>
 
-    $<$<CXX_COMPILER_ID:Clang>:-Wall>
+    # clang-cl parses a bare -Wall as MSVC /Wall, which means -Weverything.
+    # Forward it to clang explicitly so it means the normal warning group.
+    $<$<AND:$<CXX_COMPILER_ID:Clang>,$<STREQUAL:$<CXX_COMPILER_FRONTEND_VARIANT>,MSVC>>:-clang:-Wall>
+    $<$<AND:$<CXX_COMPILER_ID:Clang>,$<STREQUAL:$<CXX_COMPILER_FRONTEND_VARIANT>,GNU>>:-Wall>
     $<$<CXX_COMPILER_ID:Clang>:-Wextra>
     $<$<CXX_COMPILER_ID:Clang>:-Wpedantic>
     $<$<CXX_COMPILER_ID:Clang>:-Werror>
+    # CMake passes -TP for C++ module compiles too; clang-cl reports it as
+    # unused when the module flag already selects the language. This is a
+    # driver warning, so it must be a regular option rather than -clang:.
+    $<$<CXX_COMPILER_ID:Clang>:-Wno-unused-command-line-argument>
 )
+
+# Some third-party headers (VMA, yaml-cpp, spdlog) are reached through
+# non-system include paths. Suppress the compiler-extension warnings they
+# trigger instead of failing the whole build on them.
+#
+# clang-cl forwards -clang: arguments to clang after the regular options, so
+# these must use the same prefix to stay ordered after -clang:-Wall; otherwise
+# -Wall re-enables the warning. -Wno-unused-command-line-argument also covers
+# the -TP CMake passes for C++ module compiles.
+set(_kbr_clang_suppressions
+    -Wno-ignored-attributes
+    -Wno-nullability-extension
+    -Wno-nullability-completeness
+    -Wno-language-extension-token
+    -Wno-missing-field-initializers
+    -Wno-microsoft-enum-value
+    -Wno-unneeded-internal-declaration
+    -Wno-int-in-bool-context
+)
+foreach(_flag IN LISTS _kbr_clang_suppressions)
+    target_compile_options(KerberosBuildSettings INTERFACE
+        $<$<AND:$<CXX_COMPILER_ID:Clang>,$<STREQUAL:$<CXX_COMPILER_FRONTEND_VARIANT>,MSVC>>:-clang:${_flag}>
+        $<$<AND:$<CXX_COMPILER_ID:Clang>,$<STREQUAL:$<CXX_COMPILER_FRONTEND_VARIANT>,GNU>>:${_flag}>
+    )
+endforeach()
+unset(_flag)
+unset(_kbr_clang_suppressions)
 
 target_compile_definitions(KerberosBuildSettings INTERFACE
     # Keep MSVC's debug preprocessor environment identical for module producers

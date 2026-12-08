@@ -19,6 +19,12 @@ std::vector<std::filesystem::path> AssetSourceScanner::ScanForAssets(const std::
 }
 
 AssetSourceScanner::ScanResult AssetSourceScanner::Scan(const std::filesystem::path& directory,
+                                                        const std::vector<std::string>& extensions)
+{
+    return Scan(directory, extensions, ScanOptions{});
+}
+
+AssetSourceScanner::ScanResult AssetSourceScanner::Scan(const std::filesystem::path& directory,
                                                         const std::vector<std::string>& extensions,
                                                         const ScanOptions options)
 {

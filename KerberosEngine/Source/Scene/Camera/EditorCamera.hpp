@@ -2,8 +2,8 @@
 
 #include "Camera.hpp"
 
-#include "events/Event.hpp"
-#include "events/MouseScrolledEvent.hpp"
+#include "Events/Event.hpp"
+#include "Events/MouseScrolledEvent.hpp"
 
 #include <memory>
 

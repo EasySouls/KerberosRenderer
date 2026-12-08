@@ -228,7 +228,7 @@ namespace Kerberos
 		std::pair<const SceneCamera*, glm::mat4> FindPrimaryCamera();
 
 		template<typename Component>
-		static void CopyComponent(entt::registry& dst, entt::registry& src)
+		static void CopyComponent(entt::registry&, entt::registry&)
 		{
 
 		}

@@ -55,6 +55,11 @@ set(ASSIMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ASSIMP_BUILD_ASSIMP_TOOLS OFF CACHE BOOL "" FORCE)
 set(ASSIMP_INSTALL OFF CACHE BOOL "" FORCE)
 set(INJECT_DEBUG_POSTFIX OFF CACHE BOOL "" FORCE)
+# clang-cl matches MSVC but diagnoses more aggressively, so don't promote
+# third-party warnings to errors for it.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(ASSIMP_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
+endif()
 add_subdirectory(Assimp EXCLUDE_FROM_ALL)
 
 # KTX
@@ -91,6 +96,17 @@ set(FT2_BUILD_LIBRARY ON CACHE BOOL "" FORCE)
 set(MSDFGEN_USE_CPP11 ON CACHE BOOL "" FORCE)
 add_subdirectory(msdf-atlas-gen EXCLUDE_FROM_ALL)
 
+# These vendor headers are only consumed by the engine. Mark them SYSTEM so
+# their warnings don't fail the engine's clang-cl -Werror build.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set_property(TARGET msdf-atlas-gen APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/msdf-atlas-gen>)
+    if(TARGET msdfgen-core)
+        set_property(TARGET msdfgen-core APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/msdf-atlas-gen/msdfgen>)
+    endif()
+endif()
+
 # EnTT
 set(ENTT_INCLUDE_NATVIS ON CACHE BOOL "" FORCE)
 set(ENTT_BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -103,6 +119,11 @@ set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
 set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
 set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
 set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
+# Jolt enables /Wall /WX whenever MSVC is detected. clang-cl matches that but
+# maps /Wall to -Weverything, so don't promote third-party warnings to errors.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+endif()
 add_subdirectory(JoltPhysics/Build EXCLUDE_FROM_ALL)
 
 # ImGui

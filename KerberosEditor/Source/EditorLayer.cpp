@@ -1946,12 +1946,12 @@ Thumbs.db
 		const PipelineStatistics pipelineStatistics = Renderer::GetLatestPipelineStatistics();
 		if (true /*pipelineStatistics.IsValid*/)
 		{
-			ImGui::Text("Input Assembly Vertices: %u", pipelineStatistics.InputAssemblyVertices);
-			ImGui::Text("Input Assembly Primitives: %u", pipelineStatistics.InputAssemblyPrimitives);
-			ImGui::Text("Vertex Shader Invocations: %u", pipelineStatistics.VertexShaderInvocations);
-			ImGui::Text("Task Shader Invocations: %u", pipelineStatistics.TaskShaderInvocations);
-			ImGui::Text("Mesh Shader Invocations: %u", pipelineStatistics.MeshShaderInvocations);
-			ImGui::Text("Fragment Shader Invocations: %u", pipelineStatistics.FragmentShaderInvocations);
+			ImGui::Text("Input Assembly Vertices: %llu", static_cast<uint64_t>(pipelineStatistics.InputAssemblyVertices));
+			ImGui::Text("Input Assembly Primitives: %llu", static_cast<uint64_t>(pipelineStatistics.InputAssemblyPrimitives));
+			ImGui::Text("Vertex Shader Invocations: %llu", static_cast<uint64_t>(pipelineStatistics.VertexShaderInvocations));
+			ImGui::Text("Task Shader Invocations: %llu", static_cast<uint64_t>(pipelineStatistics.TaskShaderInvocations));
+			ImGui::Text("Mesh Shader Invocations: %llu", static_cast<uint64_t>(pipelineStatistics.MeshShaderInvocations));
+			ImGui::Text("Fragment Shader Invocations: %llu", static_cast<uint64_t>(pipelineStatistics.FragmentShaderInvocations));
 		}
 		else
 		{
@@ -2092,10 +2092,10 @@ Thumbs.db
                              static_cast<uint32_t>(previewSlot),
                              static_cast<uint32_t>(previewFace)),
                          ImVec2(256.0f, 256.0f));
-	    }
-	    ImGui::EndDisabled();
-	    if (!pointShadowSupported)
-	        ImGui::TextDisabled("Point shadows require cube-array image support.");
+		}
+		ImGui::EndDisabled();
+		if (!pointShadowSupported)
+			ImGui::TextDisabled("Point shadows require cube-array image support.");
 
 		ImGui::Separator();
 
