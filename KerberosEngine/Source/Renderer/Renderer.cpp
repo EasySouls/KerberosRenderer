@@ -1058,7 +1058,10 @@ void Renderer::BuildRenderPacket(RenderPacket& packet)
     PendingSceneRender pending = std::move(s_Data->PendingScene);
     s_Data->PendingScene = {};
 
-    packet = RenderPacket{};
+    auto& context = VulkanContext::Get();
+
+    packet.Reset();
+    packet.FrameSlot = context.GetCurrentFrameIndex();
 
     if (!pending.IsValid || !pending.Scene)
         return;
@@ -1075,10 +1078,8 @@ void Renderer::BuildRenderPacket(RenderPacket& packet)
     UpdateEnvironment(*scene);
     CreateSkyboxResources();
 
-    auto& context = VulkanContext::Get();
     packet.Scene = scene;
     packet.Particles = s_Data->ParticleSystem.GatherSpawnRequests(scene, pending.DeltaTime);
-    packet.FrameSlot = context.GetCurrentFrameIndex();
     packet.FrameNumber = context.GetFrameCount();
     packet.TemporalIndex = packet.FrameNumber % RendererData::TemporalSequenceLength + 1;
     packet.RenderSize = s_Data->RenderSize;
@@ -4669,7 +4670,7 @@ bool Renderer::CaptureOutputImage(const std::filesystem::path& path, std::string
                    readbackMemory);
     context.SetObjectDebugName(readbackBuffer, "Screenshot Readback Buffer");
 
-    const vk::ImageSubresourceRange range{ .aspectMask = vk::ImageAspectFlagBits::eColor,
+    constexpr vk::ImageSubresourceRange range{ .aspectMask = vk::ImageAspectFlagBits::eColor,
                                            .baseMipLevel = 0,
                                            .levelCount = 1,
                                            .baseArrayLayer = 0,
@@ -8247,14 +8248,18 @@ void Renderer::SetupDescriptors()
         };
         
         // Keep the descriptor set valid even if cubeImageArrays are not supported
-        const vk::ImageView omniShadowView = s_Data->PointShadowMap.Enabled
-            ? *s_Data->PointShadowMap.ReadImageView
-            : *s_Data->ShadowMap.ReadImageView;
-        const vk::DescriptorImageInfo omniShadowImageInfo{  .sampler = *s_Data->PointShadowSampler,
-                                                            .imageView = omniShadowView,
-                                                            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal };
 
         {
+            const vk::ImageView omniShadowView = s_Data->PointShadowMap.Enabled
+                                                     ? *s_Data->PointShadowMap.ReadImageView
+                                                     : *s_Data->ShadowMap.ReadImageView;
+
+            const vk::DescriptorImageInfo omniShadowImageInfo{
+                .sampler = *s_Data->PointShadowSampler,
+                .imageView = omniShadowView,
+                .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+            };
+
             DescriptorWriter writer(s_Data->DescriptorSetLayouts.scene, s_Data->DescriptorSets[i].scene);
 
             writer.WriteUniformBuffer(0, sceneBufferInfo.buffer, sceneBufferInfo.range, sceneBufferInfo.offset);

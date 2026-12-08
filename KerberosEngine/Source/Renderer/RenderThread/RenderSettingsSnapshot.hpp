@@ -1,7 +1,7 @@
 #pragma once
 
-#include "RendererSettings.hpp"
-#include "Upscaling/UpscalerTypes.hpp"
+#include "../RendererSettings.hpp"
+#include "../Upscaling/UpscalerTypes.hpp"
 
 #include <cstdint>
 

@@ -88,6 +88,8 @@ struct RenderPacket
     RenderSettingsSnapshot Settings;
 
     UIDrawData UI;
+
+    void Reset();
 };
 
 }
