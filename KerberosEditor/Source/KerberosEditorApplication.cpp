@@ -11,6 +11,59 @@ namespace Kerberos {
 
 namespace {
 
+std::filesystem::path GetExecutablePath(const ApplicationCommandLineArgs& args)
+{
+#ifdef KBR_PLATFORM_WINDOWS
+    std::wstring buffer(MAX_PATH, L'\0');
+    for (;;)
+    {
+        const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (length == 0)
+            break;
+
+        if (length < buffer.size())
+        {
+            buffer.resize(length);
+            return std::filesystem::path(buffer);
+        }
+        buffer.resize(buffer.size() * 2);
+    }
+#endif
+
+    if (args.Count > 0 && args.Args[0] != nullptr)
+    {
+        return std::filesystem::absolute(args.Args[0]);
+    }
+    return std::filesystem::current_path();
+}
+
+bool IsEngineRoot(const std::filesystem::path& dir)
+{
+    std::error_code ec;
+    // KerberosEditor/Assets/Shaders is guaranteed to exist
+    return std::filesystem::is_directory(dir / "Assets" / "Shaders", ec);
+}
+
+std::filesystem::path FindEngineRoot(const std::filesystem::path& start)
+{
+    for (auto dir = start; !dir.empty(); dir = dir.parent_path())
+    {
+        // Packaged layout: the executable directory (or an ancestor) is the
+        // engine content root itself.
+        if (IsEngineRoot(dir))
+            return dir;
+
+        // Source-tree layout: <repo>/KerberosEditor/Assets/Shaders.
+        if (IsEngineRoot(dir / "KerberosEditor"))
+            return dir / "KerberosEditor";
+
+        if (dir == dir.root_path())
+            break;
+    }
+
+    return {};
+}
+
 void ParseAutomationPort(const std::string_view value, ApplicationSpecification& specification)
 {
     try
@@ -84,6 +137,22 @@ void ParseCommandLine(const ApplicationCommandLineArgs args, ApplicationSpecific
         {
             specification.Headless = true;
         }
+        else if (argument == "--engine-root" && index + 1 < args.Count)
+        {
+            specification.EngineRoot = args.Args[++index];
+        }
+        else if (argument.starts_with("--engine-root="))
+        {
+            specification.EngineRoot = argument.substr(std::string_view("--engine-root=").size());
+        }
+        else if (argument == "--working-directory" && index + 1 < args.Count)
+        {
+            specification.WorkingDirectory = args.Args[++index];
+        }
+        else if (argument.starts_with("--working-directory="))
+        {
+            specification.WorkingDirectory = argument.substr(std::string_view("--working-directory=").size());
+        }
         else if (!argument.starts_with("--") && specification.StartupProjectPath.empty())
         {
             specification.StartupProjectPath = argument;
@@ -117,23 +186,34 @@ Application* CreateApplication(const ApplicationCommandLineArgs args)
     spec.CommandLineArgs = args;
     ParseCommandLine(args, spec);
 
-    // Workaround for the fact that the editor is launched inside CMake's build directory.
-    // Derive the executable directory from argv[0] so launching it from another
-    // working directory still resolves the engine content and project root.
-    const std::filesystem::path exePath = args.Count > 0 && args.Args[0] != nullptr
-        ? std::filesystem::absolute(args.Args[0])
-        : std::filesystem::current_path();
-    const std::filesystem::path exeDir = exePath.parent_path();
-    const std::filesystem::path projectRoot = exeDir
-        .parent_path()
-        .parent_path()
-        .parent_path()
-        .parent_path()
-        .parent_path()
-        .append("KerberosEditor");
+    if (spec.EngineRoot.empty())
+    {
+        const std::filesystem::path exeDir = GetExecutablePath(args).parent_path();
 
-    spec.WorkingDirectory = projectRoot;
-    spec.EngineRoot = projectRoot;
+        std::filesystem::path engineRoot = FindEngineRoot(exeDir);
+
+        // Also try the directory the user launched from.
+        if (engineRoot.empty())
+            engineRoot = FindEngineRoot(std::filesystem::current_path());
+
+        // Optional development fallback for out-of-tree build directories.
+#ifdef KBR_SOURCE_DIR
+        if (engineRoot.empty())
+            engineRoot = FindEngineRoot(std::filesystem::path(KBR_SOURCE_DIR));
+#endif
+
+        if (engineRoot.empty())
+        {
+            throw std::runtime_error(
+                "Could not locate the engine content root (expected an "
+                "Assets/Shaders directory). Pass --engine-root <path> "
+                "to specify it explicitly.");
+        }
+
+        spec.EngineRoot = engineRoot;
+        if (spec.WorkingDirectory.empty())
+            spec.WorkingDirectory = engineRoot;
+    }
 
     return new KerberosEditorApp(spec);
 }

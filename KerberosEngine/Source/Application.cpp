@@ -89,7 +89,7 @@ namespace Kerberos
 		/// Set the working directory
 		if (!spec.WorkingDirectory.empty())
 		{
-			KBRAssert(std::filesystem::exists(std::filesystem::current_path()), "Working directory does not exist");
+			KBRAssert(std::filesystem::exists(spec.WorkingDirectory), "Working directory does not exist");
 
 			std::filesystem::current_path(spec.WorkingDirectory);
 			Log::CoreInfo("Working directory set to: {0}", std::filesystem::current_path().string());
