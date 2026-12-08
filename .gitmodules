@@ -16,7 +16,7 @@
 	url = https://github.com/CedricGuillemet/ImGuizmo.git
 [submodule "KerberosEngine/ThirdParty/Assimp"]
 	path = KerberosEngine/ThirdParty/Assimp
-	url = https://github.com/assimp/assimp.git
+	url = https://github.com/EasySouls/assimp.git
 [submodule "KerberosEngine/ThirdParty/msdf-atlas-gen"]
 	path = KerberosEngine/ThirdParty/msdf-atlas-gen
 	url = https://github.com/Chlumsky/msdf-atlas-gen
