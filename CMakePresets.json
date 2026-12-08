@@ -79,6 +79,10 @@
       "inherits": "windows-base",
       "displayName": "Ninja (Clang-CL Debug)",
       "generator": "Ninja",
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
@@ -91,6 +95,10 @@
       "inherits": "windows-base",
       "displayName": "Ninja (Clang-CL Release)",
       "generator": "Ninja",
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
@@ -125,6 +133,15 @@
       "inherits": "vs2026",
       "displayName": "VS2026 Tracy (RelWithDebInfo)",
       "binaryDir": "${sourceDir}/out/build/vs2026-tracy-relwithdebinfo",
+      "cacheVariables": {
+        "KBR_ENABLE_TRACY": "ON"
+      }
+    },
+    {
+      "name": "ninja-clang-tracy-relwithdebinfo",
+      "inherits": "ninja-clang-relwithdebinfo",
+      "displayName": "Ninja (Clang-CL Tracy RelWithDebInfo)",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
         "KBR_ENABLE_TRACY": "ON"
       }
@@ -207,6 +224,12 @@
       "displayName": "VS2026 Tracy (RelWithDebInfo)",
       "configurePreset": "vs2026-tracy-relwithdebinfo",
       "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "clangcl-tracy-relwithdebinfo",
+      "inherits": "build-base",
+      "displayName": "ClangCL Tracy RelWithDebInfo",
+      "configurePreset": "ninja-clang-tracy-relwithdebinfo"
     }
   ]
 }
