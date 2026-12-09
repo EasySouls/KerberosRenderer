@@ -49,7 +49,7 @@ Scene rendering is split across three calls. `Renderer::RenderScene` runs on
 the main thread during scene update and only captures the scene, camera,
 light-space callback, and timing into `PendingSceneRender`. After
 `VulkanContext::BeginSceneFrame()` waits for the frame slot's previous
-composite, `Renderer::BuildRenderPacket(RenderPacket&)` runs on the main thread
+composite, `Renderer::BuildRenderPacket(RenderPacket&, frameSlot)` runs on the main thread
 and extracts camera/temporal state, `RenderSettingsSnapshot`, render objects,
 lights, point-shadow casters, light-space matrices, debug lines, UI draw data,
 and statistics. `Renderer::RecordRenderPacket(packet, cmd)` runs on the render
@@ -83,8 +83,16 @@ owned by the render thread; out-of-date/suboptimal results only raise
 the `bool&`/`float&` editor getters; add new settings there instead of reading
 getters while recording. `RecordRenderPacket` resets the current frame
 descriptor allocator. Descriptors allocated from a frame-local allocator must
-not outlive that frame slot. GPU timing/statistics/picking readers take the
-same mutex as recording and must not read live renderer fields directly.
+not outlive that frame slot.
+
+`RendererFrameResult` (`Renderer/RendererFrameResult.hpp`) is the published
+measurement snapshot. The render thread publishes one result after
+`SubmitScene`; `GetLatestGPUTimings`, `GetLatestRenderStatistics`,
+`GetLatestPipelineStatistics`, and `GetMousePickingEntityID` read that snapshot
+instead of live recording fields. `FrameMetrics` reads one `GetLatestFrameResult`
+snapshot per frame. GPU timings and picking keep their own source frame
+information, and `PipelineStatistics::IsValid` distinguishes a real zero from
+an unresolved query.
 
 `RenderSceneEditor` takes an editor `Camera`; `RenderSceneRuntime` takes the
 scene's `SceneCamera` plus the primary camera entity world transform. Runtime

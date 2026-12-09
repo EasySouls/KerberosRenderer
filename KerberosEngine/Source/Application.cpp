@@ -399,7 +399,7 @@ namespace Kerberos
 
 		    // Build the immutable scene frame, then hand it to the render thread.
 		    RenderPacket& packet = m_Packets->BeginWrite(slot, m_Packets->CompositeValue(slot));
-		    Renderer::BuildRenderPacket(packet);
+		    Renderer::BuildRenderPacket(packet, slot);
 		    m_Packets->Publish(slot);
 		    m_RenderThread->NotifyPacketPublished();
 

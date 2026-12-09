@@ -354,6 +354,7 @@ struct MousePickingReadback
     bool RequestPending = false;
     glm::uvec2 RequestedPixel{ 0, 0 };
     std::optional<uint32_t> LatestEntityID;
+    uint64_t LatestEntityIDFrame = 0;
 };
 
 struct DescriptorSetLayouts
@@ -792,6 +793,7 @@ struct RendererData
     GPUTimings LatestGPUTimings{};
     uint64_t LatestGPUTimingsFrame = 0;
     RenderStatistics LatestRenderStatistics{};
+    RendererFrameResultStore FrameResults{};
 
     bool SupportsPipelineStatistics = false;
     std::vector<vk::raii::QueryPool> PipelineStatisticsQueryPools;
@@ -1046,7 +1048,7 @@ void Renderer::RenderScene(
     pending.IsValid = true;
 }
 
-void Renderer::BuildRenderPacket(RenderPacket& packet)
+void Renderer::BuildRenderPacket(RenderPacket& packet, const uint32_t frameSlot)
 {
     KBR_TRACY_FUNCTION();
     KBR_FRAME_SCOPE(Profiling::FrameScope::SceneRenderQueue);
@@ -1061,7 +1063,10 @@ void Renderer::BuildRenderPacket(RenderPacket& packet)
     auto& context = VulkanContext::Get();
 
     packet.Reset();
-    packet.FrameSlot = context.GetCurrentFrameIndex();
+    // The packet must always carry the ring slot it was written into, even
+    // when there is no scene to render. The render thread uses this value to
+    // select its scene command buffer and mark the correct ring slot recorded.
+    packet.FrameSlot = frameSlot;
 
     if (!pending.IsValid || !pending.Scene)
         return;
@@ -4786,9 +4791,7 @@ void Renderer::RequestMousePickingPixel(const uint32_t x, const uint32_t y)
 std::optional<uint32_t> Renderer::GetMousePickingEntityID()
 {
     KBRAssert(s_Data != nullptr, "Renderer not initialized!");
-
-    std::scoped_lock lock{ s_FrameDataMutex };
-    return s_Data->MousePickingReadback.LatestEntityID;
+    return s_Data->FrameResults.Get().PickedEntityID;
 }
 
 bool Renderer::ConsumePendingMousePickingTimelineSignal(vk::Semaphore& semaphore, uint64_t& value)
@@ -4807,16 +4810,47 @@ bool Renderer::ConsumePendingMousePickingTimelineSignal(vk::Semaphore& semaphore
     return true;
 }
 
+void Renderer::PublishFrameResult(const RenderPacket& packet, const uint64_t sceneValue)
+{
+    KBR_TRACY_FUNCTION();
+    KBRAssert(s_Data != nullptr, "Renderer not initialized!");
+
+    RendererFrameResult result;
+    result.FrameNumber = packet.FrameNumber;
+    result.FrameSlot = packet.FrameSlot;
+    result.SceneValue = sceneValue;
+    result.IsValid = packet.IsValid;
+
+    if (packet.IsValid)
+    {
+        std::scoped_lock lock{ s_FrameDataMutex };
+
+        result.Timings = s_Data->LatestGPUTimings;
+        result.GpuSourceFrame = s_Data->LatestGPUTimingsFrame;
+        result.Statistics = packet.Statistics;
+        result.Pipeline = s_Data->LatestPipelineStatistics;
+        result.PipelineValid = result.Pipeline.IsValid;
+        result.PickedEntityID = s_Data->MousePickingReadback.LatestEntityID;
+        result.PickedSourceFrame = s_Data->MousePickingReadback.LatestEntityIDFrame;
+    }
+
+    s_Data->FrameResults.Publish(std::move(result));
+}
+
+RendererFrameResult Renderer::GetLatestFrameResult()
+{
+    KBRAssert(s_Data != nullptr, "Renderer not initialized!");
+    return s_Data->FrameResults.Get();
+}
+
 GPUTimings Renderer::GetLatestGPUTimings()
 {
-    std::scoped_lock lock{ s_FrameDataMutex };
-    return s_Data->LatestGPUTimings;
+    return GetLatestFrameResult().Timings;
 }
 
 uint64_t Renderer::GetLatestGPUTimingsFrame()
 {
-    std::scoped_lock lock{ s_FrameDataMutex };
-    return s_Data->LatestGPUTimingsFrame;
+    return GetLatestFrameResult().GpuSourceFrame;
 }
 
 bool Renderer::SupportsGPUTimings()
@@ -4873,14 +4907,12 @@ RenderSettingsSnapshot Renderer::GetRenderSettingsSnapshot()
 
 RenderStatistics Renderer::GetLatestRenderStatistics()
 {
-    std::scoped_lock lock{ s_FrameDataMutex };
-    return s_Data->LatestRenderStatistics;
+    return GetLatestFrameResult().Statistics;
 }
 
 PipelineStatistics Renderer::GetLatestPipelineStatistics()
 {
-    std::scoped_lock lock{ s_FrameDataMutex };
-    return s_Data->LatestPipelineStatistics;
+    return GetLatestFrameResult().Pipeline;
 }
 
 std::vector<DescriptorAllocatorStats> Renderer::GetDescriptorAllocatorStats()
@@ -5070,7 +5102,10 @@ void Renderer::ResolvePipelineStatistics(const uint32_t frameIndex)
     KBR_TRACY_FUNCTION();
 
     if (!s_Data->SupportsPipelineStatistics)
+    {
+        s_Data->LatestPipelineStatistics.IsValid = false;
         return;
+    }
 
     KBRAssert(frameIndex < s_Data->PipelineStatisticsQueryPools.size(),
                     "Current frame index exceeds Pipeline Statistics Query Pools size!");
@@ -5093,9 +5128,14 @@ void Renderer::ResolvePipelineStatistics(const uint32_t frameIndex)
                                                             statisticsPerQuery * sizeof(uint64_t),
                                                             vk::QueryResultFlagBits::e64);
 
-    // On the first VulkanContext::GetMaxFramesInFlight calls, this will return NotReady
-    if (result != vk::Result::eSuccess && result != vk::Result::eNotReady) {
-        Log::CoreError("Failed to retrieve pipeline statistics query results: {}", vk::to_string(result));
+    // On the first VulkanContext::GetMaxFramesInFlight calls, this will return
+    // NotReady. Keep the previous values but mark the snapshot invalid.
+    if (result != vk::Result::eSuccess)
+    {
+        if (result != vk::Result::eNotReady)
+            Log::CoreError("Failed to retrieve pipeline statistics query results: {}", vk::to_string(result));
+
+        s_Data->LatestPipelineStatistics.IsValid = false;
         return;
     }
 
@@ -5103,10 +5143,15 @@ void Renderer::ResolvePipelineStatistics(const uint32_t frameIndex)
     s_Data->LatestPipelineStatistics.InputAssemblyPrimitives = results[1] + results[5];
     s_Data->LatestPipelineStatistics.VertexShaderInvocations = results[2] + results[6];
     s_Data->LatestPipelineStatistics.FragmentShaderInvocations = results[3] + results[7];
+    s_Data->LatestPipelineStatistics.IsValid = true;
 
     // Mesh pipeline statistics
     if (s_Data->MeshPipelineStatisticsQueryPools.empty())
+    {
+        s_Data->LatestPipelineStatistics.TaskShaderInvocations = 0;
+        s_Data->LatestPipelineStatistics.MeshShaderInvocations = 0;
         return;
+    }
 
     constexpr uint32_t statisticsPerMeshQuery = 3;
     constexpr uint32_t totalMeshStatisticsCount = statisticsPerMeshQuery * 1;
@@ -5120,9 +5165,12 @@ void Renderer::ResolvePipelineStatistics(const uint32_t frameIndex)
                                                                  statisticsPerMeshQuery * sizeof(uint64_t),
                                                                  vk::QueryResultFlagBits::e64);
 
-    // On the first VulkanContext::GetMaxFramesInFlight calls, this will return NotReady
-    if (result != vk::Result::eSuccess && result != vk::Result::eNotReady) {
-        Log::CoreError("Failed to retrieve mesh pipeline statistics query results: {}", vk::to_string(result));
+    if (result != vk::Result::eSuccess)
+    {
+        if (result != vk::Result::eNotReady)
+            Log::CoreError("Failed to retrieve mesh pipeline statistics query results: {}", vk::to_string(result));
+
+        s_Data->LatestPipelineStatistics.IsValid = false;
         return;
     }
 
@@ -7855,6 +7903,7 @@ void Renderer::HandleMousePickingReadback(const vk::raii::CommandBuffer& cmd)
         if (readSlot.Pending && completedTimelineValue >= readSlot.TimelineValue) {
             const auto pickedEntity = *static_cast<const uint32_t*>(readSlot.MappedData);
             s_Data->MousePickingReadback.LatestEntityID = pickedEntity;
+            s_Data->MousePickingReadback.LatestEntityIDFrame = VulkanContext::Get().GetFrameCount();
             readSlot.Pending = false;
         }
     }
@@ -7869,6 +7918,7 @@ void Renderer::HandleMousePickingReadback(const vk::raii::CommandBuffer& cmd)
             s_Data->MousePickingReadback.RequestedPixel.y >= outputHeight) {
             s_Data->MousePickingReadback.RequestPending = false;
             s_Data->MousePickingReadback.LatestEntityID = std::numeric_limits<uint32_t>::max();
+            s_Data->MousePickingReadback.LatestEntityIDFrame = VulkanContext::Get().GetFrameCount();
             return;
         }
 

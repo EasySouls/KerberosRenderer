@@ -1,5 +1,7 @@
 #include "RenderThread.hpp"
 
+#include "Renderer/Renderer.hpp"
+
 #include <future>
 #include <memory>
 #include <utility>
@@ -142,7 +144,8 @@ void RenderThread::Run(const std::stop_token& stopToken)
             const uint32_t slot = packet->FrameSlot;
 
             m_Context.RecordSceneCommandBuffer(*packet);
-            m_Context.SubmitScene(*packet);
+            const uint64_t sceneValue = m_Context.SubmitScene(*packet);
+            Renderer::PublishFrameResult(*packet, sceneValue);
             m_PacketRing.MarkRecorded(slot);
 
             m_PacketRing.WaitUIReady(slot, stopToken);

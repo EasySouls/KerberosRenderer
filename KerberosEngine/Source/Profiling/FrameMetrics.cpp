@@ -86,10 +86,11 @@ void FrameMetrics::EndFrame()
         std::chrono::system_clock::now().time_since_epoch()).count();
     sample.FrameMilliseconds = toMilliseconds(now - s_FrameStart);
     sample.ScopeMilliseconds = s_ScopeMilliseconds;
-    sample.Gpu = Renderer::GetLatestGPUTimings();
-    sample.GpuSourceFrame = Renderer::GetLatestGPUTimingsFrame();
-    sample.Render = Renderer::GetLatestRenderStatistics();
-    sample.Pipeline = Renderer::GetLatestPipelineStatistics();
+    const RendererFrameResult frameResult = Renderer::GetLatestFrameResult();
+    sample.Gpu = frameResult.Timings;
+    sample.GpuSourceFrame = frameResult.GpuSourceFrame;
+    sample.Render = frameResult.Statistics;
+    sample.Pipeline = frameResult.Pipeline;
 
     const MemoryBudgetInfo memoryInfo = VulkanContext::Get().GetMemoryBudgetInfo();
     sample.VramUsedMb = static_cast<double>(memoryInfo.DeviceMemoryTotalUsage) / (1024.0 * 1024.0);

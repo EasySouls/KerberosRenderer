@@ -51,6 +51,7 @@ struct DescriptorAllocatorStats
 
 struct PipelineStatistics
 {
+    bool IsValid = false;
     uint64_t InputAssemblyVertices = 0;
     uint64_t InputAssemblyPrimitives = 0;
     uint64_t VertexShaderInvocations = 0;

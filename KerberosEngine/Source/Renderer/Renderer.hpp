@@ -2,6 +2,7 @@
 
 #include "DescriptorAllocator.hpp"
 #include "RendererMetricsTypes.hpp"
+#include "RendererFrameResult.hpp"
 #include "RendererSettings.hpp"
 #include "RenderThread/RenderSettingsSnapshot.hpp"
 #include "Scene/Camera/EditorCamera.hpp"
@@ -82,10 +83,14 @@ public:
     
     /// Extracts the scene render request captured by RenderScene() into an
     /// immutable packet. Runs on the main thread after the frame slot wait.
-    static void BuildRenderPacket(RenderPacket& packet);
+    static void BuildRenderPacket(RenderPacket& packet, uint32_t frameSlot);
 
     /// Records the packet's scene graph. Runs on the render thread.
     static void RecordRenderPacket(const RenderPacket& packet, const vk::raii::CommandBuffer& cmd);
+
+    /// Publishes the measurements produced by the scene submit. Runs on the
+    /// render thread after SubmitScene().
+    static void PublishFrameResult(const RenderPacket& packet, uint64_t sceneValue);
 
     static void ResizeResources(uint32_t width, uint32_t height);
 
@@ -168,6 +173,7 @@ public:
     static uint64_t GetLatestGPUTimingsFrame();
     static RenderStatistics GetLatestRenderStatistics();
     static PipelineStatistics GetLatestPipelineStatistics();
+    static RendererFrameResult GetLatestFrameResult();
     static std::vector<DescriptorAllocatorStats> GetDescriptorAllocatorStats();
     static bool SupportsGPUTimings();
 

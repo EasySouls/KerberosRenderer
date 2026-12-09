@@ -69,6 +69,7 @@ Json RenderStatsToJson(const RenderStatistics& statistics)
 Json PipelineStatsToJson(const PipelineStatistics& statistics)
 {
     return Json{
+        { "valid", statistics.IsValid },
         { "input_assembly_vertices", statistics.InputAssemblyVertices },
         { "input_assembly_primitives", statistics.InputAssemblyPrimitives },
         { "vertex_shader_invocations", statistics.VertexShaderInvocations },
