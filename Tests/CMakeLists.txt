@@ -114,22 +114,29 @@ foreach(test_target IN LISTS KBR_TEST_TARGETS)
     VERBATIM)
 endforeach()
 
+# Discovery runs the test executables with --gtest_list_tests. Coverage
+# instrumentation and the integration/E2E startup work make the default
+# five-second timeout too tight.
 gtest_discover_tests(KerberosEngineTests
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     DISCOVERY_MODE PRE_TEST
+    DISCOVERY_TIMEOUT 120
 )
 
 gtest_discover_tests(KerberosEditorModelTests
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     DISCOVERY_MODE PRE_TEST
+    DISCOVERY_TIMEOUT 120
 )
 
 gtest_discover_tests(KerberosIntegrationTests
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     DISCOVERY_MODE PRE_TEST
+    DISCOVERY_TIMEOUT 120
 )
 
 gtest_discover_tests(KerberosEditorE2ETests
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     DISCOVERY_MODE PRE_TEST
+    DISCOVERY_TIMEOUT 120
 )
