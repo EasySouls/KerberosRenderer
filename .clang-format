@@ -23,7 +23,7 @@ BraceWrapping:
   AfterControlStatement: Always
   BeforeCatch: true
   BeforeElse: true
-  BeforeLambdaBody: false
+  BeforeLambdaBody: true
   BeforeWhile: false
 
 # Spaces
@@ -43,6 +43,7 @@ AllowShortFunctionsOnASingleLine: Empty
 AllowShortBlocksOnASingleLine: Never
 AllowShortIfStatementsOnASingleLine: Never
 AllowShortLoopsOnASingleLine: false
+AllowShortLambdasOnASingleLine: Empty
 
 # Classes
 AccessModifierOffset: -4
