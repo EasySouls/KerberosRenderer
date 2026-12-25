@@ -129,7 +129,13 @@ namespace Kerberos
         internal delegate byte GameIsPausedFn();
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        internal delegate void AudioPlaySoundFn(ulong soundHandle, float volume);
+        internal delegate ulong AudioPlaySoundFn(ulong soundHandle, float volume, float pitch);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate ulong AudioPlaySound3DFn(ulong soundHandle, float x, float y, float z, float volume, float pitch);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate void AudioStopSoundFn(ulong voiceHandle);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate void ParticleEmitterSetActiveFn(ulong entityID, byte active);
@@ -323,6 +329,8 @@ namespace Kerberos
         private static GameSetPausedFn? s_GameSetPaused;
         private static GameIsPausedFn? s_GameIsPaused;
         private static AudioPlaySoundFn? s_AudioPlaySound;
+        private static AudioPlaySound3DFn? s_AudioPlaySound3D;
+        private static AudioStopSoundFn? s_AudioStopSound;
         private static ParticleEmitterSetActiveFn? s_ParticleEmitterSetActive;
         private static ParticleEmitterGetActiveFn? s_ParticleEmitterGetActive;
         private static ParticleEmitterSetSpawnRateFn? s_ParticleEmitterSetSpawnRate;
@@ -335,6 +343,11 @@ namespace Kerberos
         private static GetFloatFn? s_AudioSource2DGetVolume;
         private static SetBoolFn? s_AudioSource2DSetLooping;
         private static GetBoolFn? s_AudioSource2DIsLooping;
+        private static GetBoolFn? s_AudioSource2DIsPlaying;
+        private static SetFloatFn? s_AudioSource2DSetPitch;
+        private static GetFloatFn? s_AudioSource2DGetPitch;
+        private static SetBoolFn? s_AudioSource2DSetPlayOnStart;
+        private static GetBoolFn? s_AudioSource2DGetPlayOnStart;
 
         private static EntityActionFn? s_AudioSource3DPlay;
         private static EntityActionFn? s_AudioSource3DStop;
@@ -342,6 +355,15 @@ namespace Kerberos
         private static GetFloatFn? s_AudioSource3DGetVolume;
         private static SetBoolFn? s_AudioSource3DSetLooping;
         private static GetBoolFn? s_AudioSource3DIsLooping;
+        private static GetBoolFn? s_AudioSource3DIsPlaying;
+        private static SetFloatFn? s_AudioSource3DSetPitch;
+        private static GetFloatFn? s_AudioSource3DGetPitch;
+        private static SetBoolFn? s_AudioSource3DSetPlayOnStart;
+        private static GetBoolFn? s_AudioSource3DGetPlayOnStart;
+        private static SetFloatFn? s_AudioSource3DSetMinDistance;
+        private static GetFloatFn? s_AudioSource3DGetMinDistance;
+        private static SetFloatFn? s_AudioSource3DSetMaxDistance;
+        private static GetFloatFn? s_AudioSource3DGetMaxDistance;
 
         private static PhysicsRaycastFn? s_PhysicsRaycast;
         private static PhysicsOverlapBoxFn? s_PhysicsOverlapBox;
@@ -810,6 +832,25 @@ namespace Kerberos
             s_ParticleEmitterSetSpawnRate = Marshal.GetDelegateForFunctionPointer<ParticleEmitterSetSpawnRateFn>(ReadNext());
             s_ParticleEmitterGetSpawnRate = Marshal.GetDelegateForFunctionPointer<ParticleEmitterGetSpawnRateFn>(ReadNext());
             s_ParticleEmitterBurst = Marshal.GetDelegateForFunctionPointer<ParticleEmitterBurstFn>(ReadNext());
+
+            s_AudioSource2DIsPlaying = Marshal.GetDelegateForFunctionPointer<GetBoolFn>(ReadNext());
+            s_AudioSource2DSetPitch = Marshal.GetDelegateForFunctionPointer<SetFloatFn>(ReadNext());
+            s_AudioSource2DGetPitch = Marshal.GetDelegateForFunctionPointer<GetFloatFn>(ReadNext());
+            s_AudioSource2DSetPlayOnStart = Marshal.GetDelegateForFunctionPointer<SetBoolFn>(ReadNext());
+            s_AudioSource2DGetPlayOnStart = Marshal.GetDelegateForFunctionPointer<GetBoolFn>(ReadNext());
+
+            s_AudioSource3DIsPlaying = Marshal.GetDelegateForFunctionPointer<GetBoolFn>(ReadNext());
+            s_AudioSource3DSetPitch = Marshal.GetDelegateForFunctionPointer<SetFloatFn>(ReadNext());
+            s_AudioSource3DGetPitch = Marshal.GetDelegateForFunctionPointer<GetFloatFn>(ReadNext());
+            s_AudioSource3DSetPlayOnStart = Marshal.GetDelegateForFunctionPointer<SetBoolFn>(ReadNext());
+            s_AudioSource3DGetPlayOnStart = Marshal.GetDelegateForFunctionPointer<GetBoolFn>(ReadNext());
+            s_AudioSource3DSetMinDistance = Marshal.GetDelegateForFunctionPointer<SetFloatFn>(ReadNext());
+            s_AudioSource3DGetMinDistance = Marshal.GetDelegateForFunctionPointer<GetFloatFn>(ReadNext());
+            s_AudioSource3DSetMaxDistance = Marshal.GetDelegateForFunctionPointer<SetFloatFn>(ReadNext());
+            s_AudioSource3DGetMaxDistance = Marshal.GetDelegateForFunctionPointer<GetFloatFn>(ReadNext());
+
+            s_AudioStopSound = Marshal.GetDelegateForFunctionPointer<AudioStopSoundFn>(ReadNext());
+            s_AudioPlaySound3D = Marshal.GetDelegateForFunctionPointer<AudioPlaySound3DFn>(ReadNext());
         }
 
         // ====================================================================
@@ -1178,8 +1219,14 @@ namespace Kerberos
         internal static bool Game_IsPaused()
             => s_GameIsPaused?.Invoke() != 0;
 
-        internal static void Audio_PlaySound(ulong soundHandle, float volume)
-            => s_AudioPlaySound?.Invoke(soundHandle, volume);
+        internal static ulong Audio_PlaySound(ulong soundHandle, float volume, float pitch)
+            => s_AudioPlaySound?.Invoke(soundHandle, volume, pitch) ?? 0;
+
+        internal static ulong Audio_PlaySound3D(ulong soundHandle, float x, float y, float z, float volume, float pitch)
+            => s_AudioPlaySound3D?.Invoke(soundHandle, x, y, z, volume, pitch) ?? 0;
+
+        internal static void Audio_StopSound(ulong voiceHandle)
+            => s_AudioStopSound?.Invoke(voiceHandle);
 
         internal static void ParticleEmitterComponent_SetActive(ulong entityID, bool active)
             => s_ParticleEmitterSetActive?.Invoke(entityID, active ? (byte)1 : (byte)0);
@@ -1228,6 +1275,31 @@ namespace Kerberos
             return s_AudioSource2DIsLooping?.Invoke(entityID) != 0;
         }
 
+        internal static bool AudioSource2DComponent_IsPlaying(ulong entityID)
+        {
+            return s_AudioSource2DIsPlaying?.Invoke(entityID) != 0;
+        }
+
+        internal static void AudioSource2DComponent_SetPitch(ulong entityID, float pitch)
+        {
+            s_AudioSource2DSetPitch?.Invoke(entityID, pitch);
+        }
+
+        internal static float AudioSource2DComponent_GetPitch(ulong entityID)
+        {
+            return s_AudioSource2DGetPitch?.Invoke(entityID) ?? 1.0f;
+        }
+
+        internal static void AudioSource2DComponent_SetPlayOnStart(ulong entityID, bool playOnStart)
+        {
+            s_AudioSource2DSetPlayOnStart?.Invoke(entityID, playOnStart ? (byte)1 : (byte)0);
+        }
+
+        internal static bool AudioSource2DComponent_GetPlayOnStart(ulong entityID)
+        {
+            return s_AudioSource2DGetPlayOnStart?.Invoke(entityID) != 0;
+        }
+
         // ------------------------- AudioSource3DComponent --------------------------
 
         internal static void AudioSource3DComponent_Play(ulong entityID)
@@ -1258,6 +1330,51 @@ namespace Kerberos
         internal static bool AudioSource3DComponent_IsLooping(ulong entityID)
         {
             return s_AudioSource3DIsLooping?.Invoke(entityID) != 0;
+        }
+
+        internal static bool AudioSource3DComponent_IsPlaying(ulong entityID)
+        {
+            return s_AudioSource3DIsPlaying?.Invoke(entityID) != 0;
+        }
+
+        internal static void AudioSource3DComponent_SetPitch(ulong entityID, float pitch)
+        {
+            s_AudioSource3DSetPitch?.Invoke(entityID, pitch);
+        }
+
+        internal static float AudioSource3DComponent_GetPitch(ulong entityID)
+        {
+            return s_AudioSource3DGetPitch?.Invoke(entityID) ?? 1.0f;
+        }
+
+        internal static void AudioSource3DComponent_SetPlayOnStart(ulong entityID, bool playOnStart)
+        {
+            s_AudioSource3DSetPlayOnStart?.Invoke(entityID, playOnStart ? (byte)1 : (byte)0);
+        }
+
+        internal static bool AudioSource3DComponent_GetPlayOnStart(ulong entityID)
+        {
+            return s_AudioSource3DGetPlayOnStart?.Invoke(entityID) != 0;
+        }
+
+        internal static void AudioSource3DComponent_SetMinDistance(ulong entityID, float minDistance)
+        {
+            s_AudioSource3DSetMinDistance?.Invoke(entityID, minDistance);
+        }
+
+        internal static float AudioSource3DComponent_GetMinDistance(ulong entityID)
+        {
+            return s_AudioSource3DGetMinDistance?.Invoke(entityID) ?? 1.0f;
+        }
+
+        internal static void AudioSource3DComponent_SetMaxDistance(ulong entityID, float maxDistance)
+        {
+            s_AudioSource3DSetMaxDistance?.Invoke(entityID, maxDistance);
+        }
+
+        internal static float AudioSource3DComponent_GetMaxDistance(ulong entityID)
+        {
+            return s_AudioSource3DGetMaxDistance?.Invoke(entityID) ?? 50.0f;
         }
 
         internal static bool Physics_Raycast(ref Vector3 origin, ref Vector3 direction, float maxDistance, out Vector3 hitPoint, out Vector3 hitNormal, out ulong entityID)

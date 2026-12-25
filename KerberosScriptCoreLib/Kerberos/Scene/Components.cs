@@ -507,6 +507,32 @@ namespace Kerberos.Scene
 
     public class AudioSource2DComponent : Component
     {
+        public float Volume
+        {
+            get => InternalCalls.AudioSource2DComponent_GetVolume(Entity.GetID());
+            set => InternalCalls.AudioSource2DComponent_SetVolume(Entity.GetID(), value);
+        }
+
+        public float Pitch
+        {
+            get => InternalCalls.AudioSource2DComponent_GetPitch(Entity.GetID());
+            set => InternalCalls.AudioSource2DComponent_SetPitch(Entity.GetID(), value);
+        }
+
+        public bool Loop
+        {
+            get => InternalCalls.AudioSource2DComponent_IsLooping(Entity.GetID());
+            set => InternalCalls.AudioSource2DComponent_SetLooping(Entity.GetID(), value);
+        }
+
+        public bool PlayOnStart
+        {
+            get => InternalCalls.AudioSource2DComponent_GetPlayOnStart(Entity.GetID());
+            set => InternalCalls.AudioSource2DComponent_SetPlayOnStart(Entity.GetID(), value);
+        }
+
+        public bool IsPlaying => InternalCalls.AudioSource2DComponent_IsPlaying(Entity.GetID());
+
         public void Play() => InternalCalls.AudioSource2DComponent_Play(Entity.GetID());
 
         public void Stop() => InternalCalls.AudioSource2DComponent_Stop(Entity.GetID());
@@ -514,6 +540,44 @@ namespace Kerberos.Scene
 
     public class AudioSource3DComponent : Component
     {
+        public float Volume
+        {
+            get => InternalCalls.AudioSource3DComponent_GetVolume(Entity.GetID());
+            set => InternalCalls.AudioSource3DComponent_SetVolume(Entity.GetID(), value);
+        }
+
+        public float Pitch
+        {
+            get => InternalCalls.AudioSource3DComponent_GetPitch(Entity.GetID());
+            set => InternalCalls.AudioSource3DComponent_SetPitch(Entity.GetID(), value);
+        }
+
+        public bool Loop
+        {
+            get => InternalCalls.AudioSource3DComponent_IsLooping(Entity.GetID());
+            set => InternalCalls.AudioSource3DComponent_SetLooping(Entity.GetID(), value);
+        }
+
+        public bool PlayOnStart
+        {
+            get => InternalCalls.AudioSource3DComponent_GetPlayOnStart(Entity.GetID());
+            set => InternalCalls.AudioSource3DComponent_SetPlayOnStart(Entity.GetID(), value);
+        }
+
+        public bool IsPlaying => InternalCalls.AudioSource3DComponent_IsPlaying(Entity.GetID());
+
+        public float MinDistance
+        {
+            get => InternalCalls.AudioSource3DComponent_GetMinDistance(Entity.GetID());
+            set => InternalCalls.AudioSource3DComponent_SetMinDistance(Entity.GetID(), value);
+        }
+
+        public float MaxDistance
+        {
+            get => InternalCalls.AudioSource3DComponent_GetMaxDistance(Entity.GetID());
+            set => InternalCalls.AudioSource3DComponent_SetMaxDistance(Entity.GetID(), value);
+        }
+
         public void Play() => InternalCalls.AudioSource3DComponent_Play(Entity.GetID());
 
         public void Stop() => InternalCalls.AudioSource3DComponent_Stop(Entity.GetID());

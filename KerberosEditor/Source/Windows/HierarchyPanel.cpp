@@ -2338,8 +2338,16 @@ void HierarchyPanel::DrawComponents(const Entity entity)
             ImGui::Separator();
 
             ImGui::Checkbox("Loop", &audioComp.Loop);
+            ImGui::Checkbox("Play On Start", &audioComp.PlayOnStart);
 
             ImGui::DragFloat("Volume", &audioComp.Volume, 0.01f, 0.0f, 1.0f);
+            ImGui::DragFloat("Pitch", &audioComp.Pitch, 0.01f, 0.05f, 4.0f);
+
+            int busIndex = static_cast<int>(audioComp.Bus);
+            static const char* busNames[] = { "Sfx", "Music", "Ui" };
+            if (ImGui::Combo("Bus", &busIndex, busNames, IM_ARRAYSIZE(busNames))) {
+                audioComp.Bus = static_cast<AudioBus>(busIndex);
+            }
 
             ImGui::TreePop();
         }
@@ -2376,8 +2384,41 @@ void HierarchyPanel::DrawComponents(const Entity entity)
             ImGui::Separator();
 
             ImGui::Checkbox("Loop", &audioComp.Loop);
+            ImGui::Checkbox("Play On Start", &audioComp.PlayOnStart);
 
             ImGui::DragFloat("Volume", &audioComp.Volume, 0.01f, 0.0f, 1.0f);
+            ImGui::DragFloat("Pitch", &audioComp.Pitch, 0.01f, 0.05f, 4.0f);
+
+            int busIndex = static_cast<int>(audioComp.Bus);
+            static const char* busNames[] = { "Sfx", "Music", "Ui" };
+            if (ImGui::Combo("Bus", &busIndex, busNames, IM_ARRAYSIZE(busNames))) {
+                audioComp.Bus = static_cast<AudioBus>(busIndex);
+            }
+
+            ImGui::Separator();
+            ImGui::Text("3D Attenuation");
+
+            ImGui::DragFloat("Min Distance", &audioComp.MinDistance, 0.05f, 0.0f, 500.0f);
+            ImGui::DragFloat("Max Distance", &audioComp.MaxDistance, 0.1f, 0.0f, 1000.0f);
+            ImGui::DragFloat("Rolloff", &audioComp.Rolloff, 0.01f, 0.0f, 20.0f);
+            ImGui::DragFloat("Doppler Factor", &audioComp.DopplerFactor, 0.01f, 0.0f, 5.0f);
+
+            int attenuationIndex = static_cast<int>(audioComp.AttenuationModel);
+            static const char* attenuationNames[] = { "None", "Inverse", "Linear", "Exponential" };
+            if (ImGui::Combo("Attenuation", &attenuationIndex, attenuationNames, IM_ARRAYSIZE(attenuationNames))) {
+                audioComp.AttenuationModel = static_cast<AudioAttenuation>(attenuationIndex);
+            }
+
+            ImGui::Separator();
+            ImGui::Text("Directional Cone");
+
+            ImGui::DragFloat("Inner Cone Angle", &audioComp.InnerConeAngle, 0.5f, 0.0f, 360.0f, "%.1f deg");
+            ImGui::DragFloat("Outer Cone Angle", &audioComp.OuterConeAngle, 0.5f, 0.0f, 360.0f, "%.1f deg");
+            ImGui::DragFloat("Outer Cone Gain", &audioComp.OuterConeGain, 0.005f, 0.0f, 1.0f);
+
+            if (audioComp.InnerConeAngle > audioComp.OuterConeAngle) {
+                audioComp.InnerConeAngle = audioComp.OuterConeAngle;
+            }
 
             ImGui::TreePop();
         }

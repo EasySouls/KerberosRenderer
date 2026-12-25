@@ -30,6 +30,53 @@ namespace Kerberos {
 
 namespace {
 
+const char* AudioAttenuationToString(const AudioAttenuation attenuation)
+{
+    switch (attenuation)
+    {
+        case AudioAttenuation::None:        return "None";
+        case AudioAttenuation::Inverse:     return "Inverse";
+        case AudioAttenuation::Linear:      return "Linear";
+        case AudioAttenuation::Exponential: return "Exponential";
+    }
+    return "Inverse";
+}
+
+AudioAttenuation AudioAttenuationFromString(const std::string& value, const AudioAttenuation fallback)
+{
+    if (value == "None") return AudioAttenuation::None;
+    if (value == "Inverse") return AudioAttenuation::Inverse;
+    if (value == "Linear") return AudioAttenuation::Linear;
+    if (value == "Exponential") return AudioAttenuation::Exponential;
+    return fallback;
+}
+
+const char* AudioBusToString(const AudioBus bus)
+{
+    switch (bus)
+    {
+        case AudioBus::Sfx:   return "Sfx";
+        case AudioBus::Music: return "Music";
+        case AudioBus::Ui:    return "Ui";
+    }
+    return "Sfx";
+}
+
+AudioBus AudioBusFromString(const std::string& value, const AudioBus fallback)
+{
+    if (value == "Sfx") return AudioBus::Sfx;
+    if (value == "Music") return AudioBus::Music;
+    if (value == "Ui") return AudioBus::Ui;
+    return fallback;
+}
+
+template <typename T>
+T ReadOptional(const YAML::Node& node, const char* key, const T& fallback)
+{
+    const YAML::Node value = node[key];
+    return value ? value.as<T>() : fallback;
+}
+
 const char* BlackboardTypeName(const BlackboardValue& value)
 {
     return std::visit([]<typename Type>([[maybe_unused]] const Type& typedValue) -> const char* {
@@ -415,7 +462,18 @@ static void SerializeEntity(YAML::Emitter& out, const Entity entity)
         out << YAML::Key << "SoundAsset" << YAML::Value
             << (audioSource.SoundAsset ? audioSource.SoundAsset->GetHandle() : UUID::Invalid());
         out << YAML::Key << "Loop" << YAML::Value << audioSource.Loop;
+        out << YAML::Key << "PlayOnStart" << YAML::Value << audioSource.PlayOnStart;
         out << YAML::Key << "Volume" << YAML::Value << audioSource.Volume;
+        out << YAML::Key << "Pitch" << YAML::Value << audioSource.Pitch;
+        out << YAML::Key << "Bus" << YAML::Value << AudioBusToString(audioSource.Bus);
+        out << YAML::Key << "MinDistance" << YAML::Value << audioSource.MinDistance;
+        out << YAML::Key << "MaxDistance" << YAML::Value << audioSource.MaxDistance;
+        out << YAML::Key << "Rolloff" << YAML::Value << audioSource.Rolloff;
+        out << YAML::Key << "DopplerFactor" << YAML::Value << audioSource.DopplerFactor;
+        out << YAML::Key << "AttenuationModel" << YAML::Value << AudioAttenuationToString(audioSource.AttenuationModel);
+        out << YAML::Key << "InnerConeAngle" << YAML::Value << audioSource.InnerConeAngle;
+        out << YAML::Key << "OuterConeAngle" << YAML::Value << audioSource.OuterConeAngle;
+        out << YAML::Key << "OuterConeGain" << YAML::Value << audioSource.OuterConeGain;
         out << YAML::EndMap;
     }
 
@@ -426,7 +484,10 @@ static void SerializeEntity(YAML::Emitter& out, const Entity entity)
         out << YAML::Key << "SoundAsset" << YAML::Value
             << (audioSource.SoundAsset ? audioSource.SoundAsset->GetHandle() : UUID::Invalid());
         out << YAML::Key << "Loop" << YAML::Value << audioSource.Loop;
+        out << YAML::Key << "PlayOnStart" << YAML::Value << audioSource.PlayOnStart;
         out << YAML::Key << "Volume" << YAML::Value << audioSource.Volume;
+        out << YAML::Key << "Pitch" << YAML::Value << audioSource.Pitch;
+        out << YAML::Key << "Bus" << YAML::Value << AudioBusToString(audioSource.Bus);
         out << YAML::EndMap;
     }
 
@@ -999,23 +1060,47 @@ Entity SceneSerializer::DeserializeEntity(const Ref<Scene>& scene, const YAML::N
 
     if (auto audioSource3DComponent = node["AudioSource3DComponent"]) {
         auto& audioSource3D = deserializedEntity.AddComponent<AudioSource3DComponent>();
-        audioSource3D.SoundAsset =
-            AssetManager::GetAsset<Sound>(AssetHandle(audioSource3DComponent["SoundAsset"].as<uint64_t>()));
-        audioSource3D.Loop = audioSource3DComponent["Loop"].as<bool>();
-        audioSource3D.Volume = audioSource3DComponent["Volume"].as<float>();
+        if (const YAML::Node assetNode = audioSource3DComponent["SoundAsset"]) {
+            const uint64_t handle = assetNode.as<uint64_t>();
+            if (handle != 0)
+                audioSource3D.SoundAsset = AssetManager::GetAsset<Sound>(AssetHandle(handle));
+        }
+        audioSource3D.Loop = ReadOptional<bool>(audioSource3DComponent, "Loop", audioSource3D.Loop);
+        audioSource3D.PlayOnStart = ReadOptional<bool>(audioSource3DComponent, "PlayOnStart", audioSource3D.PlayOnStart);
+        audioSource3D.Volume = ReadOptional<float>(audioSource3DComponent, "Volume", audioSource3D.Volume);
+        audioSource3D.Pitch = ReadOptional<float>(audioSource3DComponent, "Pitch", audioSource3D.Pitch);
+        audioSource3D.Bus = AudioBusFromString(
+            ReadOptional<std::string>(audioSource3DComponent, "Bus", AudioBusToString(audioSource3D.Bus)), audioSource3D.Bus);
+        audioSource3D.MinDistance = ReadOptional<float>(audioSource3DComponent, "MinDistance", audioSource3D.MinDistance);
+        audioSource3D.MaxDistance = ReadOptional<float>(audioSource3DComponent, "MaxDistance", audioSource3D.MaxDistance);
+        audioSource3D.Rolloff = ReadOptional<float>(audioSource3DComponent, "Rolloff", audioSource3D.Rolloff);
+        audioSource3D.DopplerFactor = ReadOptional<float>(audioSource3DComponent, "DopplerFactor", audioSource3D.DopplerFactor);
+        audioSource3D.AttenuationModel = AudioAttenuationFromString(
+            ReadOptional<std::string>(audioSource3DComponent, "AttenuationModel", AudioAttenuationToString(audioSource3D.AttenuationModel)),
+            audioSource3D.AttenuationModel);
+        audioSource3D.InnerConeAngle = ReadOptional<float>(audioSource3DComponent, "InnerConeAngle", audioSource3D.InnerConeAngle);
+        audioSource3D.OuterConeAngle = ReadOptional<float>(audioSource3DComponent, "OuterConeAngle", audioSource3D.OuterConeAngle);
+        audioSource3D.OuterConeGain = ReadOptional<float>(audioSource3DComponent, "OuterConeGain", audioSource3D.OuterConeGain);
     }
 
     if (auto audioSource2DComponent = node["AudioSource2DComponent"]) {
         auto& audioSource2D = deserializedEntity.AddComponent<AudioSource2DComponent>();
-        audioSource2D.SoundAsset =
-            AssetManager::GetAsset<Sound>(AssetHandle(audioSource2DComponent["SoundAsset"].as<uint64_t>()));
-        audioSource2D.Loop = audioSource2DComponent["Loop"].as<bool>();
-        audioSource2D.Volume = audioSource2DComponent["Volume"].as<float>();
+        if (const YAML::Node assetNode = audioSource2DComponent["SoundAsset"]) {
+            const uint64_t handle = assetNode.as<uint64_t>();
+            if (handle != 0)
+                audioSource2D.SoundAsset = AssetManager::GetAsset<Sound>(AssetHandle(handle));
+        }
+        audioSource2D.Loop = ReadOptional<bool>(audioSource2DComponent, "Loop", audioSource2D.Loop);
+        audioSource2D.PlayOnStart = ReadOptional<bool>(audioSource2DComponent, "PlayOnStart", audioSource2D.PlayOnStart);
+        audioSource2D.Volume = ReadOptional<float>(audioSource2DComponent, "Volume", audioSource2D.Volume);
+        audioSource2D.Pitch = ReadOptional<float>(audioSource2DComponent, "Pitch", audioSource2D.Pitch);
+        audioSource2D.Bus = AudioBusFromString(
+            ReadOptional<std::string>(audioSource2DComponent, "Bus", AudioBusToString(audioSource2D.Bus)), audioSource2D.Bus);
     }
 
     if (auto audioListenerComponent = node["AudioListenerComponent"]) {
         auto& audioListener = deserializedEntity.AddComponent<AudioListenerComponent>();
-        audioListener.Volume = audioListenerComponent["Volume"].as<float>();
+        audioListener.Volume = ReadOptional<float>(audioListenerComponent, "Volume", audioListener.Volume);
     }
 
     if (auto particleEmitterComponent = node["ParticleEmitterComponent"]) {

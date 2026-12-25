@@ -62,12 +62,17 @@ namespace Kerberos
 		, m_AnimationRuntime(*this)
 		, m_RagdollSystem(*this)
 		, m_AISystem(*this)
+        , m_AudioSystem(*this)
 	{
 		m_Registry = entt::basic_registry();
 	}
 
 	Scene::~Scene()
 	{
+		/// Stop scene-owned playback before the registry is destroyed. The
+		/// application-wide AudioManager may already be gone during shutdown.
+		m_AudioSystem.StopAll();
+
 		/// Destroy all entities in the scene
 		m_Registry.clear<entt::entity>();
 	}
@@ -129,6 +134,8 @@ namespace Kerberos
 		m_PhysicsSystem->Cleanup();
 
 		ScriptEngine::OnRuntimeStop();
+
+		m_AudioSystem.StopAll();
 	}
 
 	void Scene::OnSimulationStart()
@@ -145,6 +152,8 @@ namespace Kerberos
 		StopAnimators();
 		m_RagdollSystem.Cleanup();
 		m_PhysicsSystem->Cleanup();
+
+		m_AudioSystem.StopAll();
 	}
 
 	void Scene::StartAnimators()
@@ -202,6 +211,8 @@ namespace Kerberos
 		m_UISystem.Update(*this, { static_cast<float>(m_ViewportWidth), static_cast<float>(m_ViewportHeight) },
 		                  camera.GetViewProjectionMatrix(), {}, false);
 
+		m_AudioSystem.Update(&camera, ts, false);
+
 		Render3DEditor(camera, ts);
 	}
 
@@ -228,6 +239,8 @@ namespace Kerberos
 
 		m_UISystem.Update(*this, { static_cast<float>(m_ViewportWidth), static_cast<float>(m_ViewportHeight) },
 		                  camera.GetViewProjectionMatrix(), {}, false);
+
+		m_AudioSystem.Update(&camera, ts, false);
 
 		Render3DEditor(camera, ts);
 	}
@@ -294,7 +307,7 @@ namespace Kerberos
 		}
 
 		/// Audio keeps running in every state so pause/UI cues and fades finish.
-		Application::Get().GetAudioManager()->Update();
+		m_AudioSystem.Update(nullptr, ts, true);
 
         m_AnimationRuntime.FinalizePose(ts);
 
@@ -630,6 +643,7 @@ Entity Scene::InstantiatePrefab(const Ref<Prefab>& prefab, const AssetHandle pre
 		m_UUIDToEntityMap.erase(entityUUID);
 #endif
 
+		m_AudioSystem.OnEntityDestroyed(enttId);
 		m_Registry.destroy(enttId);
 	}
 
@@ -728,10 +742,12 @@ Entity Scene::InstantiatePrefab(const Ref<Prefab>& prefab, const AssetHandle pre
 		if (entity.HasComponent<AudioSource2DComponent>())
 		{
 			newEntity.AddComponent<AudioSource2DComponent>(entity.GetComponent<AudioSource2DComponent>());
+			newEntity.GetComponent<AudioSource2DComponent>().IsPlaying = false;
 		}
 		if (entity.HasComponent<AudioSource3DComponent>())
 		{
 			newEntity.AddComponent<AudioSource3DComponent>(entity.GetComponent<AudioSource3DComponent>());
+			newEntity.GetComponent<AudioSource3DComponent>().IsPlaying = false;
 		}
 		if (entity.HasComponent<AudioListenerComponent>())
 		{

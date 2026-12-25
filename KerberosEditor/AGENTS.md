@@ -8,9 +8,12 @@ Applies to `KerberosEditor/Source/**`,
 ## Lifecycle and ownership
 
 `Application` owns the GLFW window, layer stack, `VulkanContext`, main-thread
-queue, GPU upload queue, and frame loop. `EditorLayer` owns editor-facing
-project/scene state, cameras, panels/windows, viewport state, selection, and
-editor UI lifecycle.
+queue, GPU upload queue, frame loop, and the application-wide `AudioManager`.
+`EditorLayer` owns editor-facing project/scene state, cameras, panels/windows,
+viewport state, selection, and editor UI lifecycle. `Scene` owns an `AudioSystem`
+that uses the application `AudioManager`; never create an audio device inside a
+scene. See `KerberosEngine/Source/Audio/AGENTS.md` for the audio ownership,
+voice, listener, and serialization contract.
 
 The application loop polls events, updates layers, captures and builds the
 scene `RenderPacket` on the main thread, hands it to `RenderThread`, builds

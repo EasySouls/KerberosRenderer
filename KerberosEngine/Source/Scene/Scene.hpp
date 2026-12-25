@@ -10,6 +10,7 @@
 #include "Assets/Asset.hpp"
 #include "AI/AISystem.hpp"
 #include "UI/UISystem.hpp"
+#include "Audio/AudioSystem.hpp"
 
 #include <entt/single_include/entt/entt.hpp>
 #include <span>
@@ -166,6 +167,9 @@ namespace Kerberos
 		UISystem& GetUISystem() { return m_UISystem; }
 		const UISystem& GetUISystem() const { return m_UISystem; }
 
+		AudioSystem& GetAudioSystem() { return m_AudioSystem; }
+		const AudioSystem& GetAudioSystem() const { return m_AudioSystem; }
+
 		/// Per-frame host input snapshot for the game UI (Play/Simulate/Edit).
 		void SetUIInput(const UIInputState& input) { m_UIInput = input; }
 		const UIInputState& GetUIInput() const { return m_UIInput; }
@@ -265,6 +269,7 @@ namespace Kerberos
 		RagdollSystem m_RagdollSystem;
         AISystem m_AISystem;
         UISystem m_UISystem;
+        AudioSystem m_AudioSystem;
         UIInputState m_UIInput{};
 
 		friend class Entity;
@@ -280,5 +285,6 @@ namespace Kerberos
         friend class SkinningSystem;
         friend class AISystem;
         friend class UISystem;
+        friend class AudioSystem;
 	};
 }

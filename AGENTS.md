@@ -17,6 +17,8 @@ Use the subsystem context files when working in their scopes:
   interaction, draw data, the UI render pass, and UI fonts.
 - `KerberosEngine/Source/AI/AGENTS.md` — AI identifiers, blackboards, state
   trees, node factory/registry, perception, movement, and C# authoring.
+- `KerberosEngine/Source/Audio/AGENTS.md` — audio backends, voices, buses,
+  3D spatialization, listener selection, and audio scripting.
 - `KerberosEditor/AGENTS.md` — editor lifecycle, panels, and project/scene
   flow.
 

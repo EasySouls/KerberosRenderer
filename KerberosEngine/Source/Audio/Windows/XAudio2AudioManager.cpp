@@ -1,427 +1,384 @@
 #include "XAudio2AudioManager.hpp"
 
-#include <ranges>
-#include <fstream>
-
 #include "Audio/Sound.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <ranges>
 
 import Kerberos;
 
-namespace Kerberos
+namespace Kerberos {
+
+XAudio2AudioManager::XAudio2Voice::~XAudio2Voice()
 {
-	XAudio2AudioManager::~XAudio2AudioManager()
-	{
-		XAudio2AudioManager::Shutdown();
-	}
+    if (SourceVoice)
+    {
+        SourceVoice->Stop();
+        SourceVoice->DestroyVoice();
+        SourceVoice = nullptr;
+    }
+}
 
-	void XAudio2AudioManager::Init()
-	{
-		HRESULT res = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-		if (res == RPC_E_CHANGED_MODE)
-		{
-			/// The calling thread (e.g. the UI thread) is already initialized in
-			/// another apartment. XAudio2 works from an STA, so reuse it instead
-			/// of failing and leaving the thread's COM apartment inconsistent.
-			m_ComInitialized = false;
-		}
-		else if (FAILED(res))
-		{
-			Log::CoreError("Failed to initialize COM library for XAudio2! HRESULT: {0}", res);
-			KBRAssert(false, "Failed to initialize COM library for XAudio2!");
-			throw std::runtime_error("Failed to initialize COM library for XAudio2!");
-		}
-		else
-		{
-			/// S_OK and S_FALSE both increase the per-thread COM ref count.
-			m_ComInitialized = true;
-		}
+XAudio2AudioManager::~XAudio2AudioManager()
+{
+    Shutdown();
+}
 
-		res = XAudio2Create(&m_XAudio2, 0, XAUDIO2_USE_DEFAULT_PROCESSOR);
-		if (FAILED(res))
-		{
-			Log::CoreError("Failed to create XAudio2 instance! HRESULT: {0}", res);
-            KBRAssert(false, "Failed to create XAudio2 instance!");
-			throw std::runtime_error("Failed to create XAudio2 instance!");
-		}
+void XAudio2AudioManager::Init()
+{
+    if (m_XAudio2Initialized)
+        return;
 
-		res = m_XAudio2->CreateMasteringVoice(&m_MasteringVoice);
-		if (FAILED(res))
-		{
-			Log::CoreError("Failed to create XAudio2 mastering voice! HRESULT: {0}", res);
-            KBRAssert(false, "Failed to create XAudio2 mastering voice!");
-			throw std::runtime_error("Failed to create XAudio2 mastering voice!");
-		}
+    HRESULT res = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (res == RPC_E_CHANGED_MODE)
+    {
+        /// The calling thread (e.g. the UI thread) is already initialized in
+        /// another apartment. XAudio2 works from an STA, so reuse it instead
+        /// of failing and leaving the thread's COM apartment inconsistent.
+        m_ComInitialized = false;
+    }
+    else if (FAILED(res))
+    {
+        Log::CoreError("Failed to initialize COM library for XAudio2! HRESULT: {0}", res);
+        throw std::runtime_error("Failed to initialize COM library for XAudio2!");
+    }
+    else
+    {
+        /// S_OK and S_FALSE both increase the per-thread COM ref count.
+        m_ComInitialized = true;
+    }
+
+    res = XAudio2Create(&m_XAudio2, 0, XAUDIO2_USE_DEFAULT_PROCESSOR);
+    if (FAILED(res) || !m_XAudio2)
+    {
+        Log::CoreError("Failed to create XAudio2 instance! HRESULT: {0}", res);
+        Shutdown();
+        throw std::runtime_error("Failed to create XAudio2 instance!");
+    }
+    m_XAudio2Initialized = true;
+
+    res = m_XAudio2->CreateMasteringVoice(&m_MasteringVoice);
+    if (FAILED(res))
+    {
+        Log::CoreError("Failed to create XAudio2 mastering voice! HRESULT: {0}", res);
+        Shutdown();
+        throw std::runtime_error("Failed to create XAudio2 mastering voice!");
+    }
 
 #ifdef KBR_DEBUG
-		XAUDIO2_DEBUG_CONFIGURATION debugConfig;
-		debugConfig.TraceMask = XAUDIO2_LOG_ERRORS;
-		debugConfig.BreakMask = XAUDIO2_LOG_ERRORS;
-		debugConfig.LogThreadID = TRUE;
-		debugConfig.LogFileline = TRUE;
-		debugConfig.LogFunctionName = TRUE;
-		debugConfig.LogTiming = TRUE;
-		m_XAudio2->SetDebugConfiguration(&debugConfig);
-
+    XAUDIO2_DEBUG_CONFIGURATION debugConfig{};
+    debugConfig.TraceMask = XAUDIO2_LOG_ERRORS;
+    debugConfig.BreakMask = XAUDIO2_LOG_ERRORS;
+    debugConfig.LogThreadID = TRUE;
+    debugConfig.LogFileline = TRUE;
+    debugConfig.LogFunctionName = TRUE;
+    debugConfig.LogTiming = TRUE;
+    m_XAudio2->SetDebugConfiguration(&debugConfig);
 #endif
 
-		Log::CoreInfo("XAudio2AudioManager initialized successfully.");
-	}
+    Log::CoreInfo("XAudio2AudioManager initialized successfully.");
+}
 
+void XAudio2AudioManager::Update()
+{
+    for (auto it = m_ActiveVoices.begin(); it != m_ActiveVoices.end();)
+    {
+        XAudio2Voice& voice = *it->second;
+        XAUDIO2_VOICE_STATE state{};
+        if (voice.SourceVoice)
+            voice.SourceVoice->GetState(&state);
 
-	void XAudio2AudioManager::Update()
-	{
-		for (auto it = m_PlayingAudios.begin(); it != m_PlayingAudios.end(); )
-		{
-			IXAudio2SourceVoice* sourceVoice = it->second;
-			XAUDIO2_VOICE_STATE state;
-			sourceVoice->GetState(&state);
-			if (state.BuffersQueued == 0)
-			{
-				const HRESULT res = sourceVoice->Stop();
-				if (FAILED(res))
-				{
-					Log::CoreError("Failed to stop source voice for audio: {0}", it->first.string());
-				}
-				sourceVoice->DestroyVoice();
-				Log::CoreTrace("Finished playing audio: {0}", it->first.string());
-				it = m_PlayingAudios.erase(it);
-			}
-			else
-			{
-				++it;
-			}
-		}
-	}
+        if (!voice.SourceVoice || state.BuffersQueued == 0)
+            it = m_ActiveVoices.erase(it);
+        else
+            ++it;
+    }
+}
 
-	void XAudio2AudioManager::Shutdown()
-	{
-		for (const auto& sourceVoice : m_PlayingAudios | std::views::values)
-		{
-			sourceVoice->Stop();
-			sourceVoice->DestroyVoice();
-		}
+void XAudio2AudioManager::Shutdown()
+{
+    m_ActiveVoices.clear();
 
-		if (m_MasteringVoice)
-		{
-			m_MasteringVoice->DestroyVoice();
-			m_MasteringVoice = nullptr;
-		}
-		if (m_XAudio2)
-		{
-			m_XAudio2->Release();
-			m_XAudio2 = nullptr;
-		}
-		if (m_ComInitialized)
-		{
-			CoUninitialize();
-			m_ComInitialized = false;
-		}
-	}
+    if (m_MasteringVoice)
+    {
+        m_MasteringVoice->DestroyVoice();
+        m_MasteringVoice = nullptr;
+    }
+    if (m_XAudio2)
+    {
+        m_XAudio2->Release();
+        m_XAudio2 = nullptr;
+    }
+    m_XAudio2Initialized = false;
 
-	Ref<Sound> XAudio2AudioManager::Load(const std::filesystem::path& filepath)
-	{
-		const AudioFormat format = DetectAudioFormat(filepath);
-		if (format == AudioFormat::FormatUnknown)
-		{
-			Log::CoreError("Unsupported audio format for file: {0}", filepath.string());
-			return nullptr;
-		}
-		if (format == AudioFormat::FormatPcm)
-		{
-			LoadWavFile(filepath);
+    if (m_ComInitialized)
+    {
+        CoUninitialize();
+        m_ComInitialized = false;
+    }
+}
 
-			const std::string soundName = filepath.stem().string();
+Ref<Sound> XAudio2AudioManager::Load(const std::filesystem::path& filepath)
+{
+    const std::string extension = filepath.extension().string();
+    if (extension != ".wav" && extension != ".WAV")
+    {
+        Log::CoreError("XAudio2 backend only supports WAV audio: {0}", filepath.string());
+        return nullptr;
+    }
 
-			Sound sound{ soundName };
-			const UUID soundUUID = sound.GetSoundID();
+    AudioData data;
+    if (!LoadWavFile(filepath, data))
+        return nullptr;
 
-			m_SoundUUIDToFilepath[soundUUID] = filepath;
+    m_LoadedWAVs[filepath] = std::move(data);
+    return CreateRef<Sound>(filepath.stem().string(), filepath);
+}
 
-			return CreateRef<Sound>(sound);
-		}
+AudioVoiceID XAudio2AudioManager::Play(const Ref<Sound>& sound, const AudioPlaySettings& settings)
+{
+    if (!m_XAudio2 || !m_MasteringVoice || !sound)
+        return InvalidAudioVoiceID;
 
-		Log::CoreError("Audio format not implemented for file: {0}", filepath.string());
-		return nullptr;
-	}
+    const auto dataIt = m_LoadedWAVs.find(sound->GetFilepath());
+    if (dataIt == m_LoadedWAVs.end())
+    {
+        Log::CoreError("WAV file not loaded: {0}", sound->GetFilepath().string());
+        return InvalidAudioVoiceID;
+    }
 
-	void XAudio2AudioManager::Play(const std::filesystem::path& filepath)
-	{
-		const auto it = m_LoadedWAVs.find(filepath);
-		if (it == m_LoadedWAVs.end()) {
-			Log::CoreError("WAV file not loaded: {0}", filepath.string());
-			return;
-		}
+    const AudioData& data = dataIt->second;
+    if (data.buffer.empty() || !data.wfx.nChannels || !data.wfx.nSamplesPerSec)
+    {
+        Log::CoreError("WAV file has no audio data: {0}", sound->GetFilepath().string());
+        return InvalidAudioVoiceID;
+    }
 
-		if (const auto existingIt = m_PlayingAudios.find(filepath); existingIt != m_PlayingAudios.end())
-		{
-			const auto& existingAudio = existingIt->second;
-			existingAudio->Stop();
-			existingAudio->DestroyVoice();
-			m_PlayingAudios.erase(existingIt);
-			Log::CoreWarn("Stopping sound before playing it: {0}", filepath.string());
-		}
+    auto voice = std::make_unique<XAudio2Voice>();
 
-		const AudioData& soundData = it->second;
-		IXAudio2SourceVoice* sourceVoice;
+    HRESULT res = m_XAudio2->CreateSourceVoice(&voice->SourceVoice, &data.wfx);
+    if (FAILED(res) || !voice->SourceVoice)
+    {
+        Log::CoreError("Failed to create XAudio2 source voice for: {0}", sound->GetFilepath().string());
+        return InvalidAudioVoiceID;
+    }
 
-		if (soundData.buffer.empty()) {
-			Log::CoreError("WAV file has no audio data: {0}", filepath.string());
-			return;
-		}
+    XAUDIO2_BUFFER buffer{};
+    buffer.AudioBytes = static_cast<UINT32>(data.buffer.size());
+    buffer.pAudioData = data.buffer.data();
+    buffer.Flags = XAUDIO2_END_OF_STREAM;
+    buffer.LoopCount = settings.Loop ? XAUDIO2_LOOP_INFINITE : 0;
 
-		HRESULT res = m_XAudio2->CreateSourceVoice(&sourceVoice, &soundData.wfx);
-		if (FAILED(res)) {
-			Log::CoreError("Failed to create source voice for WAV file: {0}", filepath.string());
-			return;
-		}
-		XAUDIO2_BUFFER buffer = {};
-		buffer.AudioBytes = static_cast<uint32_t>(soundData.buffer.size());
-		buffer.pAudioData = soundData.buffer.data();
-		buffer.Flags = XAUDIO2_END_OF_STREAM;
+    res = voice->SourceVoice->SubmitSourceBuffer(&buffer);
+    if (FAILED(res))
+    {
+        Log::CoreError("Failed to submit XAudio2 source buffer for: {0}", sound->GetFilepath().string());
+        return InvalidAudioVoiceID;
+    }
 
-		res = sourceVoice->SubmitSourceBuffer(&buffer);
-		if (FAILED(res)) {
-			Log::CoreError("Failed to submit source buffer for WAV file: {0}", filepath.string());
-			sourceVoice->DestroyVoice();
-			return;
-		}
+    voice->SourceVoice->SetVolume(std::max(0.0f, settings.Volume));
+    voice->SourceVoice->SetFrequencyRatio(std::max(0.01f, settings.Pitch));
 
-		res = sourceVoice->Start();
-		if (FAILED(res)) {
-			Log::CoreError("Failed to start source voice for WAV file: {0}", filepath.string());
-			sourceVoice->DestroyVoice();
-			return;
-		}
+    res = voice->SourceVoice->Start();
+    if (FAILED(res))
+    {
+        Log::CoreError("Failed to start XAudio2 source voice for: {0}", sound->GetFilepath().string());
+        return InvalidAudioVoiceID;
+    }
 
-		m_PlayingAudios[filepath] = sourceVoice;
+    voice->AssetID = sound->GetHandle();
+    voice->Loop = settings.Loop;
 
-		Log::CoreInfo("Playing WAV file: {0}", filepath.string());
-	}
+    const AudioVoiceID id = m_NextVoiceID++;
+    m_ActiveVoices.emplace(id, std::move(voice));
+    return id;
+}
 
-	void XAudio2AudioManager::Play(const UUID& soundID)
-	{
-		const auto filepath = m_SoundUUIDToFilepath.find(soundID);
-		if (filepath == m_SoundUUIDToFilepath.end())
-		{
-			Log::CoreError("Sound ID not found: {0}", static_cast<uint64_t>(soundID));
-			return;
-		}
+void XAudio2AudioManager::Stop(const AudioVoiceID voiceID)
+{
+    const auto it = m_ActiveVoices.find(voiceID);
+    if (it != m_ActiveVoices.end())
+        m_ActiveVoices.erase(it);
+}
 
-		Play(filepath->second);
-	}
+void XAudio2AudioManager::StopAll()
+{
+    m_ActiveVoices.clear();
+}
 
-	void XAudio2AudioManager::Stop(const UUID& soundID)
-	{
-		const auto filepath = m_SoundUUIDToFilepath.find(soundID);
-		if (filepath == m_SoundUUIDToFilepath.end())
-		{
-			Log::CoreError("Sound ID not found: {0}", static_cast<uint64_t>(soundID));
-			return;
-		}
+void XAudio2AudioManager::SetListener(const AudioListenerState& listenerState)
+{
+    m_ListenerState = listenerState;
+    if (m_MasteringVoice)
+        m_MasteringVoice->SetVolume(std::max(0.0f, listenerState.Volume));
+}
 
-		const auto it = m_PlayingAudios.find(filepath->second);
-		if (it == m_PlayingAudios.end())
-		{
-			Log::CoreError("Sound is not currently playing: {0}", filepath->second.string());
-			return;
-		}
+bool XAudio2AudioManager::IsVoiceValid(const AudioVoiceID voiceID) const
+{
+    return m_ActiveVoices.contains(voiceID);
+}
 
-		IXAudio2SourceVoice* sourceVoice = it->second;
-		const HRESULT res = sourceVoice->Stop();
-		if (FAILED(res))
-		{
-			Log::CoreError("Failed to stop source voice for audio: {0}", filepath->second.string());
-			return;
-		}
+bool XAudio2AudioManager::IsVoicePlaying(const AudioVoiceID voiceID) const
+{
+    const XAudio2Voice* voice = FindVoice(voiceID);
+    if (!voice || !voice->SourceVoice)
+        return false;
 
-		sourceVoice->DestroyVoice();
-		m_PlayingAudios.erase(it);
-	}
+    XAUDIO2_VOICE_STATE state{};
+    voice->SourceVoice->GetState(&state);
+    return state.BuffersQueued > 0;
+}
 
-	void XAudio2AudioManager::IncreaseVolume(const UUID& soundID, const float delta)
-	{
-		const auto filepath = m_SoundUUIDToFilepath.find(soundID);
-		if (filepath == m_SoundUUIDToFilepath.end())
-		{
-			Log::CoreError("Sound ID not found: {0}", static_cast<uint64_t>(soundID));
-			return;
-		}
+// The fallback backend is intentionally non-spatial. These calls are accepted
+// so AudioSystem can drive either backend with the same interface.
+void XAudio2AudioManager::SetVoicePosition(AudioVoiceID, const glm::vec3&)
+{}
 
-		const auto audio = m_PlayingAudios.find(filepath->second);
-		if (audio == m_PlayingAudios.end())
-		{
-			Log::CoreError("You can only increase the volume of a sound currently playing: {0}", filepath->second.string());
-			return;
-		}
+void XAudio2AudioManager::SetVoiceVelocity(AudioVoiceID, const glm::vec3&)
+{}
 
-		float currentVolume = 0;
-		audio->second->GetVolume(&currentVolume);
+void XAudio2AudioManager::SetVoiceDirection(AudioVoiceID, const glm::vec3&)
+{}
 
-		if (const HRESULT res = audio->second->SetVolume(currentVolume + delta); FAILED(res))
-		{
-			Log::CoreError("Failed to increase volume for sound: {0}", filepath->second.string());
-		}
-	}
+void XAudio2AudioManager::SetVoiceVolume(const AudioVoiceID voiceID, const float volume)
+{
+    const XAudio2Voice* voice = FindVoice(voiceID);
+    if (!voice || !voice->SourceVoice)
+        return;
 
-	void XAudio2AudioManager::DecreaseVolume(const UUID& soundID, const float delta)
-	{
-		const auto filepath = m_SoundUUIDToFilepath.find(soundID);
-		if (filepath == m_SoundUUIDToFilepath.end())
-		{
-			Log::CoreError("Sound ID not found: {0}", static_cast<uint64_t>(soundID));
-			return;
-		}
+    voice->SourceVoice->SetVolume(std::max(0.0f, volume));
+}
 
-		const auto audio = m_PlayingAudios.find(filepath->second);
-		if (audio == m_PlayingAudios.end())
-		{
-			Log::CoreError("You can only decrease the volume of a sound currently playing: {0}", filepath->second.string());
-			return;
-		}
+void XAudio2AudioManager::IncreaseVoiceVolume(const AudioVoiceID voiceID, const float delta)
+{
+    const XAudio2Voice* voice = FindVoice(voiceID);
+    if (!voice || !voice->SourceVoice)
+        return;
 
-		float currentVolume = 0;
-		audio->second->GetVolume(&currentVolume);
+    float currentVolume = 0.0f;
+    voice->SourceVoice->GetVolume(&currentVolume);
+    voice->SourceVoice->SetVolume(std::max(0.0f, currentVolume + delta));
+}
 
-		if (const HRESULT res = audio->second->SetVolume(currentVolume - delta); FAILED(res))
-		{
-			Log::CoreError("Failed to decrease volume for sound: {0}", filepath->second.string());
-		}
-	}
+void XAudio2AudioManager::DecreaseVoiceVolume(const AudioVoiceID voiceID, const float delta)
+{
+    const XAudio2Voice* voice = FindVoice(voiceID);
+    if (!voice || !voice->SourceVoice)
+        return;
 
-	void XAudio2AudioManager::SetVolume(const UUID& soundID, const float volume)
-	{
-		const auto filepath = m_SoundUUIDToFilepath.find(soundID);
-		if (filepath == m_SoundUUIDToFilepath.end())
-		{
-			Log::CoreError("Sound ID not found: {0}", static_cast<uint64_t>(soundID));
-			return;
-		}
+    float currentVolume = 0.0f;
+    voice->SourceVoice->GetVolume(&currentVolume);
+    voice->SourceVoice->SetVolume(std::max(0.0f, currentVolume - delta));
+}
 
-		const auto audio = m_PlayingAudios.find(filepath->second);
-		if (audio == m_PlayingAudios.end())
-		{
-			Log::CoreError("You can only set the volume of a sound currently playing: {0}", filepath->second.string());
-			return;
-		}
+void XAudio2AudioManager::SetVoicePitch(const AudioVoiceID voiceID, const float pitch)
+{
+    const XAudio2Voice* voice = FindVoice(voiceID);
+    if (!voice || !voice->SourceVoice)
+        return;
 
-		if (const HRESULT res = audio->second->SetVolume(volume); FAILED(res))
-		{
-			Log::CoreError("Failed to set volume for sound: {0}", filepath->second.string());
-		}
-	}
+    voice->SourceVoice->SetFrequencyRatio(std::max(0.01f, pitch));
+}
 
-	void XAudio2AudioManager::ResetVolume(const UUID& soundID)
-	{
-		SetVolume(soundID, 1.0f);
-	}
+void XAudio2AudioManager::SetVoiceLooping(const AudioVoiceID voiceID, const bool looping)
+{
+    XAudio2Voice* voice = FindVoice(voiceID);
+    if (!voice)
+        return;
 
-	void XAudio2AudioManager::Mute(const UUID& soundID)
-	{
-		SetVolume(soundID, 0.0f);
-	}
+    // Runtime loop changes require resubmitting the source buffer; this is a
+    // non-spatial fallback, so only record the requested state.
+    voice->Loop = looping;
+}
 
+XAudio2AudioManager::XAudio2Voice* XAudio2AudioManager::FindVoice(const AudioVoiceID voiceID) const
+{
+    const auto it = m_ActiveVoices.find(voiceID);
+    return it != m_ActiveVoices.end() ? it->second.get() : nullptr;
+}
 
-	AudioFormat XAudio2AudioManager::DetectAudioFormat(const std::filesystem::path& filepath)
-	{
-		const std::string extension = filepath.extension().string();
-		if (extension == ".wav" || extension == ".WAV")
-		{
-			return AudioFormat::FormatPcm;
-		}
-		if (extension == ".adpcm" || extension == ".ADPCM")
-		{
-			return AudioFormat::FormatAdpcm;
-		}
-		if (extension == ".f32" || extension == ".F32")
-		{
-			return AudioFormat::FormatIeeeFloat;
-		}
-		return AudioFormat::FormatUnknown;
-	}
+bool XAudio2AudioManager::LoadWavFile(const std::filesystem::path& filepath, AudioData& outData)
+{
+    std::ifstream file(filepath, std::ios::binary);
+    if (!file)
+    {
+        Log::CoreError("Failed to open WAV file: {0}", filepath.string());
+        return false;
+    }
 
-	void XAudio2AudioManager::LoadWavFile(const std::filesystem::path& filepath)
-	{
-		std::ifstream file(filepath, std::ios::binary);
-		if (!file) {
-			Log::CoreError("Failed to open WAV file: {0}", filepath.string());
-			return;
-		}
+    char chunkId[4]{};
+    file.read(chunkId, 4);
+    if (std::strncmp(chunkId, "RIFF", 4) != 0)
+    {
+        Log::CoreError("Invalid WAV file (missing RIFF): {0}", filepath.string());
+        return false;
+    }
 
-		char chunkId[4];
-		file.read(chunkId, 4);
-		if (strncmp(chunkId, "RIFF", 4) != 0) {
-			Log::CoreError("Invalid WAV file (missing RIFF): {0}", filepath.string());
-			return;
-		}
+    DWORD chunkSize = 0;
+    file.read(reinterpret_cast<char*>(&chunkSize), 4);
 
-		DWORD chunkSize;
+    file.read(chunkId, 4);
+    if (std::strncmp(chunkId, "WAVE", 4) != 0)
+    {
+        Log::CoreError("Invalid WAV file (missing WAVE): {0}", filepath.string());
+        return false;
+    }
 
-		file.read(reinterpret_cast<char*>(&chunkSize), 4);
+    AudioData data;
+    bool foundFmt = false;
+    bool foundData = false;
 
-		file.read(chunkId, 4);
-		if (strncmp(chunkId, "WAVE", 4) != 0) {
-			Log::CoreError("Invalid WAV file (missing WAVE): {0}", filepath.string());
-			return;
-		}
+    while (file.read(chunkId, 4))
+    {
+        file.read(reinterpret_cast<char*>(&chunkSize), 4);
 
-		AudioData soundData;
-		bool foundFmt = false;
-		bool foundData = false;
+        if (std::strncmp(chunkId, "fmt ", 4) == 0)
+        {
+            file.read(reinterpret_cast<char*>(&data.wfx.wFormatTag), 2);
+            file.read(reinterpret_cast<char*>(&data.wfx.nChannels), 2);
+            file.read(reinterpret_cast<char*>(&data.wfx.nSamplesPerSec), 4);
+            file.read(reinterpret_cast<char*>(&data.wfx.nAvgBytesPerSec), 4);
+            file.read(reinterpret_cast<char*>(&data.wfx.nBlockAlign), 2);
+            file.read(reinterpret_cast<char*>(&data.wfx.wBitsPerSample), 2);
+            data.wfx.cbSize = 0;
 
-		// Parse chunks
-		while (file.read(chunkId, 4)) {
-			file.read(reinterpret_cast<char*>(&chunkSize), 4);
+            if (chunkSize > 16)
+                file.seekg(static_cast<std::streamoff>(chunkSize - 16), std::ios::cur);
 
-			if (strncmp(chunkId, "fmt ", 4) == 0) {
-				// Read format chunk
-				file.read(reinterpret_cast<char*>(&soundData.wfx.wFormatTag), 2);
-				file.read(reinterpret_cast<char*>(&soundData.wfx.nChannels), 2);
-				file.read(reinterpret_cast<char*>(&soundData.wfx.nSamplesPerSec), 4);
-				file.read(reinterpret_cast<char*>(&soundData.wfx.nAvgBytesPerSec), 4);
-				file.read(reinterpret_cast<char*>(&soundData.wfx.nBlockAlign), 2);
-				file.read(reinterpret_cast<char*>(&soundData.wfx.wBitsPerSample), 2);
+            foundFmt = true;
+        }
+        else if (std::strncmp(chunkId, "data", 4) == 0)
+        {
+            data.buffer.resize(chunkSize);
+            file.read(reinterpret_cast<char*>(data.buffer.data()), static_cast<std::streamsize>(chunkSize));
+            foundData = true;
+            break;
+        }
+        else
+        {
+            file.seekg(static_cast<std::streamoff>(chunkSize), std::ios::cur);
+        }
+    }
 
-				// Set cbSize to 0 for PCM format
-				soundData.wfx.cbSize = 0;
+    if (!foundFmt)
+    {
+        Log::CoreError("WAV file missing 'fmt ' chunk: {0}", filepath.string());
+        return false;
+    }
+    if (!foundData)
+    {
+        Log::CoreError("WAV file missing 'data' chunk: {0}", filepath.string());
+        return false;
+    }
+    if (data.buffer.empty())
+    {
+        Log::CoreError("WAV file has empty audio data: {0}", filepath.string());
+        return false;
+    }
 
-				// Skip any extra format bytes
-				if (chunkSize > 16) {
-					file.seekg(chunkSize - 16, std::ios::cur);
-				}
-
-				foundFmt = true;
-				Log::CoreTrace("WAV Format - Channels: {0}, SampleRate: {1}, BitsPerSample: {2}",
-							   soundData.wfx.nChannels, soundData.wfx.nSamplesPerSec, soundData.wfx.wBitsPerSample);
-			}
-			else if (strncmp(chunkId, "data", 4) == 0) {
-				// Read audio data
-				soundData.buffer.resize(chunkSize);
-				file.read(reinterpret_cast<char*>(soundData.buffer.data()), chunkSize);
-				foundData = true;
-				Log::CoreTrace("WAV Data - Size: {0} bytes", chunkSize);
-				break; // Data chunk is typically the last one we need
-			}
-			else {
-				// Skip unknown chunk
-				file.seekg(chunkSize, std::ios::cur);
-			}
-		}
-
-		if (!foundFmt) {
-			Log::CoreError("WAV file missing 'fmt ' chunk: {0}", filepath.string());
-			return;
-		}
-
-		if (!foundData) {
-			Log::CoreError("WAV file missing 'data' chunk: {0}", filepath.string());
-			return;
-		}
-
-		if (soundData.buffer.empty()) {
-			Log::CoreError("WAV file has empty audio data: {0}", filepath.string());
-			return;
-		}
-
-		m_LoadedWAVs[filepath] = std::move(soundData);
-	}
+    outData = std::move(data);
+    return true;
+}
 }

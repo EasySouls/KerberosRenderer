@@ -1,6 +1,7 @@
 
 #include "ScriptInterface.hpp"
 
+#include "Application.hpp"
 #include "Input/InputSystem.hpp"
 #include "Input/KeyCodes.hpp"
 #include "Scene/Scene.hpp"
@@ -300,6 +301,26 @@ namespace Kerberos
 		void* ParticleEmitterComponent_SetSpawnRate;
 		void* ParticleEmitterComponent_GetSpawnRate;
 		void* ParticleEmitterComponent_Burst;
+
+		// Appended audio callbacks. Keep in sync with InternalCalls.cs ReadNext order.
+		void* AudioSource2DComponent_IsPlaying;
+		void* AudioSource2DComponent_SetPitch;
+		void* AudioSource2DComponent_GetPitch;
+		void* AudioSource2DComponent_SetPlayOnStart;
+		void* AudioSource2DComponent_GetPlayOnStart;
+
+		void* AudioSource3DComponent_IsPlaying;
+		void* AudioSource3DComponent_SetPitch;
+		void* AudioSource3DComponent_GetPitch;
+		void* AudioSource3DComponent_SetPlayOnStart;
+		void* AudioSource3DComponent_GetPlayOnStart;
+		void* AudioSource3DComponent_SetMinDistance;
+		void* AudioSource3DComponent_GetMinDistance;
+		void* AudioSource3DComponent_SetMaxDistance;
+		void* AudioSource3DComponent_GetMaxDistance;
+
+		void* Audio_StopSound;
+		void* Audio_PlaySound3D;
 	};
 
 	/// Component type name to HasComponent check mapping
@@ -1883,142 +1904,326 @@ namespace Kerberos
 		throw std::runtime_error("TextComponent_SetFontPath is not implemented yet");
 	}
 
+	static bool ResolveScriptAudioEntity(const uint64_t entityID, Ref<Scene>& outScene, Entity& outEntity)
+	{
+		outScene = ScriptEngine::GetSceneContext().lock();
+		if (!outScene)
+			return false;
+
+		outEntity = outScene->TryGetEntityByUUID(UUID(entityID));
+		return static_cast<bool>(outEntity) && outScene->IsEntityValid(outEntity);
+	}
+
 	static void AudioSource2DComponent_Play(const uint64_t entityID)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource2DComponent>())
+			return;
 
-		const AudioSource2DComponent& audioComponent = entity.GetComponent<AudioSource2DComponent>();
-		if (audioComponent.SoundAsset)
-			audioComponent.SoundAsset->Play();
+		scene->GetAudioSystem().Play2D(static_cast<entt::entity>(entity));
 	}
 
 	static void AudioSource2DComponent_Stop(const uint64_t entityID)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource2DComponent>())
+			return;
 
-		const AudioSource2DComponent& audioComponent = entity.GetComponent<AudioSource2DComponent>();
-		if (audioComponent.SoundAsset)
-			audioComponent.SoundAsset->Stop();
+		scene->GetAudioSystem().Stop2D(static_cast<entt::entity>(entity));
 	}
 
 	static float AudioSource2DComponent_GetVolume(const uint64_t entityID)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource2DComponent>())
+			return 0.0f;
 
-		const AudioSource2DComponent& audioComponent = entity.GetComponent<AudioSource2DComponent>();
-		return audioComponent.Volume;
+		return entity.GetComponent<AudioSource2DComponent>().Volume;
 	}
 
 	static void AudioSource2DComponent_SetVolume(const uint64_t entityID, const float volume)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource2DComponent>())
+			return;
 
-		AudioSource2DComponent& audioComponent = entity.GetComponent<AudioSource2DComponent>();
-		audioComponent.Volume = volume;
-		audioComponent.SoundAsset->SetVolume(volume);
+		entity.GetComponent<AudioSource2DComponent>().Volume = volume;
 	}
 
 	static void AudioSource2DComponent_SetLooping(const uint64_t entityID, const uint8_t loop)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource2DComponent>())
+			return;
 
-		AudioSource2DComponent& audioComponent = entity.GetComponent<AudioSource2DComponent>();
-		audioComponent.Loop = loop != 0;
+		entity.GetComponent<AudioSource2DComponent>().Loop = loop != 0;
 	}
 
 	static uint8_t AudioSource2DComponent_IsLooping(const uint64_t entityID)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource2DComponent>())
+			return 0;
 
-		const AudioSource2DComponent& audioComponent = entity.GetComponent<AudioSource2DComponent>();
-		return audioComponent.Loop ? 1 : 0;
+		return entity.GetComponent<AudioSource2DComponent>().Loop ? 1 : 0;
+	}
+
+	static uint8_t AudioSource2DComponent_IsPlaying(const uint64_t entityID)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource2DComponent>())
+			return 0;
+
+		return scene->GetAudioSystem().IsPlaying2D(static_cast<entt::entity>(entity)) ? 1 : 0;
+	}
+
+	static void AudioSource2DComponent_SetPitch(const uint64_t entityID, const float pitch)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource2DComponent>())
+			return;
+
+		entity.GetComponent<AudioSource2DComponent>().Pitch = pitch;
+	}
+
+	static float AudioSource2DComponent_GetPitch(const uint64_t entityID)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource2DComponent>())
+			return 1.0f;
+
+		return entity.GetComponent<AudioSource2DComponent>().Pitch;
+	}
+
+	static void AudioSource2DComponent_SetPlayOnStart(const uint64_t entityID, const uint8_t playOnStart)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource2DComponent>())
+			return;
+
+		entity.GetComponent<AudioSource2DComponent>().PlayOnStart = playOnStart != 0;
+	}
+
+	static uint8_t AudioSource2DComponent_GetPlayOnStart(const uint64_t entityID)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource2DComponent>())
+			return 0;
+
+		return entity.GetComponent<AudioSource2DComponent>().PlayOnStart ? 1 : 0;
 	}
 
 	static void AudioSource3DComponent_Play(const uint64_t entityID)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return;
 
-		const AudioSource3DComponent& audioComponent = entity.GetComponent<AudioSource3DComponent>();
-		if (audioComponent.SoundAsset)
-			audioComponent.SoundAsset->Play();
+		scene->GetAudioSystem().Play3D(static_cast<entt::entity>(entity));
 	}
 
 	static void AudioSource3DComponent_Stop(const uint64_t entityID)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return;
 
-		const AudioSource3DComponent& audioComponent = entity.GetComponent<AudioSource3DComponent>();
-		if (audioComponent.SoundAsset)
-			audioComponent.SoundAsset->Stop();
+		scene->GetAudioSystem().Stop3D(static_cast<entt::entity>(entity));
 	}
 
 	static float AudioSource3DComponent_GetVolume(const uint64_t entityID)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return 0.0f;
 
-		const AudioSource3DComponent& audioComponent = entity.GetComponent<AudioSource3DComponent>();
-		return audioComponent.Volume;
+		return entity.GetComponent<AudioSource3DComponent>().Volume;
 	}
 
 	static void AudioSource3DComponent_SetVolume(const uint64_t entityID, const float volume)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return;
 
-		AudioSource3DComponent& audioComponent = entity.GetComponent<AudioSource3DComponent>();
-		audioComponent.Volume = volume;
-		audioComponent.SoundAsset->SetVolume(volume);
+		entity.GetComponent<AudioSource3DComponent>().Volume = volume;
 	}
 
 	static void AudioSource3DComponent_SetLooping(const uint64_t entityID, const uint8_t loop)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return;
 
-		AudioSource3DComponent& audioComponent = entity.GetComponent<AudioSource3DComponent>();
-		audioComponent.Loop = loop != 0;
+		entity.GetComponent<AudioSource3DComponent>().Loop = loop != 0;
 	}
 
 	static uint8_t AudioSource3DComponent_IsLooping(const uint64_t entityID)
 	{
 		KBR_TRACY_FUNCTION();
 
-		const std::weak_ptr<Scene>& scene = ScriptEngine::GetSceneContext();
-		const Entity entity = scene.lock()->GetEntityByUUID(UUID(entityID));
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return 0;
 
-		const AudioSource3DComponent& audioComponent = entity.GetComponent<AudioSource3DComponent>();
-		return audioComponent.Loop ? 1 : 0;
+		return entity.GetComponent<AudioSource3DComponent>().Loop ? 1 : 0;
+	}
+
+	static uint8_t AudioSource3DComponent_IsPlaying(const uint64_t entityID)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return 0;
+
+		return scene->GetAudioSystem().IsPlaying3D(static_cast<entt::entity>(entity)) ? 1 : 0;
+	}
+
+	static void AudioSource3DComponent_SetPitch(const uint64_t entityID, const float pitch)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return;
+
+		entity.GetComponent<AudioSource3DComponent>().Pitch = pitch;
+	}
+
+	static float AudioSource3DComponent_GetPitch(const uint64_t entityID)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return 1.0f;
+
+		return entity.GetComponent<AudioSource3DComponent>().Pitch;
+	}
+
+	static void AudioSource3DComponent_SetPlayOnStart(const uint64_t entityID, const uint8_t playOnStart)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return;
+
+		entity.GetComponent<AudioSource3DComponent>().PlayOnStart = playOnStart != 0;
+	}
+
+	static uint8_t AudioSource3DComponent_GetPlayOnStart(const uint64_t entityID)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return 0;
+
+		return entity.GetComponent<AudioSource3DComponent>().PlayOnStart ? 1 : 0;
+	}
+
+	static void AudioSource3DComponent_SetMinDistance(const uint64_t entityID, const float minDistance)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return;
+
+		entity.GetComponent<AudioSource3DComponent>().MinDistance = minDistance;
+	}
+
+	static float AudioSource3DComponent_GetMinDistance(const uint64_t entityID)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return 1.0f;
+
+		return entity.GetComponent<AudioSource3DComponent>().MinDistance;
+	}
+
+	static void AudioSource3DComponent_SetMaxDistance(const uint64_t entityID, const float maxDistance)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return;
+
+		entity.GetComponent<AudioSource3DComponent>().MaxDistance = maxDistance;
+	}
+
+	static float AudioSource3DComponent_GetMaxDistance(const uint64_t entityID)
+	{
+		KBR_TRACY_FUNCTION();
+
+		Ref<Scene> scene;
+		Entity entity;
+		if (!ResolveScriptAudioEntity(entityID, scene, entity) || !entity.HasComponent<AudioSource3DComponent>())
+			return 50.0f;
+
+		return entity.GetComponent<AudioSource3DComponent>().MaxDistance;
 	}
 
 	static uint8_t Physics_Raycast(const glm::vec3* origin, const glm::vec3* direction, const float maxDistance, glm::vec3* outHitPoint, glm::vec3* outHitNormal, uint64_t* outEntityID)
@@ -2248,27 +2453,101 @@ namespace Kerberos
 		return 0;
 	}
 
-	static void Audio_PlaySound(const uint64_t soundHandle, const float volume)
+	static uint64_t Audio_PlaySound(const uint64_t soundHandle, const float volume, const float pitch)
 	{
+		KBR_TRACY_FUNCTION();
+
 		if (soundHandle == 0)
-			return;
+			return InvalidAudioVoiceID;
 
 		const AssetHandle handle(soundHandle);
 		if (!AssetManager::IsAssetHandleValid(handle))
-			return;
+			return InvalidAudioVoiceID;
 
 		try
 		{
 			const Ref<Sound> sound = AssetManager::GetAsset<Sound>(handle);
 			if (!sound)
-				return;
+				return InvalidAudioVoiceID;
 
-			sound->Play();
-			sound->SetVolume(glm::clamp(volume, 0.0f, 1.0f));
+			if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+				return scene->GetAudioSystem().PlayOneShot2D(sound, volume, pitch);
+
+			AudioManager* manager = Application::Get().GetAudioManager();
+			if (!manager)
+				return InvalidAudioVoiceID;
+
+			AudioPlaySettings settings;
+			settings.Spatialized = false;
+			settings.Volume = glm::max(0.0f, volume);
+			settings.Pitch = glm::max(0.01f, pitch);
+			return manager->Play(sound, settings);
 		}
 		catch (const std::exception& e)
 		{
 			Log::CoreError("Failed to play sound {0}: {1}", handle, e.what());
+		}
+		return InvalidAudioVoiceID;
+	}
+
+	static uint64_t Audio_PlaySound3D(const uint64_t soundHandle, const float x, const float y, const float z,
+	                                  const float volume, const float pitch)
+	{
+		KBR_TRACY_FUNCTION();
+
+		if (soundHandle == 0)
+			return InvalidAudioVoiceID;
+
+		const AssetHandle handle(soundHandle);
+		if (!AssetManager::IsAssetHandleValid(handle))
+			return InvalidAudioVoiceID;
+
+		try
+		{
+			const Ref<Sound> sound = AssetManager::GetAsset<Sound>(handle);
+			if (!sound)
+				return InvalidAudioVoiceID;
+
+			const glm::vec3 position{ x, y, z };
+
+			if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+				return scene->GetAudioSystem().PlayOneShot3D(sound, position, volume, pitch);
+
+			AudioManager* manager = Application::Get().GetAudioManager();
+			if (!manager)
+				return InvalidAudioVoiceID;
+
+			AudioPlaySettings settings;
+			settings.Spatialized = true;
+			settings.Volume = glm::max(0.0f, volume);
+			settings.Pitch = glm::max(0.01f, pitch);
+			settings.Position = position;
+			return manager->Play(sound, settings);
+		}
+		catch (const std::exception& e)
+		{
+			Log::CoreError("Failed to play 3D sound {0}: {1}", handle, e.what());
+		}
+		return InvalidAudioVoiceID;
+	}
+
+	static void Audio_StopSound(const uint64_t voiceHandle)
+	{
+		KBR_TRACY_FUNCTION();
+
+		if (voiceHandle == 0)
+			return;
+
+		if (const Ref<Scene> scene = ScriptEngine::GetSceneContext().lock())
+		{
+			scene->GetAudioSystem().StopVoice(voiceHandle);
+			return;
+		}
+
+		if (AudioManager* manager = Application::Get().GetAudioManager())
+		{
+			if (manager->IsVoiceValid(voiceHandle))
+				manager->Stop(voiceHandle);
 		}
 	}
 
@@ -3215,6 +3494,25 @@ namespace Kerberos
 		callbackTable.ParticleEmitterComponent_SetSpawnRate = reinterpret_cast<void*>(&ParticleEmitterComponent_SetSpawnRate);
 		callbackTable.ParticleEmitterComponent_GetSpawnRate = reinterpret_cast<void*>(&ParticleEmitterComponent_GetSpawnRate);
 		callbackTable.ParticleEmitterComponent_Burst = reinterpret_cast<void*>(&ParticleEmitterComponent_Burst);
+
+		callbackTable.AudioSource2DComponent_IsPlaying = reinterpret_cast<void*>(&AudioSource2DComponent_IsPlaying);
+		callbackTable.AudioSource2DComponent_SetPitch = reinterpret_cast<void*>(&AudioSource2DComponent_SetPitch);
+		callbackTable.AudioSource2DComponent_GetPitch = reinterpret_cast<void*>(&AudioSource2DComponent_GetPitch);
+		callbackTable.AudioSource2DComponent_SetPlayOnStart = reinterpret_cast<void*>(&AudioSource2DComponent_SetPlayOnStart);
+		callbackTable.AudioSource2DComponent_GetPlayOnStart = reinterpret_cast<void*>(&AudioSource2DComponent_GetPlayOnStart);
+
+		callbackTable.AudioSource3DComponent_IsPlaying = reinterpret_cast<void*>(&AudioSource3DComponent_IsPlaying);
+		callbackTable.AudioSource3DComponent_SetPitch = reinterpret_cast<void*>(&AudioSource3DComponent_SetPitch);
+		callbackTable.AudioSource3DComponent_GetPitch = reinterpret_cast<void*>(&AudioSource3DComponent_GetPitch);
+		callbackTable.AudioSource3DComponent_SetPlayOnStart = reinterpret_cast<void*>(&AudioSource3DComponent_SetPlayOnStart);
+		callbackTable.AudioSource3DComponent_GetPlayOnStart = reinterpret_cast<void*>(&AudioSource3DComponent_GetPlayOnStart);
+		callbackTable.AudioSource3DComponent_SetMinDistance = reinterpret_cast<void*>(&AudioSource3DComponent_SetMinDistance);
+		callbackTable.AudioSource3DComponent_GetMinDistance = reinterpret_cast<void*>(&AudioSource3DComponent_GetMinDistance);
+		callbackTable.AudioSource3DComponent_SetMaxDistance = reinterpret_cast<void*>(&AudioSource3DComponent_SetMaxDistance);
+		callbackTable.AudioSource3DComponent_GetMaxDistance = reinterpret_cast<void*>(&AudioSource3DComponent_GetMaxDistance);
+
+		callbackTable.Audio_StopSound = reinterpret_cast<void*>(&Audio_StopSound);
+		callbackTable.Audio_PlaySound3D = reinterpret_cast<void*>(&Audio_PlaySound3D);
 
 		/// Pass the callback table to the managed side
 		ScriptEngine::SetManagedNativeCallbacks(&callbackTable);
